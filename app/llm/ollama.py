@@ -20,10 +20,14 @@ SYSTEM = (
     "in Rechnung gestellt wurde. Antworte ausschliesslich mit JSON."
 )
 PROMPT = """Bestimme fuer das folgende Dokument:
+- "dokumenttyp": genau einer aus dieser Liste: {doctypes}
+- "ersteller": Name der Firma, Behoerde oder Person, die das Dokument erstellt hat (nur der Name,
+  ohne Adresse, ohne Rechtsform-Zusaetze wie Strasse oder Ort). Nicht der Empfaenger, nicht ein
+  Leistungserbringer, der nur in einer Tabelle aufgefuehrt ist. Leer, wenn unklar.
 - "leistung": kurze deutsche Bezeichnung der bezogenen Leistung oder des Produkts, 1 bis 5 Woerter,
   ohne Firmennamen, Datum oder Betrag. Beispiele: "Halbtax-Abo", "Dentalhygiene", "Internet-Abo",
-  "Reifenwechsel", "Nebenkostenabrechnung 2025", "Hausratversicherung".
-  Bei mehreren Leistungen die wichtigsten (max. 3) mit " + " verbinden.
+  "Reifenwechsel", "Kreditkartenabrechnung", "Definitive Steuerrechnung 2025". Bei mehreren Leistungen
+  die wichtigsten (max. 3) mit " + " verbinden. Leer bei Dokumenten ohne Leistung (z. B. Lebenslauf).
 - "kategorie": genau eine aus dieser Liste: {categories}
 - "sicherheit": Zahl von 0 bis 1, wie sicher du bist.
 
@@ -41,15 +45,17 @@ class OllamaUnavailable(Exception):
     """Server nicht erreichbar oder Modell fehlt - fuer den restlichen Lauf abschalten."""
 
 
-def _schema(categories: list[str]) -> dict:
+def _schema(categories: list[str], doctypes: list[str]) -> dict:
     return {
         "type": "object",
         "properties": {
+            "dokumenttyp": {"type": "string", "enum": doctypes},
+            "ersteller": {"type": "string"},
             "leistung": {"type": "string"},
             "kategorie": {"type": "string", "enum": categories},
             "sicherheit": {"type": "number"},
         },
-        "required": ["leistung", "kategorie", "sicherheit"],
+        "required": ["dokumenttyp", "ersteller", "leistung", "kategorie", "sicherheit"],
     }
 
 
@@ -61,20 +67,24 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
 
 
 def suggest_service(text: str, categories: list[str], positions: list[Position] | None = None,
-                    settings: Settings | None = None) -> ServiceGuess | None:
-    """Fragt Ollama nach Leistung und Kategorie. Wirft OllamaUnavailable, wenn Ollama fehlt."""
+                    settings: Settings | None = None, doctypes: list[str] | None = None) -> ServiceGuess | None:
+    """Fragt Ollama nach Dokumenttyp, Ersteller, Leistung und Kategorie.
+
+    Wirft OllamaUnavailable, wenn Ollama fehlt.
+    """
     settings = settings or Settings.load()
     cats = list(categories) + ["Sonstiges"]
+    types = list(dict.fromkeys(list(doctypes or ["Rechnung"]) + ["Sonstiges"]))
     pos = "\n".join(f"- {p.text}: {p.amount}" for p in (positions or [])[:15]) or "(keine erkannt)"
     payload = {
         "model": settings.ollama_model,
         "stream": False,
-        "format": _schema(cats),
+        "format": _schema(cats, types),
         "options": {"temperature": 0},
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": PROMPT.format(categories=", ".join(cats), positions=pos,
-                                                      text=text[:MAX_TEXT])},
+            {"role": "user", "content": PROMPT.format(categories=", ".join(cats), doctypes=", ".join(types),
+                                                      positions=pos, text=text[:MAX_TEXT])},
         ],
     }
     url = settings.ollama_url.rstrip("/") + "/api/chat"
@@ -97,23 +107,31 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
                                 f"(laeuft die Ollama-App?)") from e
     except (TimeoutError, OSError, ValueError):
         return None
-    return parse_answer(data, cats)
+    return parse_answer(data, cats, types)
 
 
-def parse_answer(data: dict, categories: list[str]) -> ServiceGuess | None:
+def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None = None) -> ServiceGuess | None:
     try:
         ans = json.loads(data["message"]["content"])
     except (KeyError, TypeError, ValueError):
         return None
     if not isinstance(ans, dict):
         return None
+    empty = {"", "unbekannt", "keine", "sonstiges", "n/a", "-", "none"}
     name = str(ans.get("leistung") or "").strip().strip("\"'.")
-    if not name or len(name) > 60 or name.lower() in {"unbekannt", "keine", "sonstiges", "n/a"}:
-        return None
+    if len(name) > 60 or name.lower() in empty:
+        name = ""
     cat = ans.get("kategorie")
     cat = cat if cat in categories and cat != "Sonstiges" else None
+    dt = ans.get("dokumenttyp")
+    dt = dt if doctypes and dt in doctypes else None
+    sup = str(ans.get("ersteller") or "").strip().strip("\"'.")
+    sup = sup if 2 <= len(sup) <= 60 and sup.lower() not in empty else None
+    if not (name or dt or sup):
+        return None
     try:
         own = max(0.0, min(1.0, float(ans.get("sicherheit", 0.5))))
     except (TypeError, ValueError):
         own = 0.5
-    return ServiceGuess(name, round(min(MAX_CONF, 0.3 + 0.3 * own), 2), "KI (Ollama)", category=cat)
+    return ServiceGuess(name, round(min(MAX_CONF, 0.3 + 0.3 * own), 2), "KI (Ollama)", category=cat,
+                        doctype=dt, supplier=sup)

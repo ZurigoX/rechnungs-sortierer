@@ -9,10 +9,14 @@ Aufbau je Kategorie:
   "stark":       eindeutige Stichwoerter (+3)
   "schwach":     Hinweise (+1)
   "kontext":     optional; Kategorie zaehlt nur, wenn mind. eines dieser Woerter vorkommt
+  "gegen":       optional; Woerter, die gegen diese Kategorie sprechen (-3 je Treffer)
+  "vorrang":     optional; Zusatzpunkte, wenn ein starkes Stichwort trifft
   "leistungen":  optional; genauere Leistung -> Stichwoerter, z. B. "Halbtax-Abo": ["halbtax"]
                  (Reihenfolge = Vorrang; mehrere Treffer werden mit ' + ' verbunden, max. 3)
                  Platzhalter {Jahr} im Namen wird mit dem Jahr aus dem Dokument gefuellt,
                  z. B. "Provisorische Steuerrechnung {Jahr}" -> "Provisorische Steuerrechnung 2026"
+                 Woerter mit ! davor schliessen die Leistung aus:
+                 "Provisorische Steuerrechnung {Jahr}": ["provisorische", "!definitive"]
 Stichwoerter muessen am Wortanfang stehen ('strom' trifft 'Stromrechnung', nicht 'Ökostrom').
 Mit * davor duerfen sie auch mitten im Wort stehen ('*strom' trifft auch 'Ökostrom').
 Kurze Stichwoerter (bis 4 Zeichen, z. B. 'tv', 'kwh') muessen ein ganzes Wort sein.
@@ -25,7 +29,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-W_SUPPLIER, W_STRONG, W_WEAK = 4, 3, 1
+W_SUPPLIER, W_STRONG, W_WEAK, W_AGAINST = 4, 3, 1, 3
 MIN_SCORE = 3
 
 _AUTO = ["fahrzeug", "kontrollschild", "kennzeichen", "km-stand", "kilometerstand", "fahrgestell",
@@ -142,12 +146,19 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
                   "steuerperiode", "provisorische rechnung", "schlussrechnung steuer", "steuererklärung"],
         "schwach": ["steuer", "steuerbares einkommen"],
     },
+    "Kreditkarte": {
+        "vorrang": 6,
+        "lieferanten": ["topcard", "viseca", "swisscard", "cembra", "cornèrcard", "cornercard", "boncard",
+                        "postfinance card", "american express"],
+        "stark": ["kreditkartenabrechnung", "*kartenabrechnung", "kreditkarte", "kartennummer", "mastercard",
+                  "visa", "american express", "amex", "kartenlimite"],
+        "schwach": ["limite", "mindestzahlung", "transaktionen", "verfügbarer betrag", "fremdwährung"],
+    },
     "Bank & Gebühren": {
-        "lieferanten": ["ubs", "postfinance", "raiffeisen", "kantonalbank", "credit suisse", "migros bank",
-                        "cembra", "viseca", "swisscard"],
-        "stark": ["kontoauszug", "kreditkarte", "kartengebühr", "kontoführung", "jahresgebühr karte",
-                  "depotgebühr", "zinsabschluss"],
+        "lieferanten": ["ubs", "postfinance", "raiffeisen", "kantonalbank", "credit suisse", "migros bank"],
+        "stark": ["kontoauszug", "kontoführung", "depotgebühr", "zinsabschluss", "vermögensausweis"],
         "schwach": ["gebühr", "saldo", "zins"],
+        "gegen": ["kreditkartenabrechnung"],
     },
     "Abos & Medien": {
         "lieferanten": ["netflix", "spotify", "disney", "tamedia", "ringier", "nzz", "serafe", "zattoo"],
@@ -224,12 +235,15 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
     "Versicherung": {"Hausrat": ["hausrat"], "Privathaftpflicht": ["privathaftpflicht"],
                      "Gebäudeversicherung": ["gebäudeversicherung"], "Rechtsschutz": ["rechtsschutz"],
                      "Lebensversicherung": ["lebensversicherung"], "Reiseversicherung": ["reiseversicherung"]},
-    "Steuern": {"Provisorische Steuerrechnung {Jahr}": ["provisorische"],
-                "Schlussrechnung Steuern {Jahr}": ["schlussrechnung"],
-                "Direkte Bundessteuer {Jahr}": ["bundessteuer"],
-                "Staats- und Gemeindesteuer {Jahr}": ["staatssteuer", "gemeindesteuer"]},
-    "Bank & Gebühren": {"Kreditkarte": ["kreditkarte"], "Kontoführung": ["kontoführung"],
-                        "Depotgebühr": ["depotgebühr"]},
+    "Steuern": {"Definitive Steuerrechnung {Jahr}": ["definitive steuerrechnung", "definitive rechnung",
+                                                     "schlussrechnung", "!provisorische steuerrechnung"],
+                "Provisorische Steuerrechnung {Jahr}": ["provisorische", "!definitive", "!schlussrechnung"],
+                "Direkte Bundessteuer": ["bundessteuer"],
+                "Staats- und Gemeindesteuer": ["staatssteuer", "gemeindesteuer"]},
+    "Kreditkarte": {"Kreditkartenabrechnung": ["kreditkartenabrechnung", "*kartenabrechnung",
+                                               "monatsabrechnung", "abrechnung"]},
+    "Bank & Gebühren": {"Kontoauszug": ["kontoauszug"], "Kontoführung": ["kontoführung"],
+                        "Depotgebühr": ["depotgebühr"], "Vermögensausweis": ["vermögensausweis"]},
     "Abos & Medien": {"Serafe-Abgabe": ["serafe", "radio- und fernsehabgabe"], "Zeitungsabo": ["zeitung"],
                       "Streaming-Abo": ["netflix", "spotify", "disney", "zattoo"], "Zeitschrift": ["zeitschrift"]},
     "Bildung & Kinder": {"Kita": ["kita", "krippe", "betreuungskosten"], "Musikschule": ["musikschule"],
@@ -241,7 +255,7 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
 for _cat, _svc in DEFAULT_SERVICES.items():
     DEFAULT_CATEGORIES[_cat]["leistungen"] = _svc
 
-CATEGORIES_VERSION = 3
+CATEGORIES_VERSION = 4
 
 
 @dataclass
@@ -257,6 +271,31 @@ def categories_path() -> Path:
     return data_dir() / "kategorien.json"
 
 
+_HISTORY_DIR = Path(__file__).parent / "standard_historie"
+
+
+def upgrade_config(raw: dict, defaults: dict, history_files: list[str]) -> None:
+    """Konfigurationsdatei auf neuen Standard bringen, ohne eigene Aenderungen zu ueberschreiben.
+
+    - fehlende Eintraege werden ergaenzt
+    - Eintraege, die unveraendert einem frueheren Standard entsprechen, werden durch den neuen ersetzt
+    - selbst geaenderte Eintraege bekommen nur fehlende Schluessel dazu
+    """
+    old_defaults = []
+    for fn in history_files:
+        f = _HISTORY_DIR / fn
+        if f.exists():
+            old_defaults.append(json.loads(f.read_text(encoding="utf-8")))
+    for name, spec in defaults.items():
+        if name not in raw:
+            raw[name] = spec
+        elif any(raw[name] == old.get(name) for old in old_defaults):
+            raw[name] = spec
+        elif isinstance(raw[name], dict):
+            for key, val in spec.items():
+                raw[name].setdefault(key, val)
+
+
 def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]:
     """kategorien.json laden; fehlt sie, wird sie mit den Standardwerten angelegt."""
     path = path or categories_path()
@@ -264,15 +303,11 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
     if path.exists():
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw.get("_version", 1) < CATEGORIES_VERSION:
-            # Datei aus aelterer Version: fehlende Kategorien und Schluessel (z. B. 'leistungen')
-            # ergaenzen, eigene Aenderungen bleiben erhalten
-            for name, spec in DEFAULT_CATEGORIES.items():
-                if name not in raw:
-                    raw[name] = spec
-                else:
-                    for key, val in spec.items():
-                        raw[name].setdefault(key, val)
+            v3 = json.loads((_HISTORY_DIR / "kategorien_v3.json").read_text(encoding="utf-8"))
+            for name, spec in v3.items():                      # v2 -> v3: {Jahr} ergaenzen
+                if isinstance(raw.get(name), dict):
                     _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
+            upgrade_config(raw, DEFAULT_CATEGORIES, ["kategorien_v3.json"])
             raw["_version"], raw["_hinweis"] = CATEGORIES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
@@ -312,7 +347,14 @@ def _pattern(keyword: str) -> re.Pattern:
 
 
 def _found(keywords: list[str], text: str) -> list[str]:
-    return [k for k in keywords if k.strip() and _pattern(k.strip()).search(text)]
+    """Treffer der positiven Stichwoerter ('!wort' wird ignoriert)."""
+    return [k for k in keywords if k.strip() and not k.strip().startswith("!") and _pattern(k.strip()).search(text)]
+
+
+def _against(keywords: list[str], text: str) -> list[str]:
+    """Treffer der Gegenwoerter: Eintraege mit '!' davor."""
+    return [k for k in keywords if k.strip().startswith("!") and len(k.strip()) > 1
+            and _pattern(k.strip()[1:]).search(text)]
 
 
 def find_category(text: str, supplier: str = "",
@@ -333,9 +375,15 @@ def find_category(text: str, supplier: str = "",
         for k in _found(spec.get("stark", []), text):
             score += W_STRONG
             hits.append(k)
+        strong = _found(spec.get("stark", []), text)
         for k in _found(spec.get("schwach", []), text):
             score += W_WEAK
             hits.append(k)
+        if strong:
+            score += float(spec.get("vorrang", 0))
+        for k in _found(spec.get("gegen", []), text):
+            score -= W_AGAINST
+            hits.append(f"gegen:{k}")
         if score >= MIN_SCORE:
             scored.append((score, name, hits))
     if not scored:

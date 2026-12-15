@@ -1,0 +1,336 @@
+{
+ "Rechnung": {
+  "stark": [
+   "rechnung",
+   "*steuerrechnung",
+   "*prämienrechnung",
+   "*schlussrechnung",
+   "*teilrechnung",
+   "*jahresrechnung",
+   "*stromrechnung",
+   "*abrechnung",
+   "invoice",
+   "facture",
+   "fattura"
+  ],
+  "schwach": [
+   "zahlbar bis",
+   "zahlbar innert",
+   "zahlteil",
+   "empfangsschein",
+   "einzahlungsschein",
+   "total chf",
+   "rechnungsbetrag",
+   "betrag inkl",
+   "mwst"
+  ]
+ },
+ "Mahnung": {
+  "vorrang": 3,
+  "stark": [
+   "mahnung",
+   "zahlungserinnerung",
+   "letzte mahnung",
+   "rappel",
+   "sollecito",
+   "payment reminder",
+   "betreibungsandrohung"
+  ],
+  "schwach": [
+   "überfällig",
+   "ausstehend",
+   "noch nicht beglichen",
+   "mahngebühr",
+   "offener betrag"
+  ]
+ },
+ "Gutschrift": {
+  "vorrang": 3,
+  "stark": [
+   "gutschrift",
+   "rückerstattung",
+   "credit note",
+   "note de crédit"
+  ],
+  "schwach": [
+   "zu ihren gunsten",
+   "wird ihnen überwiesen",
+   "erstattung"
+  ]
+ },
+ "Offerte": {
+  "vorrang": 2,
+  "stark": [
+   "offerte",
+   "angebot",
+   "kostenvoranschlag",
+   "devis",
+   "quotation"
+  ],
+  "schwach": [
+   "gültig bis",
+   "unverbindlich",
+   "freibleibend"
+  ]
+ },
+ "Auftragsbestätigung": {
+  "vorrang": 2,
+  "stark": [
+   "auftragsbestätigung",
+   "bestellbestätigung",
+   "buchungsbestätigung",
+   "order confirmation",
+   "reservationsbestätigung"
+  ],
+  "schwach": [
+   "vielen dank für ihre bestellung",
+   "ihre bestellung",
+   "ihre buchung"
+  ]
+ },
+ "Lieferschein": {
+  "vorrang": 2,
+  "stark": [
+   "lieferschein",
+   "packzettel",
+   "delivery note",
+   "bulletin de livraison"
+  ],
+  "schwach": [
+   "geliefert",
+   "lieferadresse",
+   "anzahl kolli"
+  ]
+ },
+ "Quittung": {
+  "vorrang": 1,
+  "stark": [
+   "quittung",
+   "kassenbon",
+   "kassenbeleg",
+   "zahlungsbestätigung",
+   "receipt"
+  ],
+  "schwach": [
+   "bar bezahlt",
+   "betrag erhalten",
+   "kartenzahlung"
+  ]
+ },
+ "Vertrag": {
+  "vorrang": 1,
+  "stark": [
+   "vertrag",
+   "vereinbarung",
+   "*vertrag",
+   "contract",
+   "contrat",
+   "abonnementsvertrag"
+  ],
+  "schwach": [
+   "vertragsbeginn",
+   "laufzeit",
+   "unterschrift",
+   "vertragsparteien",
+   "kündigungsfrist"
+  ]
+ },
+ "Vertragsänderung": {
+  "vorrang": 2,
+  "stark": [
+   "vertragsänderung",
+   "änderung ihres abonnements",
+   "abo-änderung",
+   "nachtrag"
+  ],
+  "schwach": [
+   "ab sofort",
+   "neu gilt"
+  ]
+ },
+ "Kündigung": {
+  "vorrang": 3,
+  "stark": [
+   "kündigung",
+   "kündigungsbestätigung",
+   "résiliation",
+   "disdetta",
+   "cancellation"
+  ],
+  "schwach": [
+   "per ende",
+   "kündigen",
+   "beendigung"
+  ]
+ },
+ "Police": {
+  "vorrang": 2,
+  "stark": [
+   "police",
+   "versicherungspolice",
+   "versicherungsnachweis",
+   "versicherungsausweis",
+   "*police"
+  ],
+  "schwach": [
+   "versicherungsbeginn",
+   "versicherungssumme",
+   "deckung",
+   "versicherte person"
+  ]
+ },
+ "Kontoauszug": {
+  "vorrang": 2,
+  "stark": [
+   "kontoauszug",
+   "*auszug",
+   "vermögensausweis",
+   "depotauszug",
+   "zinsausweis",
+   "kontoabschluss",
+   "account statement"
+  ],
+  "schwach": [
+   "saldo",
+   "valuta",
+   "buchungstext",
+   "gutschrift"
+  ]
+ },
+ "Lohnausweis": {
+  "vorrang": 3,
+  "stark": [
+   "lohnausweis",
+   "lohnabrechnung",
+   "salärabrechnung",
+   "*lohnabrechnung",
+   "rentenbescheinigung"
+  ],
+  "schwach": [
+   "bruttolohn",
+   "nettolohn",
+   "ahv",
+   "pensionskasse"
+  ]
+ },
+ "Steuerdokument": {
+  "vorrang": 2,
+  "stark": [
+   "veranlagungsverfügung",
+   "steuererklärung",
+   "einschätzungsentscheid",
+   "steuerausweis",
+   "*veranlagung",
+   "wertschriftenverzeichnis"
+  ],
+  "schwach": [
+   "steuerbares einkommen",
+   "steuerperiode",
+   "steuerverwaltung"
+  ]
+ },
+ "Bescheinigung": {
+  "vorrang": 1,
+  "stark": [
+   "bescheinigung",
+   "bestätigung",
+   "zertifikat",
+   "attest",
+   "nachweis",
+   "zeugnis",
+   "certificate"
+  ],
+  "schwach": [
+   "hiermit bestätigen",
+   "wird bestätigt"
+  ]
+ },
+ "Garantie": {
+  "vorrang": 2,
+  "stark": [
+   "garantieschein",
+   "garantiekarte",
+   "garantie",
+   "warranty",
+   "gewährleistung"
+  ],
+  "schwach": [
+   "seriennummer",
+   "kaufdatum"
+  ]
+ },
+ "Anleitung": {
+  "vorrang": 2,
+  "stark": [
+   "bedienungsanleitung",
+   "gebrauchsanweisung",
+   "anleitung",
+   "benutzerhandbuch",
+   "handbuch",
+   "installationsanleitung",
+   "montageanleitung",
+   "user manual",
+   "quick start",
+   "kurzanleitung"
+  ],
+  "schwach": [
+   "sicherheitshinweise",
+   "inbetriebnahme",
+   "schritt 1",
+   "fehlerbehebung",
+   "technische daten"
+  ]
+ },
+ "Infoschreiben": {
+  "stark": [
+   "information",
+   "mitteilung",
+   "wir informieren",
+   "newsletter",
+   "preisänderung",
+   "preisanpassung",
+   "änderung der agb",
+   "wichtige informationen",
+   "informationsschreiben"
+  ],
+  "schwach": [
+   "sehr geehrte",
+   "freundliche grüsse",
+   "freundlichen grüssen",
+   "ab dem",
+   "neu"
+  ]
+ },
+ "AGB": {
+  "vorrang": 1,
+  "stark": [
+   "allgemeine geschäftsbedingungen",
+   "agb",
+   "nutzungsbedingungen",
+   "datenschutzerklärung",
+   "versicherungsbedingungen",
+   "avb"
+  ],
+  "schwach": [
+   "geltungsbereich",
+   "haftung",
+   "gerichtsstand"
+  ]
+ },
+ "Bericht": {
+  "vorrang": 1,
+  "stark": [
+   "bericht",
+   "befund",
+   "gutachten",
+   "protokoll",
+   "prüfbericht",
+   "arztbericht"
+  ],
+  "schwach": [
+   "ergebnis",
+   "beurteilung",
+   "empfehlung"
+  ]
+ }
+}

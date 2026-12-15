@@ -509,7 +509,7 @@ def test_cli_processes_folder_and_writes_csv(tmp_path, capsys):
     rows = list(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
     assert [r["Datei"] for r in rows] == ["a.pdf", "B.PDF", "kaputt.pdf"]
     assert rows[0]["Leistungsart"] == "Strom" and rows[0]["Datum"] == '="2026.03.15"'
-    assert rows[1]["Leistungsart"] == "Handy" and rows[1]["Rechnungsnummer"] == '="H-9"'
+    assert rows[1]["Leistungsart"] == "Handy" and rows[1]["Dokumentnummer"] == '="H-9"'
     assert rows[0]["Seiten"] == '="1-1"'               # Excel darf daraus kein Datum machen
     assert rows[2]["Fehler"]
     assert main([str(tmp_path / "gibtsnicht"), "--no-ocr"]) == 2
@@ -718,3 +718,294 @@ def test_categories_upgrade_adds_year_placeholder(tmp_path):
     p.write_text(json.dumps(v2, ensure_ascii=False), encoding="utf-8")
     l = load_categories(p)["Steuern"]["leistungen"]
     assert list(l) == ["Provisorische Steuerrechnung {Jahr}", "Meine Leistung", "Schlussrechnung Steuern"]
+
+
+# ---------- Dokumenttyp ----------
+def test_doctype_examples():
+    from app.recognition.doctype import DEFAULT_DOCTYPES as D, find_doctype
+    cases = {
+        "Swisscom\nRechnung\nRechnungsnummer 1664630880\nTotal CHF 54.00\nZahlbar bis 31.12.2026": "Rechnung",
+        "Swisscom\nZahlungserinnerung\nUnsere Rechnung vom 01.11.2026 ist noch offen\nRechnungsnummer 123\n"
+        "Offener Betrag CHF 54": "Mahnung",
+        "Helsana\nVersicherungspolice 2027\nVersicherte Person: Max\nDeckung": "Police",
+        "Bedienungsanleitung\nSicherheitshinweise\nInbetriebnahme\nSchritt 1": "Anleitung",
+        "Swisscom\nWichtige Informationen zu Ihrem Abonnement\nSehr geehrte Damen und Herren\n"
+        "Freundliche Grüsse": "Infoschreiben",
+        "Kantonales Steueramt\nPROVISORISCHE STEUERRECHNUNG 2026\nZahlbar bis 30.09.2026": "Rechnung",
+        "Sunrise\nKündigungsbestätigung\nWir bestätigen die Kündigung per Ende Dezember": "Kündigung",
+        "Garage Muster\nOfferte Nr. 55\nKostenvoranschlag\ngültig bis 31.01.2027": "Offerte",
+    }
+    for text, expected in cases.items():
+        assert find_doctype(text, D).name == expected, text
+    # Rechnung, deren AGB 'Mahnung' erwaehnt, bleibt Rechnung
+    t = ("Swisscom\nRechnung\nRechnungsnummer 1\nTotal CHF 54.00\nZahlbar bis 31.12.2026\n" + "x\n" * 20
+         + "Bei Zahlungsverzug erfolgt eine Mahnung, Mahngebühr CHF 20")
+    assert find_doctype(t, D).name == "Rechnung"
+    g = find_doctype("Hallo Welt", D)
+    assert g.name == "Sonstiges" and g.confidence < 0.3
+
+
+def test_doctypes_file_created_and_custom_folder(tmp_path):
+    import json
+    from app.recognition.doctype import find_doctype, load_doctypes
+    p = tmp_path / "dokumenttypen.json"
+    types = load_doctypes(p)
+    assert p.exists() and "Anleitung" in types
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data["Rechnung"]["ordner"] = "Rechnungen"
+    data["Rezept"] = {"stark": ["rezept"], "name_kurz": "{Datum}_Rezept"}
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    types = load_doctypes(p)
+    assert find_doctype("Rechnung Nr. 1\nTotal CHF 5.00", types).folder == "Rechnungen"
+    assert find_doctype("Rezept für Max", types).spec["name_kurz"] == "{Datum}_Rezept"
+
+
+def test_document_number_fallbacks():
+    from app.recognition.fields import find_document_number
+    assert find_document_number("Rechnung Nr. 4711\nKundennummer 889912").value == "4711"
+    assert find_document_number("Policen-Nr. 12.345.678").value == "12.345.678"
+    assert find_document_number("Vertragsnummer: V-2026-17").value == "V-2026-17"
+    f = find_document_number("Ihre Kundennummer: 889912")
+    assert f.value == "889912" and f.confidence < 0.5
+    assert find_document_number("Hallo") is None
+
+
+# ---------- Dateinamen / Zielordner ----------
+def test_naming_templates():
+    from app.storage.naming import build_values, make_target, render, supplier_folder_name
+    st = Settings()
+    v = build_values(supplier="Swisscom", doctype="Rechnung", number="1664630880", date_iso="2026-12-01",
+                     date_display="2026.12.01", service="Internet + TV", category="Internet & TV",
+                     service_date="2026.12.01-2026.12.31")
+    t = make_target(v, st)
+    assert t.folder == ["Swisscom", "Rechnung"]
+    assert t.name_lang == "Swisscom_Rechnung_1664630880_2026.12.01_Internet + TV_2026.12.01-2026.12.31"
+    assert t.name_kurz == "1664630880_2026.12.01_Internet + TV_2026.12.01-2026.12.31"
+    assert t.relative() == "Swisscom\\Rechnung\\1664630880_2026.12.01_Internet + TV_2026.12.01-2026.12.31.pdf"
+    # Name nutzt die Leistung, nie die Leistungsart; fehlt die Leistung, faellt sie samt Trennzeichen weg
+    v = build_values(supplier="Swisscom", doctype="Infoschreiben", date_iso="2026-12-01",
+                     date_display="2026.12.01", category="Internet & TV")
+    assert make_target(v, st).name_kurz == "2026.12.01"
+    assert make_target(v, st).name_lang == "Swisscom_Infoschreiben_2026.12.01"
+    # {Inhalt} bleibt als Platzhalter mit Rueckfall verfuegbar
+    assert render("{Datum}_{Inhalt}", v) == "2026.12.01_Internet & TV"
+    # ungueltige Zeichen, reservierte Namen, Rechtsform
+    assert render("{Nummer}_{Datum}", {"Nummer": "B/2026/17", "Datum": "2026.01.02"}) == "B-2026-17_2026.01.02"
+    assert render("{Nummer}", {"Nummer": "CON"}) == "CON_"
+    assert supplier_folder_name("Zahnärzte am Stadtturm GmbH") == "Zahnärzte am Stadtturm"
+    assert supplier_folder_name("SBB AG") == "SBB" and supplier_folder_name("AG", True) == "AG"
+    assert supplier_folder_name("Muster AG", remove_legal_form=False) == "Muster AG"
+    # langer Name wird gekuerzt; nichts vorhanden -> Datum oder 'Dokument'
+    st.max_dateiname = 20
+    assert len(make_target(build_values(number="1" * 50), st).name_kurz) == 20
+    assert make_target(build_values(), Settings()).name_kurz == "Dokument"
+    # Vorlage je Dokumenttyp
+    t = make_target(build_values(supplier="X", doctype="Rezept", date_display="2026.01.01"), Settings(),
+                    {"name_kurz": "{Datum}_Rezept", "ablage_vorlage": "Gesundheit\\{Lieferant}"})
+    assert t.name_kurz == "2026.01.01_Rezept" and t.folder == ["Gesundheit", "X"]
+
+
+def test_name_conflicts(tmp_path):
+    from app.storage.naming import NamePlanner, build_values, make_target
+    (tmp_path / "Swisscom" / "Rechnung").mkdir(parents=True)
+    (tmp_path / "Swisscom" / "Rechnung" / "1_2026.12.01.pdf").write_bytes(b"x")
+    pl = NamePlanner(tmp_path)
+    v = build_values(supplier="Swisscom", doctype="Rechnung", number="1", date_display="2026.12.01")
+    a = pl.reserve(make_target(v, Settings()))
+    b = pl.reserve(make_target(v, Settings()))
+    assert a.name_kurz == "1_2026.12.01_2" and b.name_kurz == "1_2026.12.01_3"   # Datei existiert bereits
+
+
+def test_cli_dry_run_columns(tmp_path):
+    import csv as _csv
+    from app.cli import main
+    pdf = tmp_path / "x.pdf"
+    make_pdf(pdf, ["SBB AG\nRechnung\nRechnungsnummer: 2026-555\nRechnungsdatum: 01.12.2026\n"
+                   "1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"])
+    out = tmp_path / "u.csv"
+    main([str(pdf), "--no-ocr", "--kurz", "--csv", str(out), "--ablage", str(tmp_path / "ablage")])
+    row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+    assert row["Dokumenttyp"] == "Rechnung"
+    assert row["Zielordner"] == "SBB\\Rechnung"
+    assert row["Dateiname kurz"] == "2026-555_2026.12.01_Halbtax-Abo.pdf"
+    assert row["Dateiname lang"] == "SBB_Rechnung_2026-555_2026.12.01_Halbtax-Abo.pdf"
+    assert row["Zielpfad"] == "SBB\\Rechnung\\2026-555_2026.12.01_Halbtax-Abo.pdf"
+    assert not (tmp_path / "ablage").exists()                  # Trockenlauf: nichts angelegt
+
+
+def test_old_name_templates_are_migrated():
+    import json
+    p = Settings.path()
+    try:
+        p.write_text(json.dumps({"name_kurz": "{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
+                                 "name_lang": "{Typ}_{Inhalt}"}), encoding="utf-8")
+        st = Settings.load()
+        assert st.name_kurz == "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"   # alter Standard -> neu
+        assert st.name_lang == "{Typ}_{Inhalt}"                                 # eigene Vorlage bleibt
+    finally:
+        Settings().save()
+
+
+# ---------- Rueckmeldungen Testlauf 4 ----------
+def test_supplier_name_cleanup_and_roles():
+    from app.recognition.supplier import find_supplier, header_org
+    assert header_org("Felix Emmenegger AG *. Grubenstrasse 1 · 6000 Luzern\nRechnung") == "Felix Emmenegger AG"
+    g = find_supplier(["Felix Emmenegger AG *. Grubenstrasse 1\nwww.emmeneggerag.ch\nRechnung Nr. 3459416"])
+    assert g.name == "Felix Emmenegger AG" and g.confidence >= 0.85          # passt zur Webadresse
+    # Leistungsabrechnung der Krankenkasse: Leistungserbringer/Tabellenzeile ist nicht der Ersteller
+    t = ("Leistungsabrechnung\nwww.css.ch\nHerr Max Muster\nMusterweg 1\nLeistungserbringer\n"
+         "1 Apotheke am Wasserschloss AG  32.85\nCSS Kranken-Versicherung AG\nTotal 32.85")
+    assert find_supplier([t]).name == "CSS Kranken-Versicherung AG"
+    t = "Leistungsabrechnung\nwww.css.ch\n1 Apotheke am Wasserschloss AG\nCSS Kranken-Versicherung AG, Luzern"
+    g = find_supplier([t])
+    assert g.name == "CSS Kranken-Versicherung AG" and g.source == "Briefkopf + Webadresse"
+    g = find_supplier([t], ["CSS", "Swisscom"])
+    assert g.folder == "CSS"
+
+
+def test_doctype_invoice_not_info_letter_and_cv():
+    from app.recognition.doctype import DEFAULT_DOCTYPES as D, find_doctype
+    t = ("Sunrise GmbH\nWichtige Informationen zu Ihrer Rechnung\nRechnungsnummer 1638759545\n"
+         "Rechnungsdatum 06.08.2026\nInternet  59.00\nTotal CHF 71.45\nZahlbar bis 05.09.2026\n"
+         "Weitere Information unter sunrise.ch")
+    assert find_doctype(t, D).name == "Rechnung"
+    cv = ("Markus Muster\nLebenslauf\nPersonalien\nGeburtsdatum 11.10.1972\nBeruflicher Werdegang\n"
+          "2015-2020 Kraftwerk Group AG, Vertrag\nAusbildung\nSprachkenntnisse")
+    g = find_doctype(cv, D)
+    assert g.name == "Lebenslauf" and not g.wants_service
+    # echte Infoschreiben bleiben Infoschreiben
+    assert find_doctype("Swisscom\nWichtige Informationen zu Ihrem Abonnement\nSehr geehrte Damen und Herren\n"
+                        "Freundliche Grüsse", D).name == "Infoschreiben"
+
+
+def test_cli_cv_has_no_service(tmp_path):
+    import csv as _csv
+    from app.cli import main
+    make_pdf(tmp_path / "cv.pdf", ["Markus Muster\nLebenslauf\nPersonalien\nBeruflicher Werdegang\n"
+                                   "Kraftwerk Group AG: Internet und Festnetz Projekte\nAusbildung"])
+    out = tmp_path / "u.csv"
+    main([str(tmp_path / "cv.pdf"), "--no-ocr", "--kurz", "--csv", str(out)])
+    row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+    assert row["Dokumenttyp"] == "Lebenslauf" and row["Leistung"] == "" and row["Leistungsart"] == ""
+
+
+def test_negative_keywords_tax_and_credit_card():
+    from app.recognition.category import DEFAULT_CATEGORIES as C, CategoryGuess, find_category
+    from app.recognition.service import find_service
+    t = ("Steueramt des Kantons Aargau\nDefinitive Steuerrechnung 2025\nDirekte Bundessteuer\nSchlussrechnung\n"
+         "abzüglich provisorische Rechnung 2025  1000.00\nTotal CHF 200.00")
+    s = find_service(t, CategoryGuess("Steuern", 0.8, []), C)
+    assert s.name == "Definitive Steuerrechnung 2025 + Direkte Bundessteuer"
+    t = "Provisorische Steuerrechnung 2026\nStaatssteuer"
+    assert find_service(t, CategoryGuess("Steuern", 0.8, []), C).name.startswith("Provisorische Steuerrechnung 2026")
+    cc = ("TopCard Service AG\nKreditkartenabrechnung in CHF\nKartennummer 5555 xxxx\nHotel Adler  320.00\n"
+          "Swisscom Mobile  45.00\nSBB Billett  20.00\nTotal 2926.60")
+    c = find_category(cc, "TopCard Service AG", C)
+    assert c.name == "Kreditkarte" and find_service(cc, c, C).name == "Kreditkartenabrechnung"
+    # 'gegen' wirkt bei Kategorien
+    cats = {"A": {"stark": ["wort"], "gegen": ["nein"]}, "B": {"stark": ["wort"]}}
+    assert find_category("wort nein", categories=cats).name == "B"
+
+
+def test_categories_v3_upgrade_replaces_untouched_keeps_custom(tmp_path):
+    import json
+    from app.recognition.category import _HISTORY_DIR, load_categories
+    v3 = json.loads((_HISTORY_DIR / "kategorien_v3.json").read_text(encoding="utf-8"))
+    v3["_version"] = 3
+    v3["Strom"]["stark"].append("mein-eigenes-wort")          # selbst geaendert
+    p = tmp_path / "kategorien.json"
+    p.write_text(json.dumps(v3, ensure_ascii=False), encoding="utf-8")
+    cats = load_categories(p)
+    assert "Definitive Steuerrechnung {Jahr}" in cats["Steuern"]["leistungen"]   # unveraendert -> neu
+    assert "Kreditkarte" in cats and "kreditkarte" not in cats["Bank & Gebühren"]["stark"]
+    assert "mein-eigenes-wort" in cats["Strom"]["stark"]                          # eigenes bleibt
+
+
+# ---------- bestehende Ordner, Ablegen, Rueckgaengig ----------
+def test_match_existing_folders(tmp_path):
+    from app.storage.naming import NamePlanner, build_values, make_target, match_folder
+    assert match_folder("Rechnung", ["Rechnungen", "Verträge"]) == "Rechnungen"
+    assert match_folder("Vertrag", ["Rechnungen", "Verträge"]) == "Verträge"
+    assert match_folder("Police", ["Policen"]) == "Policen"
+    assert match_folder("Mahnung", ["Rechnungen"]) is None
+    (tmp_path / "Swisscom" / "Rechnungen").mkdir(parents=True)
+    pl = NamePlanner(tmp_path)
+    t = pl.reserve(make_target(build_values(supplier="swisscom", doctype="Rechnung", number="1"), Settings()))
+    assert t.folder == ["Swisscom", "Rechnungen"] and t.new_folders == []
+    t = pl.reserve(make_target(build_values(supplier="Swisscom", doctype="Mahnung", number="1"), Settings()))
+    assert t.folder == ["Swisscom", "Mahnung"] and t.new_folders == ["Mahnung"]
+    t = pl.reserve(make_target(build_values(supplier="Neu", doctype="Rechnung", number="1"), Settings()))
+    assert t.new_folders == ["Neu", "Rechnung"]
+
+
+def test_writer_files_skips_duplicates_and_undo(tmp_path):
+    from app.storage.writer import Writer, undo
+    src = tmp_path / "quelle.pdf"
+    make_pdf(src, ["Seite A", "Seite B", "Seite C"])
+    root = tmp_path / "ablage"
+    root.mkdir()
+    w = Writer(root)
+    r1 = w.file(src, 2, 3, ["Firma", "Rechnungen"], "x.pdf")
+    assert r1.status == "abgelegt" and r1.path == root / "Firma" / "Rechnungen" / "x.pdf"
+    import pymupdf
+    d = pymupdf.open(str(r1.path)); assert d.page_count == 2 and "Seite B" in d[0].get_text(); d.close()
+    assert src.exists()                                            # Original unveraendert
+    r2 = w.file(src, 1, 1, ["Firma", "Rechnungen"], "x.pdf")
+    assert r2.path.name == "x_2.pdf"                               # nie ueberschreiben
+    # zweiter Lauf: gleiche Seiten werden uebersprungen
+    w2 = Writer(root)
+    assert w2.file(src, 2, 3, ["Firma", "Rechnungen"], "x.pdf").status == "bereits abgelegt"
+    # rueckgaengig: veraenderte Datei bleibt, Rest wird entfernt
+    r2.path.write_bytes(b"veraendert")
+    msgs = undo(w.protocol)
+    assert not r1.path.exists() and r2.path.exists()
+    assert any("NICHT geloescht" in m for m in msgs)
+    # nach Rueckgaengig darf neu abgelegt werden
+    assert Writer(root).file(src, 2, 3, ["Firma", "Rechnungen"], "x.pdf").status == "abgelegt"
+
+
+def test_cli_ablegen_end_to_end(tmp_path, capsys):
+    import csv as _csv
+    from app.cli import main
+    root = tmp_path / "ablage"
+    (root / "SBB" / "Rechnungen").mkdir(parents=True)
+    src = tmp_path / "eingang"
+    src.mkdir()
+    make_pdf(src / "sbb.pdf", ["SBB AG\nRechnung\nRechnungsnummer: 2026-555\nRechnungsdatum: 01.12.2026\n"
+                               "1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"])
+    out = tmp_path / "u.csv"
+    assert main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen", "--csv", str(out)]) == 0
+    target = root / "SBB" / "Rechnungen" / "2026-555_2026.12.01_Halbtax-Abo.pdf"
+    assert target.exists() and (src / "sbb.pdf").exists()
+    row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+    assert row["Ablage-Status"] == "abgelegt" and row["Ordner vorhanden"] == "ja"
+    # zweiter Lauf: bereits abgelegt
+    main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen"])
+    assert "BEREITS ABGELEGT" in capsys.readouterr().out
+    assert not (root / "SBB" / "Rechnungen" / "2026-555_2026.12.01_Halbtax-Abo_2.pdf").exists()
+    # rueckgaengig (letzter Lauf hat nichts abgelegt -> den ersten Lauf angeben)
+    from app.storage.writer import protocols_dir
+    first = sorted(protocols_dir().glob("ablage_*.csv"))
+    main(["--rueckgaengig", str(first[0])])
+    assert not target.exists() and (root / "SBB" / "Rechnungen").exists()   # bestehender Ordner bleibt
+    # ohne Ablage: Fehler
+    assert main([str(src), "--no-ocr", "--ablegen", "--ablage", str(tmp_path / "gibtsnicht")]) == 2
+
+
+def test_ki_doctype_and_supplier_via_fake_ollama(tmp_path):
+    import csv as _csv
+    from app.cli import main
+    srv, seen = _fake_ollama({"dokumenttyp": "Lebenslauf", "ersteller": "Markus Muster", "leistung": "",
+                              "kategorie": "Sonstiges", "sicherheit": 0.9})
+    st = Settings.load(); st.ollama_url = f"http://127.0.0.1:{srv.server_port}"; st.save()
+    try:
+        make_pdf(tmp_path / "x.pdf", ["Markus Muster\nMusterweg 1\n2010-2020 Projektleiter\n" + "x " * 20])
+        out = tmp_path / "u.csv"
+        main([str(tmp_path / "x.pdf"), "--no-ocr", "--kurz", "--ki", "--csv", str(out)])
+        row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+        assert row["Dokumenttyp"] == "Lebenslauf" and row["Lieferant"] == "Markus Muster"
+        assert row["Leistung"] == ""
+        assert "Lebenslauf" in seen[0]["format"]["properties"]["dokumenttyp"]["enum"]
+    finally:
+        srv.shutdown()
+        Settings().save()

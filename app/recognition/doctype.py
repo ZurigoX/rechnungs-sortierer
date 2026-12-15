@@ -1,0 +1,233 @@
+"""Dokumenttyp erkennen: Rechnung, Mahnung, Vertrag, Anleitung, Infoschreiben, ...
+
+Die Typen stehen in dokumenttypen.json im Datenverzeichnis (%APPDATA%\\rechnungs-sortierer).
+Die Datei wird beim ersten Lauf angelegt und kann frei bearbeitet werden.
+
+Aufbau je Typ:
+  "stark":    eindeutige Stichwoerter (+3, im Kopf der ersten Seite doppelt)
+  "schwach":  Hinweise (+1, im Kopf doppelt)
+  "vorrang":  optional, Zusatzpunkte wenn ein starkes Stichwort trifft (z. B. Mahnung vor Rechnung,
+              weil eine Mahnung auch das Wort 'Rechnung' enthaelt)
+  "gegen":    optional, Woerter, die gegen diesen Typ sprechen (-3 je Treffer, im Kopf doppelt),
+              z. B. Infoschreiben gegen 'rechnungsnummer'
+  "leistung": optional, false = keine Leistungsart/Leistung bestimmen (z. B. Lebenslauf)
+  "ordner":   optional, Ordnername in der Ablage (Standard: Name des Typs)
+  "name_lang", "name_kurz": optional, eigene Namensvorlagen nur fuer diesen Typ
+Stichwoerter wie in kategorien.json: am Wortanfang, mit * davor auch mitten im Wort,
+kurze Woerter (bis 4 Zeichen) nur als ganzes Wort.
+Trifft kein Typ, wird "Sonstiges" verwendet.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.recognition.category import _found, upgrade_config
+
+W_STRONG, W_WEAK, W_AGAINST, HEAD_FACTOR, HEAD_LINES = 3, 1, 3, 2, 15
+MIN_SCORE = 3
+FALLBACK = "Sonstiges"
+DOCTYPES_VERSION = 2
+
+DEFAULT_DOCTYPES: dict[str, dict] = {
+    "Rechnung": {
+        "stark": ["rechnung", "*steuerrechnung", "*prämienrechnung", "*schlussrechnung", "*teilrechnung",
+                  "*jahresrechnung", "*stromrechnung", "*abrechnung", "invoice", "facture", "fattura"],
+        "schwach": ["zahlbar bis", "zahlbar innert", "zahlteil", "empfangsschein", "einzahlungsschein",
+                    "total chf", "rechnungsbetrag", "betrag inkl", "mwst"],
+    },
+    "Mahnung": {
+        "vorrang": 3,
+        "stark": ["mahnung", "zahlungserinnerung", "letzte mahnung", "rappel", "sollecito", "payment reminder",
+                  "betreibungsandrohung"],
+        "schwach": ["überfällig", "ausstehend", "noch nicht beglichen", "mahngebühr", "offener betrag"],
+    },
+    "Gutschrift": {
+        "vorrang": 3,
+        "stark": ["gutschrift", "rückerstattung", "credit note", "note de crédit"],
+        "schwach": ["zu ihren gunsten", "wird ihnen überwiesen", "erstattung"],
+    },
+    "Offerte": {
+        "vorrang": 2,
+        "stark": ["offerte", "angebot", "kostenvoranschlag", "devis", "quotation"],
+        "schwach": ["gültig bis", "unverbindlich", "freibleibend"],
+    },
+    "Auftragsbestätigung": {
+        "vorrang": 2,
+        "stark": ["auftragsbestätigung", "bestellbestätigung", "buchungsbestätigung", "order confirmation",
+                  "reservationsbestätigung"],
+        "schwach": ["vielen dank für ihre bestellung", "ihre bestellung", "ihre buchung"],
+    },
+    "Lieferschein": {
+        "vorrang": 2,
+        "stark": ["lieferschein", "packzettel", "delivery note", "bulletin de livraison"],
+        "schwach": ["geliefert", "lieferadresse", "anzahl kolli"],
+    },
+    "Quittung": {
+        "vorrang": 1,
+        "stark": ["quittung", "kassenbon", "kassenbeleg", "zahlungsbestätigung", "receipt"],
+        "schwach": ["bar bezahlt", "betrag erhalten", "kartenzahlung"],
+    },
+    "Vertrag": {
+        "vorrang": 1,
+        "gegen": ["lebenslauf", "curriculum vitae"],
+        "stark": ["vertrag", "vereinbarung", "*vertrag", "contract", "contrat", "abonnementsvertrag"],
+        "schwach": ["vertragsbeginn", "laufzeit", "unterschrift", "vertragsparteien", "kündigungsfrist"],
+    },
+    "Vertragsänderung": {
+        "vorrang": 2,
+        "stark": ["vertragsänderung", "änderung ihres abonnements", "abo-änderung", "nachtrag"],
+        "schwach": ["ab sofort", "neu gilt"],
+    },
+    "Kündigung": {
+        "vorrang": 3,
+        "stark": ["kündigung", "kündigungsbestätigung", "résiliation", "disdetta", "cancellation"],
+        "schwach": ["per ende", "kündigen", "beendigung"],
+    },
+    "Police": {
+        "vorrang": 2,
+        "stark": ["police", "versicherungspolice", "versicherungsnachweis", "versicherungsausweis",
+                  "*police"],
+        "schwach": ["versicherungsbeginn", "versicherungssumme", "deckung", "versicherte person"],
+    },
+    "Kontoauszug": {
+        "vorrang": 2,
+        "stark": ["kontoauszug", "*auszug", "vermögensausweis", "depotauszug", "zinsausweis",
+                  "kontoabschluss", "account statement"],
+        "schwach": ["saldo", "valuta", "buchungstext", "gutschrift"],
+    },
+    "Lohnausweis": {
+        "vorrang": 3,
+        "stark": ["lohnausweis", "lohnabrechnung", "salärabrechnung", "*lohnabrechnung",
+                  "rentenbescheinigung"],
+        "schwach": ["bruttolohn", "nettolohn", "ahv", "pensionskasse"],
+    },
+    "Steuerdokument": {
+        "vorrang": 2,
+        "stark": ["veranlagungsverfügung", "steuererklärung", "einschätzungsentscheid", "steuerausweis",
+                  "*veranlagung", "wertschriftenverzeichnis"],
+        "schwach": ["steuerbares einkommen", "steuerperiode", "steuerverwaltung"],
+    },
+    "Bescheinigung": {
+        "vorrang": 1,
+        "stark": ["bescheinigung", "bestätigung", "zertifikat", "attest", "nachweis", "zeugnis",
+                  "certificate"],
+        "schwach": ["hiermit bestätigen", "wird bestätigt"],
+    },
+    "Garantie": {
+        "vorrang": 2,
+        "stark": ["garantieschein", "garantiekarte", "garantie", "warranty", "gewährleistung"],
+        "schwach": ["seriennummer", "kaufdatum"],
+    },
+    "Anleitung": {
+        "vorrang": 2,
+        "stark": ["bedienungsanleitung", "gebrauchsanweisung", "anleitung", "benutzerhandbuch", "handbuch",
+                  "installationsanleitung", "montageanleitung", "user manual", "quick start", "kurzanleitung"],
+        "schwach": ["sicherheitshinweise", "inbetriebnahme", "schritt 1", "fehlerbehebung", "technische daten"],
+    },
+    "Infoschreiben": {
+        "stark": ["informationsschreiben", "wichtige informationen", "wir informieren", "newsletter",
+                  "preisänderung", "preisanpassung", "änderung der agb", "änderungen der agb"],
+        "schwach": ["information", "mitteilung", "sehr geehrte", "freundliche grüsse", "freundlichen grüssen"],
+        "gegen": ["rechnungsnummer", "rechnungsdatum", "rechnungsbetrag", "total chf", "zahlbar bis",
+                  "zahlbar innert", "zahlteil", "fällig"],
+    },
+    "Lebenslauf": {
+        "vorrang": 6, "leistung": False,
+        "stark": ["lebenslauf", "curriculum vitae", "cv", "beruflicher werdegang", "berufserfahrung",
+                  "berufliche erfahrung", "personalien"],
+        "schwach": ["ausbildung", "weiterbildung", "sprachkenntnisse", "it-kenntnisse", "edv-kenntnisse",
+                    "hobbys", "interessen", "geburtsdatum", "zivilstand", "nationalität", "referenzen"],
+        "gegen": ["rechnungsnummer", "zahlbar bis"],
+    },
+    "Bewerbung": {
+        "vorrang": 5, "leistung": False,
+        "stark": ["bewerbung", "bewerbungsschreiben", "motivationsschreiben", "bewerbe mich", "ihre stelle"],
+        "schwach": ["stelleninserat", "vorstellungsgespräch", "eintrittstermin"],
+    },
+    "Arbeitszeugnis": {
+        "vorrang": 6, "leistung": False,
+        "stark": ["arbeitszeugnis", "zwischenzeugnis", "arbeitsbestätigung", "schlusszeugnis"],
+        "schwach": ["war vom", "tätig", "verlässt uns", "wünschen wir"],
+    },
+    "AGB": {
+        "vorrang": 1,
+        "stark": ["allgemeine geschäftsbedingungen", "agb", "nutzungsbedingungen", "datenschutzerklärung",
+                  "versicherungsbedingungen", "avb"],
+        "schwach": ["geltungsbereich", "haftung", "gerichtsstand"],
+    },
+    "Bericht": {
+        "vorrang": 1,
+        "stark": ["bericht", "befund", "gutachten", "protokoll", "prüfbericht", "arztbericht"],
+        "schwach": ["ergebnis", "beurteilung", "empfehlung"],
+    },
+}
+
+
+@dataclass
+class DocTypeGuess:
+    name: str
+    confidence: float
+    hits: list[str]
+    alternatives: list[str] = field(default_factory=list)
+    spec: dict = field(default_factory=dict)        # Eintrag aus dokumenttypen.json (Ordner, Vorlagen)
+
+    @property
+    def folder(self) -> str:
+        return self.spec.get("ordner") or self.name
+
+    @property
+    def wants_service(self) -> bool:
+        return self.spec.get("leistung", True) is not False
+
+
+def doctypes_path() -> Path:
+    from app.settings import data_dir
+    return data_dir() / "dokumenttypen.json"
+
+
+def load_doctypes(path: Path | None = None) -> dict[str, dict]:
+    path = path or doctypes_path()
+    hint = __doc__.split("Aufbau je Typ:")[1].strip().splitlines()
+    if path.exists():
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("_version", 0) < DOCTYPES_VERSION:
+            upgrade_config(raw, DEFAULT_DOCTYPES, ["dokumenttypen_v1.json"])
+            raw["_version"], raw["_hinweis"] = DOCTYPES_VERSION, hint
+            path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
+    data = {"_version": DOCTYPES_VERSION, "_hinweis": hint}
+    data.update(DEFAULT_DOCTYPES)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return dict(DEFAULT_DOCTYPES)
+
+
+def find_doctype(text: str, doctypes: dict[str, dict] | None = None) -> DocTypeGuess:
+    """Bester Dokumenttyp; ohne Treffer 'Sonstiges' mit niedriger Sicherheit."""
+    types = doctypes if doctypes is not None else load_doctypes()
+    head = "\n".join([l for l in text.splitlines() if l.strip()][:HEAD_LINES])
+    scored: list[tuple[float, str, list[str]]] = []
+    for name, spec in types.items():
+        score, hits = 0.0, []
+        strong = _found(spec.get("stark", []), text)
+        for k in strong:
+            score += W_STRONG * (HEAD_FACTOR if _found([k], head) else 1)
+            hits.append(k)
+        for k in _found(spec.get("schwach", []), text):
+            score += W_WEAK * (HEAD_FACTOR if _found([k], head) else 1)
+            hits.append(k)
+        if strong:
+            score += float(spec.get("vorrang", 0))
+        for k in _found(spec.get("gegen", []), text):
+            score -= W_AGAINST * (HEAD_FACTOR if _found([k], head) else 1)
+            hits.append(f"gegen:{k}")
+        if score >= MIN_SCORE:
+            scored.append((score, name, hits))
+    if not scored:
+        return DocTypeGuess(FALLBACK, 0.2, [], spec=types.get(FALLBACK, {}))
+    scored.sort(key=lambda x: -x[0])
+    best, second = scored[0][0], (scored[1][0] if len(scored) > 1 else 0)
+    conf = round(min(0.95, best / (best + second + 3)), 2)
+    alts = [n for s, n, _ in scored[1:3] if s >= best * 0.5]
+    return DocTypeGuess(scored[0][1], conf, scored[0][2], alts, types[scored[0][1]])

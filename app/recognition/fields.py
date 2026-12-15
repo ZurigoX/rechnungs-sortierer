@@ -323,6 +323,43 @@ _INVNO_AFTER_COLON = re.compile(rf"^(?P<qual>[^\d:]{{0,60}}):[ \t]*(?P<val>{_TOK
 _INVNO_PLAIN = re.compile(rf"^(?P<qual>[^\d:]{{0,40}}?)[ \t#]*(?P<val>{_TOKEN})")
 
 
+# weitere Nummern fuer andere Dokumenttypen (Vorrang nach Reihenfolge), Kundennummer nur als Rueckfall
+_DOCNO_LABELS = [
+    (re.compile(r"(?:vertrags?|police|policen|polizze|versicherungs?)[ \t]*-?[ \t]*(?:nummer|nr\.?)|"
+                r"police[ \t]+no\.?", re.I), 0.75),
+    (re.compile(r"(?:gutschrift|mahnung|offert|offerte|angebots?|auftrags?|bestell|lieferschein|dokument|"
+                r"verf[uü]gungs?|veranlagungs?|fall|referenz|order)[ \t]*-?[ \t]*(?:nummer|nr\.?|no\.?)", re.I), 0.7),
+    (re.compile(r"kunden[ \t]*-?[ \t]*(?:nummer|nr\.?)|customer[ \t]*(?:no\.?|number)", re.I), 0.4),
+]
+
+
+def _number_after(label_re: re.Pattern, text: str, conf: float) -> Found | None:
+    for line in text.splitlines():
+        for lm in label_re.finditer(line):
+            rest = re.sub(r"\s+", " ", line[lm.end():])
+            for rx in (_INVNO_AFTER_COLON, _INVNO_PLAIN):
+                m = rx.match(rest)
+                if not m:
+                    continue
+                val = m.group("val").rstrip(".,")
+                if _DATE_NUM_RE.fullmatch(val) or len(val) < 3:
+                    continue
+                hint = (lm.group(0) + m.group("qual")).strip(" :#")
+                return Found(val, conf, hint)
+    return None
+
+
+def find_document_number(text: str) -> Found | None:
+    """Rechnungsnummer, sonst Vertrags-/Police-/Auftrags-/... Nummer, zuletzt Kundennummer."""
+    f = find_invoice_number(text)
+    if f:
+        return f
+    for rx, conf in _DOCNO_LABELS:
+        if (f := _number_after(rx, text, conf)):
+            return f
+    return None
+
+
 def find_invoice_number(text: str) -> Found | None:
     for line in text.splitlines():
         for lm in _INVNO_LABEL_RE.finditer(line):
@@ -351,7 +388,7 @@ def extract_all(text: str, date_text: str | None = None) -> dict[str, Found]:
     """date_text: Text ohne Zahlschein-Seiten (dort stehen Faelligkeitsdaten)."""
     out: dict[str, Found] = {}
     for key, fn in (("Datum", find_date), ("Leistungsdatum", find_service_date),
-                    ("Rechnungsnummer", find_invoice_number),
+                    ("Rechnungsnummer", find_invoice_number), ("Dokumentnummer", find_document_number),
                     ("Betrag", find_amount), ("Waehrung", find_currency)):
         use_date_text = key in ("Datum", "Leistungsdatum") and date_text is not None
         f = fn(date_text if use_date_text else text)

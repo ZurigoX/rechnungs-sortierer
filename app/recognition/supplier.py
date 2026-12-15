@@ -39,7 +39,7 @@ _ORGWORD = re.compile(
 _SKIP_START = re.compile(
     r"^(bankverbindung|konto|iban|bic|swift|tel|fax|e-?mail|www|http|kundennummer|kunden-nr|"
     r"rechnungs|datum|seite|page|zahlbar|mwst|ust|uid|betrag|total|ihre?\b|herr|frau|sehr geehrte)", re.I)
-_SPLIT = re.compile(r"\s[·•|]\s|\s[-–—]\s|,\s|\s{2,}")
+_SPLIT = re.compile(r"\s[·•|*]+\.?\s|\s[-–—]\s|,\s|\s{2,}")
 _TITLE_PREFIX = re.compile(r"^(rechnung|invoice|mahnung)\s+(?:der|des|von|vom|von der)\s+", re.I)
 # Beschriftungen im Zahlschein: nie ein Name
 _SLIP_LABEL = re.compile(
@@ -76,9 +76,20 @@ _STRAY_START = re.compile(r"^(?:[^\W\d_]\s+)+(?=[^\W\d_]{2,})")
 _STRAY_END = re.compile(r"(?<=[^\W\d_]{2})(?:\s+[^\W\d_])+$")
 
 
+# Rollen, deren Namen NICHT der Ersteller sind (z. B. Leistungsabrechnung der Krankenkasse)
+_ROLE_LABEL = re.compile(r"(leistungserbringer|behandelnde[rn]?\b|verordnende[rn]?\b|zuweisende[rn]?\b|"
+                         r"[uü]berweisende[rn]?\b|versicherte[rn]?\s+person|patient)", re.I)
+_MONEY_AT_END = re.compile(r"\d[.,]\d{2}\s*(?:chf|eur|fr\.)?\s*$", re.I)
+
+
 def _clean(name: str) -> str:
     name = _TITLE_PREFIX.sub("", name.strip(" :;-–—"))
     name = re.sub(r"\s+", " ", name).strip()
+    name = re.sub(r"^\d{1,3}[.)]?\s+(?=[^\W\d_])", "", name)        # Positionsnummer '1 Apotheke ...'
+    m = _LEGAL.search(name)
+    if m and m.start() > 0:
+        name = name[:m.end()]           # nach der Rechtsform folgt Adresse o. ae.: 'Muster AG *. Strasse 1'
+    name = re.sub(r"\s+[*·•|.\-]+$", "", name)
     name = _STRAY_START.sub("", name)
     if not _LEGAL.search(name.rsplit(" ", 1)[-1]):     # 'Muster SA' nicht anfassen
         name = _STRAY_END.sub("", name)
@@ -184,8 +195,13 @@ def header_candidates(text: str, max_lines: int = 15) -> list[tuple[float, str]]
             return
         out.append((score + bonus - idx * 0.01, _pretty(piece)))
 
+    blocked: set[int] = set()
     for idx, line in enumerate(lines):
-        if not line or len(line) > 80 or _SKIP_START.match(line):
+        if _ROLE_LABEL.search(line):
+            blocked.update((idx, idx + 1))          # Rolle + die Zeile danach
+    for idx, line in enumerate(lines):
+        if (not line or len(line) > 80 or _SKIP_START.match(line) or idx in blocked
+                or _MONEY_AT_END.search(line)):     # Tabellenzeile mit Betrag ist kein Briefkopf
             continue
         for piece in _SPLIT.split(line):
             consider(piece, idx)
@@ -242,6 +258,17 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s)).strip()
 
 
+def _matches_domain(name: str, domain: str) -> bool:
+    """'Felix Emmenegger AG' ~ emmeneggerag.ch, 'CSS Versicherung AG' ~ css.ch."""
+    label = re.sub(r"[^a-z0-9]", "", _norm(domain.split(".")[0]))
+    n = _norm(name)
+    if len(label) < 3 or not n:
+        return False
+    if label in n.replace(" ", ""):
+        return True
+    return any(len(w) >= 4 and w in label for w in n.split())
+
+
 def _same(a: str, b: str) -> bool:
     na, nb = _norm(a), _norm(b)
     return bool(na and nb) and fuzz.token_set_ratio(na, nb) >= 90
@@ -267,12 +294,18 @@ def find_supplier(pages: list[str], known: list[str] | None = None) -> SupplierG
     known = known or []
     cands: list[SupplierGuess] = []   # Reihenfolge = Vorrang bei gleicher Sicherheit
 
+    domains = [tok[4:] for t in pages for tok in sorted(fingerprint(t)) if tok.startswith("dom:")]
     for t in pages:
         hc = header_candidates(strip_payment_slip(t))
         if hc:
-            score, name = hc[0]
-            conf = 0.8 if score >= 2.5 else 0.6
-            cands.append(SupplierGuess(name, conf, "Briefkopf", detected=name))
+            # passt ein Kandidat zur Webadresse (css.ch -> 'CSS Versicherung AG'), hat er Vorrang
+            dom_hit = next(((sc, n) for sc, n in hc if any(_matches_domain(n, d) for d in domains)), None)
+            if dom_hit and not any(_matches_domain(hc[0][1], d) for d in domains):
+                cands.append(SupplierGuess(dom_hit[1], 0.85, "Briefkopf + Webadresse", detected=dom_hit[1]))
+            else:
+                score, name = hc[0]
+                conf = 0.85 if any(_matches_domain(name, d) for d in domains) else (0.8 if score >= 2.5 else 0.6)
+                cands.append(SupplierGuess(name, conf, "Briefkopf", detected=name))
             break
     payee = find_payee(pages)
     if payee:

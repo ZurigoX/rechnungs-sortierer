@@ -1,7 +1,8 @@
 """Prototyp ohne Oberflaeche.
 
     python -m app.cli PFAD [--rekursiv] [--kurz] [--csv uebersicht.csv] [--ki | --ki-immer]
-                           [--no-ocr] [--text] [--debug]
+                           [--ablage ABLAGE] [--ablegen] [--no-ocr] [--text] [--debug]
+    python -m app.cli --rueckgaengig PROTOKOLL|letzte
 
 PFAD ist eine PDF-Datei oder ein Ordner (dann werden alle PDFs darin verarbeitet).
 """
@@ -16,24 +17,30 @@ from app.pdf.reader import PdfProblem, read_pdf
 from app.pdf.splitter import boundary_scores, page_of, propose_segments
 from app.llm.ollama import OllamaUnavailable, suggest_service
 from app.recognition.category import CategoryGuess, categories_path, find_category, load_categories
+from app.recognition.doctype import DocTypeGuess, doctypes_path, find_doctype, load_doctypes
 from app.recognition.service import find_positions, find_service
 from app.recognition.fields import extract_all, find_ibans, find_invoice_number
 from app.recognition.pagetypes import is_payment_slip, is_payment_slip_only, strip_payment_slip
 from app.recognition.sender import fingerprint
-from app.recognition.supplier import find_payee, find_supplier
+from app.recognition.supplier import SupplierGuess, _same, find_payee, find_supplier, match_known
 from app.settings import Settings
 from app.storage.folders import list_supplier_folders
+from app.storage.naming import NamePlanner, build_values, make_target, supplier_folder_name
+from app.storage.writer import Writer, protocols_dir, undo
 
-FIELD_KEYS = ("Datum", "Leistungsdatum", "Rechnungsnummer", "Betrag", "Waehrung")
-CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Lieferant", "Lieferant Sicherheit",
+FIELD_KEYS = ("Datum", "Leistungsdatum", "Dokumentnummer", "Betrag", "Waehrung")
+CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Zielpfad", "Zielordner",
+               "Dateiname kurz", "Dateiname lang", "Dokumenttyp", "Dokumenttyp Sicherheit",
+               "Dokumenttyp Alternativen", "Lieferant", "Lieferant Sicherheit",
                "Lieferant Quelle", "Ordner", "Alternativen", "Zahlungsempfaenger", "Leistungsart",
                "Leistungsart Sicherheit", "Leistungsart Alternativen", "Leistung", "Leistung Sicherheit",
                "Leistung Quelle", "Leistung Alternativen", "Datum", "Leistungsdatum",
-               "Rechnungsnummer", "Betrag", "Waehrung", "IBAN", "Pfad", "Fehler"]
+               "Dokumentnummer", "Nummer Quelle", "Betrag", "Waehrung", "IBAN", "Ordner vorhanden",
+               "Ablage-Status", "Abgelegt als", "Pfad", "Fehler"]
 
 
 # Spalten, die Excel sonst umdeutet ('1-1' -> Datum, '03-2026' -> Datum, lange Nummern -> 1.2E+15)
-_EXCEL_TEXT_COLUMNS = ("Seiten", "Rechnungsnummer", "Datum", "Leistungsdatum")
+_EXCEL_TEXT_COLUMNS = ("Seiten", "Dokumentnummer", "Datum", "Leistungsdatum")
 
 
 def _excel_text(value) -> str:
@@ -76,22 +83,47 @@ class KiState:
         return self.mode != "aus" and not self.error
 
 
-def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki: KiState) -> None:
-    svc, cat = r["service"], r["category"]
-    unsure = svc is None or svc.confidence < 0.6 or cat is None
+def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki: KiState,
+              doctypes: dict, known: list[str]) -> None:
+    svc, cat, dt, sup = r["service"], r["category"], r["doctype"], r["supplier"]
+    wants = dt.wants_service
+    unsure = ((wants and (svc is None or svc.confidence < 0.6 or cat is None))
+              or dt.confidence < 0.5 or sup is None or sup.confidence < 0.6)
     if not ki.active or (ki.mode == "auto" and not unsure):
         return
     try:
         ki.calls += 1
-        g = suggest_service(main_text, list(categories), r["positions"], settings)
+        g = suggest_service(main_text, list(categories), r["positions"], settings, list(doctypes))
     except OllamaUnavailable as e:
         ki.error = str(e)
         print(f"\nHINWEIS KI: {e} - KI fuer den restlichen Lauf abgeschaltet.")
         return
     if g is None:
         return
-    if cat is None and g.category:
+    # Dokumenttyp: KI nur, wenn die Regeln unsicher sind
+    if g.doctype and g.doctype != dt.name:
+        if dt.confidence < 0.5:
+            r["doctype"] = DocTypeGuess(g.doctype, 0.5, ["KI"], [dt.name], doctypes.get(g.doctype, {}))
+            wants = r["doctype"].wants_service
+        else:
+            dt.alternatives.insert(0, f"{g.doctype} (KI)")
+    # Ersteller: KI nur, wenn nichts oder wenig Sicheres gefunden wurde, sonst als Alternative
+    if g.supplier:
+        if sup is None or sup.confidence < 0.6:
+            folder = match_known(g.supplier, known)
+            new = SupplierGuess(folder or g.supplier, 0.55, "KI (Ollama)", folder=folder, detected=g.supplier)
+            if sup:
+                new.alternatives = [sup.name] + sup.alternatives
+            r["supplier"] = new
+        elif not _same(g.supplier, sup.detected) and g.supplier not in sup.alternatives:
+            sup.alternatives.insert(0, f"{g.supplier} (KI)")
+    if not wants:
+        r["category"], r["service"] = None, None
+        return
+    if r["category"] is None and g.category:
         r["category"] = CategoryGuess(g.category, 0.5, ["KI"])
+    if not g.name:
+        return
     if svc is None or g.confidence > svc.confidence:
         if svc:
             g.alternatives = [svc.name] + [a for a in svc.alternatives if a != g.name][:2]
@@ -100,9 +132,28 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
         svc.alternatives.insert(0, f"{g.name} (KI)")
 
 
+def _target(r: dict, settings: Settings, planner: NamePlanner | None):
+    sup, f, svc, cat, dt = r["supplier"], r["fields"], r["service"], r["category"], r["doctype"]
+    if sup:
+        supplier = sup.folder or supplier_folder_name(sup.name, settings.rechtsform_entfernen)
+    else:
+        supplier = "Unbekannt"
+    d, sd = f.get("Datum"), f.get("Leistungsdatum")
+    values = build_values(
+        supplier=supplier, doctype=dt.folder, number=f["Dokumentnummer"].value if "Dokumentnummer" in f else "",
+        date_iso=d.value if d else "", date_display=(d.display or d.value) if d else "",
+        service=svc.name if svc else "", category=cat.name if cat else "",
+        service_date=(sd.display or sd.value) if sd else "",
+        amount=f["Betrag"].value if "Betrag" in f else "", currency=f["Waehrung"].value if "Waehrung" in f else "")
+    t = make_target(values, settings, dt.spec)
+    return planner.reserve(t) if planner else t
+
+
 def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: dict,
-                 use_ocr: bool = True, ki: KiState | None = None) -> tuple[list, list[dict]]:
+                 use_ocr: bool = True, ki: KiState | None = None, doctypes: dict | None = None,
+                 planner: NamePlanner | None = None) -> tuple[list, list[dict]]:
     """Liefert (Seiten, Dokument-Zeilen). Wirft PdfProblem bei unlesbaren Dateien."""
+    doctypes = doctypes if doctypes is not None else load_doctypes()
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
     rows = []
     by_no = {p.number: p for p in pages}
@@ -113,24 +164,38 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         main_text = "\n".join(strip_payment_slip(t) for t in texts)
         fields = extract_all(text, date_text=main_text)
         sup = find_supplier(texts, known)
-        cat = find_category(main_text, sup.detected if sup else "", categories)
+        dt = find_doctype(main_text, doctypes)
+        if dt.wants_service:
+            cat = find_category(main_text, sup.detected if sup else "", categories)
+            svc = find_service(main_text, cat, categories, fields["Datum"].value[:4] if "Datum" in fields else None)
+        else:
+            cat = svc = None                    # z. B. Lebenslauf: keine Leistung
         r = {
             "seg": seg, "pages": seg_pages, "text": text, "fields": fields, "supplier": sup,
-            "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text),
+            "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text), "doctype": dt,
             "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": i,
-            "positions": find_positions(main_text), "service": find_service(main_text, cat, categories,
-                                   fields["Datum"].value[:4] if "Datum" in fields else None),
+            "positions": find_positions(main_text), "service": svc,
         }
         if ki:
-            _apply_ki(r, main_text, categories, settings, ki)
+            _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
+        r["target"] = _target(r, settings, planner)
         rows.append(r)
     return pages, rows
 
 
 def _csv_row(pdf: Path, r: dict) -> dict:
     seg, sup, cat, f = r["seg"], r["supplier"], r["category"], r["fields"]
-    row = {
-        **_file_cells(pdf), "Dokument": r["nr"], "Seiten": f"{seg.page_from}-{seg.page_to}",
+    row: dict = {
+        **_file_cells(pdf), "Dokument": r["nr"],
+        "Zielpfad": r["target"].relative(), "Zielordner": "\\".join(r["target"].folder),
+        "Dateiname kurz": r["target"].name_kurz + ".pdf", "Dateiname lang": r["target"].name_lang + ".pdf",
+        "Dokumenttyp": r["doctype"].name, "Dokumenttyp Sicherheit": f"{r['doctype'].confidence:.0%}",
+        "Dokumenttyp Alternativen": " | ".join(r["doctype"].alternatives),
+        "Nummer Quelle": f["Dokumentnummer"].hint if "Dokumentnummer" in f else "",
+        "Ordner vorhanden": ("ja" if not r["target"].new_folders else "neu: " + "\\".join(r["target"].new_folders))
+        if r["target"].new_folders is not None else "",
+        "Ablage-Status": r["ablage"].status if r.get("ablage") else "Trockenlauf",
+        "Abgelegt als": str(r["ablage"].path) if r.get("ablage") and r["ablage"].path else "", "Seiten": f"{seg.page_from}-{seg.page_to}",
         "Trennsicherheit": f"{seg.confidence:.0%}",
         "Lieferant": sup.name if sup else "", "Lieferant Sicherheit": f"{sup.confidence:.0%}" if sup else "",
         "Lieferant Quelle": sup.source if sup else "", "Ordner": (sup.folder or "") if sup else "",
@@ -177,13 +242,18 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
     for r in rows:
         seg, sup, cat, fields = r["seg"], r["supplier"], r["category"], r["fields"]
         if args.kurz:
-            vals = [sup.name if sup else "?", cat.name if cat else "?",
+            vals = [r["doctype"].name, sup.name if sup else "?", cat.name if cat else "?",
                     r["service"].name if r["service"] else "?"]
             vals += [(fields[k].display or fields[k].value) if k in fields else "-" for k in FIELD_KEYS]
             print(f"  Dok {r['nr']} S.{seg.page_from}-{seg.page_to}: " + "  |  ".join(vals))
+            print(f"      -> {r['target'].relative()}{_folder_note(r['target'])}{_ablage_note(r)}")
             continue
         print(f"\n--- Dokument {r['nr']}: Seiten {seg.page_from}-{seg.page_to} "
               f"(Trennsicherheit {seg.confidence:.0%}: {', '.join(seg.reasons)})")
+        dt = r["doctype"]
+        alt = f"  Alternativen: {' | '.join(dt.alternatives)}" if dt.alternatives else ""
+        print(f"  {'Dokumenttyp':19s}: {dt.name}  (Sicherheit {dt.confidence:.0%}, "
+              f"via {', '.join(dt.hits[:4]) or '-'}){alt}")
         if r["slips"]:
             print(f"  Zahlschein auf Seite: {', '.join(map(str, r['slips']))} "
                   "(Teil ab Zahlschein wird fuers Datum ignoriert)")
@@ -216,15 +286,54 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
                                         if f else "nicht gefunden"))
         if r["ibans"]:
             print(f"  IBAN               : {', '.join(r['ibans'])}")
+        t = r["target"]
+        print(f"  {'Ablage (Vorschlag)':19s}: {chr(92).join(t.folder)}{_folder_note(t)}{_ablage_note(r)}")
+        print(f"  {'  Name kurz':19s}: {t.name_kurz}.pdf")
+        print(f"  {'  Name lang':19s}: {t.name_lang}.pdf")
         if args.text:
             print("  Text:\n" + "\n".join("    " + l for l in r["text"].splitlines()[:40]))
+
+
+def _folder_note(t) -> str:
+    if t.new_folders is None:
+        return ""
+    return "  [Ordner vorhanden]" if not t.new_folders else f"  [NEUER Ordner: {chr(92).join(t.new_folders)}]"
+
+
+def _ablage_note(r: dict) -> str:
+    a = r.get("ablage")
+    if not a:
+        return ""
+    return f"\n      => {a.status.upper()}: {a.path or a.message}"
+
+
+def _undo_cmd(which: str) -> int:
+    if which == "letzte":
+        files = sorted(protocols_dir().glob("ablage_*.csv"))
+        if not files:
+            print("Kein Ablage-Protokoll gefunden.")
+            return 2
+        prot = files[-1]
+    else:
+        prot = Path(which)
+    if not prot.exists():
+        print(f"FEHLER: Protokoll nicht gefunden: {prot}")
+        return 2
+    print(f"Rueckgaengig: {prot}")
+    for m in undo(prot):
+        print("  " + m)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="PDFs analysieren (Prototyp)")
-    ap.add_argument("pfad", type=Path, help="PDF-Datei oder Ordner mit PDFs")
+    ap.add_argument("pfad", type=Path, nargs="?", help="PDF-Datei oder Ordner mit PDFs")
+    ap.add_argument("--ablegen", action="store_true",
+                    help="Dokumente wirklich in die Ablage kopieren (Original bleibt unveraendert)")
+    ap.add_argument("--rueckgaengig", metavar="PROTOKOLL",
+                    help="Ablage-Lauf rueckgaengig machen ('letzte' = juengster Lauf)")
     ap.add_argument("--rekursiv", action="store_true", help="auch Unterordner durchsuchen")
     ap.add_argument("--kurz", action="store_true", help="eine Zeile pro Dokument")
     ap.add_argument("--csv", type=Path, help="Uebersicht als CSV speichern (fuer Excel, Trennzeichen ;)")
@@ -236,18 +345,40 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel mit Lieferanten-Ordnern (sonst aus Einstellungen)")
     ap.add_argument("--text", action="store_true", help="erkannten Text ausgeben")
     args = ap.parse_args(argv)
+    if args.rueckgaengig:
+        return _undo_cmd(args.rueckgaengig)
+    if args.pfad is None:
+        ap.error("PFAD fehlt")
 
     settings = Settings.load()
     known = list_supplier_folders(args.ablage or settings.target_dir)
     categories = load_categories()
+    doctypes = load_doctypes()
+    planner = NamePlanner(args.ablage or settings.target_dir)
     pdfs = collect_pdfs(args.pfad, args.rekursiv)
+    root = args.ablage or (Path(settings.target_dir) if settings.target_dir else None)
+    writer = None
+    if args.ablegen:
+        if not root or not Path(root).is_dir():
+            print("FEHLER: --ablegen braucht eine bestehende Ablage (--ablage PFAD oder target_dir in settings.json)")
+            return 2
+        root = Path(root).resolve()
+        inside = [p for p in pdfs if root in p.resolve().parents]
+        if inside:
+            print(f"Hinweis: {len(inside)} PDF(s) liegen schon in der Ablage und werden uebersprungen.")
+            pdfs = [p for p in pdfs if p not in inside]
+        writer = Writer(root)
     if not pdfs:
         print(f"FEHLER: keine PDF gefunden unter '{args.pfad}'")
         return 2
     print(f"Bekannte Lieferanten-Ordner: {len(known)}" if known else
           "Bekannte Lieferanten-Ordner: keine (mit --ablage PFAD angeben)")
     print(f"Kategorien: {len(categories)} (bearbeitbar in {categories_path()})")
+    print(f"Dokumenttypen: {len(doctypes)} (bearbeitbar in {doctypes_path()})")
+    print(f"Ablage: {settings.ablage_vorlage}  |  Name ({settings.dateiname}): "
+          f"{settings.name_kurz if settings.dateiname == 'kurz' else settings.name_lang}  (Trockenlauf)")
     print(f"PDF-Dateien: {len(pdfs)}")
+    print(f"Modus: {'ABLEGEN (Kopie, Original bleibt) nach ' + str(root) if writer else 'Trockenlauf (nichts wird kopiert)'}")
     ki = KiState("immer" if args.ki_immer else "auto" if args.ki else "aus")
     if ki.mode != "aus":
         print(f"KI: {settings.ollama_model} ({'bei jedem Dokument' if ki.mode == 'immer' else 'nur wenn unsicher'})")
@@ -258,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
         if len(pdfs) > 1:
             print(f"\n[{k}/{len(pdfs)}]", end="")
         try:
-            pages, rows = analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, ki=ki)
+            pages, rows = analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, ki=ki,
+                                       doctypes=doctypes, planner=planner)
         except PdfProblem as e:
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {e}")
@@ -270,11 +402,20 @@ def main(argv: list[str] | None = None) -> int:
             csv_rows.append({**_file_cells(pdf), "Fehler": f"{type(e).__name__}: {e}"})
             continue
         n_docs += len(rows)
+        if writer:
+            for r in rows:
+                t = r["target"]
+                r["ablage"] = writer.file(pdf, r["seg"].page_from, r["seg"].page_to, t.folder, t.filename)
+                if r["ablage"].status == "Fehler":
+                    n_err += 1
         print_file(pdf, pages, rows, settings, known, args)
         csv_rows += [_csv_row(pdf, r) for r in rows]
 
     print(f"\n{'=' * 78}\nFertig: {len(pdfs)} Datei(en), {n_docs} Dokument(e), {n_err} Fehler"
           + (f", {ki.calls} KI-Anfrage(n)" if ki.mode != "aus" else ""))
+    if writer and writer.protocol.exists():
+        print(f"Protokoll: {writer.protocol}")
+        print("Rueckgaengig machen:  python -m app.cli --rueckgaengig letzte")
     if args.csv:
         try:
             with open(args.csv, "w", newline="", encoding="utf-8-sig") as fh:

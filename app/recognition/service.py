@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from app.recognition.category import CategoryGuess, _found, _pattern
+from app.recognition.category import CategoryGuess, _against, _found, _pattern
 from app.recognition.fields import _AMOUNT_RE, parse_amount
 
 MAX_SERVICES = 3
@@ -30,6 +30,8 @@ class ServiceGuess:
     source: str
     alternatives: list[str] = field(default_factory=list)
     category: str | None = None       # nur gesetzt, wenn die Quelle eine Kategorie vorschlaegt (KI)
+    doctype: str | None = None        # KI-Vorschlag Dokumenttyp
+    supplier: str | None = None       # KI-Vorschlag Ersteller
 
 
 # Zeilen, die keine Leistungsposition sind
@@ -88,7 +90,7 @@ _DATE_LIKE = re.compile(r"\d{1,2}\.\d{1,2}\.(?:19|20)\d\d")
 def _year_for(keywords: list[str], text: str, year_hint: str | None) -> str | None:
     """Jahr fuer {Jahr}: Zeile mit dem Stichwort -> Zeile mit 'Steuerperiode' o. ae. -> Belegdatum."""
     lines = text.splitlines()
-    for kw in keywords:
+    for kw in [k for k in keywords if not k.strip().startswith("!")]:
         pat = _pattern(kw.strip())
         for line in lines:
             if pat.search(line):
@@ -109,8 +111,8 @@ def _from_dictionary(text: str, cats: list[str], categories: dict,
         services = categories.get(cat, {}).get("leistungen") or {}
         hits = []
         for name, kws in services.items():
-            if not _found(kws, text):
-                continue
+            if not _found(kws, text) or _against(kws, text):
+                continue          # kein Stichwort, oder ein Gegenwort ('!definitive') spricht dagegen
             if "{Jahr}" in name:
                 year = _year_for(kws, text, year_hint)
                 name = name.replace("{Jahr}", year) if year else name.replace(" {Jahr}", "").replace("{Jahr}", "")

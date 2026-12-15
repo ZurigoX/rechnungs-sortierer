@@ -1,0 +1,178 @@
+"""Zielordner und Dateinamen aus Vorlagen bilden (Trockenlauf: es wird nichts verschoben).
+
+Vorlagen (settings.json, je Dokumenttyp in dokumenttypen.json ueberschreibbar):
+  ablage_vorlage  z. B. "{Lieferant}\\{Typ}"
+  name_lang       z. B. "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
+  name_kurz       z. B. "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
+Leere Platzhalter fallen samt Trennzeichen weg. Datum im Format jjjj.mm.tt.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+
+_INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+_SEP_RUN = re.compile(r"([_\-])(?:\s*[_\-])+")
+_LEGAL_END = re.compile(
+    r"[\s,]+(?:AG|GmbH|SA|S[àa]rl|S\.A\.|Ltd\.?|Limited|Inc\.?|LLC|KG|OHG|UG|e\.V\.|eG|SE|BV|NV|"
+    r"S\.r\.l\.|SRL|SpA|Genossenschaft)\.?$")
+
+
+def clean_part(value: str) -> str:
+    """Ein Wert fuer Datei-/Ordnernamen: ungueltige Zeichen ersetzen, Leerraum glaetten."""
+    v = _INVALID.sub("-", str(value or ""))
+    v = re.sub(r"\s+", " ", v).strip(" .")
+    return v
+
+
+def supplier_folder_name(name: str, remove_legal_form: bool = True) -> str:
+    n = name.strip()
+    if remove_legal_form:
+        n = _LEGAL_END.sub("", n).strip() or n
+    return clean_part(n)
+
+
+def render(template: str, values: dict[str, str]) -> str:
+    """Platzhalter fuellen; leere fallen samt doppeltem Trennzeichen weg."""
+    out = _PLACEHOLDER.sub(lambda m: clean_part(values.get(m.group(1), "")), template)
+    out = _SEP_RUN.sub(r"\1", out)
+    out = re.sub(r"\s{2,}", " ", out).strip(" _-.")
+    if out.upper().split(".")[0] in _RESERVED:
+        out += "_"
+    return out
+
+
+def render_folder(template: str, values: dict[str, str]) -> list[str]:
+    parts = re.split(r"[\\/]+", template)
+    return [p for p in (render(t, values) for t in parts) if p]
+
+
+def shorten(name: str, max_len: int) -> str:
+    if len(name) <= max_len:
+        return name
+    return name[:max_len].rstrip(" _-.")
+
+
+@dataclass
+class Target:
+    folder: list[str]          # Ordnerteile unterhalb der Ablage-Wurzel
+    name_lang: str             # ohne .pdf
+    name_kurz: str
+    chosen: str                # "kurz" oder "lang"
+    new_folders: list[str] | None = None   # Ordnerteile, die es in der Ablage noch nicht gibt
+
+    @property
+    def filename(self) -> str:
+        return (self.name_kurz if self.chosen == "kurz" else self.name_lang) + ".pdf"
+
+    def relative(self) -> str:
+        return str(PureWindowsPath(*self.folder, self.filename))
+
+
+def build_values(*, supplier: str = "", doctype: str = "", number: str = "", date_iso: str = "",
+                 date_display: str = "", service: str = "", category: str = "", service_date: str = "",
+                 amount: str = "", currency: str = "") -> dict[str, str]:
+    return {
+        "Lieferant": supplier, "Typ": doctype, "Nummer": number, "Datum": date_display,
+        "Inhalt": service or category, "Leistung": service, "Leistungsart": category,
+        "Leistungsdatum": service_date, "Jahr": date_iso[:4], "Monat": date_iso[5:7],
+        "Betrag": amount, "Waehrung": currency,
+    }
+
+
+def make_target(values: dict[str, str], settings, type_spec: dict | None = None) -> Target:
+    spec = type_spec or {}
+    folder = render_folder(spec.get("ablage_vorlage") or settings.ablage_vorlage, values)
+    lang = shorten(render(spec.get("name_lang") or settings.name_lang, values), settings.max_dateiname)
+    kurz = shorten(render(spec.get("name_kurz") or settings.name_kurz, values), settings.max_dateiname)
+    fallback = values.get("Datum") or "Dokument"
+    return Target(folder, lang or fallback, kurz or lang or fallback,
+                  "lang" if settings.dateiname == "lang" else "kurz")
+
+
+def _folder_key(name: str) -> str:
+    s = name.lower()
+    for a, b in (("ä", "a"), ("ö", "o"), ("ü", "u"), ("ae", "a"), ("oe", "o"), ("ue", "u"), ("ß", "ss")):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def match_folder(name: str, existing: list[str]) -> str | None:
+    """Bestehenden Ordner fuer einen Namen finden: gleich, Ein-/Mehrzahl, kleine Abweichungen.
+
+    'Rechnung' -> 'Rechnungen', 'Vertrag' -> 'Verträge', 'Police' -> 'Policen'.
+    """
+    from rapidfuzz import fuzz
+    key = _folder_key(name)
+    if not key:
+        return None
+    best: tuple[float, str] | None = None
+    for e in existing:
+        ek = _folder_key(e)
+        if not ek:
+            continue
+        if ek == key:
+            return e
+        short, long_ = sorted((key, ek), key=len)
+        if len(short) >= 4 and long_.startswith(short) and len(long_) - len(short) <= 3:
+            score = 95.0                       # Mehrzahl: Rechnung -> Rechnungen
+        else:
+            score = fuzz.ratio(key, ek)
+        if score >= 85 and (best is None or score > best[0]):
+            best = (score, e)
+    return best[1] if best else None
+
+
+class NamePlanner:
+    """Verhindert gleiche Zielnamen und nutzt bestehende Ordner der Ablage."""
+
+    def __init__(self, root: str | Path | None = None):
+        self.root = Path(root) if root else None
+        self.used: set[str] = set()
+        self._dirs: dict[Path, list[str]] = {}
+
+    def _subdirs(self, path: Path) -> list[str]:
+        if path not in self._dirs:
+            try:
+                self._dirs[path] = [d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")]
+            except OSError:
+                self._dirs[path] = []
+        return self._dirs[path]
+
+    def resolve_folders(self, target: Target) -> Target:
+        """Ordnerteile auf bestehende Ordner abbilden; fehlende als neu markieren."""
+        if not self.root:
+            target.new_folders = []
+            return target
+        cur, parts, new = self.root, [], []
+        exists = self.root.is_dir()
+        for part in target.folder:
+            hit = match_folder(part, self._subdirs(cur)) if exists else None
+            if hit:
+                parts.append(hit)
+                cur = cur / hit
+            else:
+                parts.append(part)
+                new.append(part)
+                exists = False
+                cur = cur / part
+        target.folder, target.new_folders = parts, new
+        return target
+
+    def _exists(self, rel: str) -> bool:
+        if rel.lower() in self.used:
+            return True
+        return bool(self.root) and (self.root / Path(*PureWindowsPath(rel).parts)).exists()
+
+    def reserve(self, target: Target) -> Target:
+        self.resolve_folders(target)
+        base_l, base_k = target.name_lang, target.name_kurz
+        n = 1
+        while self._exists(target.relative()):
+            n += 1
+            target.name_lang, target.name_kurz = f"{base_l}_{n}", f"{base_k}_{n}"
+        self.used.add(target.relative().lower())
+        return target

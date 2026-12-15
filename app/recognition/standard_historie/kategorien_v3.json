@@ -1,0 +1,980 @@
+{
+ "Internet & TV": {
+  "lieferanten": [
+   "init7",
+   "quickline",
+   "netplus",
+   "upc"
+  ],
+  "stark": [
+   "internet",
+   "glasfaser",
+   "breitband",
+   "fernsehen",
+   "blue tv",
+   "festnetz",
+   "router",
+   "tv-abo",
+   "tv abo",
+   "*internet-abo"
+  ],
+  "schwach": [
+   "tv",
+   "fiber",
+   "wlan",
+   "wifi",
+   "download",
+   "mbit",
+   "gbit"
+  ],
+  "leistungen": {
+   "Internet": [
+    "internet",
+    "glasfaser",
+    "breitband"
+   ],
+   "TV": [
+    "blue tv",
+    "tv-abo",
+    "tv abo",
+    "fernsehen"
+   ],
+   "Festnetz": [
+    "festnetz"
+   ],
+   "Router": [
+    "router"
+   ]
+  }
+ },
+ "Handy": {
+  "lieferanten": [
+   "yallo",
+   "lebara",
+   "m-budget mobile",
+   "coop mobile",
+   "aldi suisse mobile",
+   "talktalk",
+   "digital republic"
+  ],
+  "stark": [
+   "mobile",
+   "mobilabo",
+   "mobil-abo",
+   "handy",
+   "natel",
+   "roaming",
+   "sim-karte",
+   "esim",
+   "mobilnummer"
+  ],
+  "schwach": [
+   "sim",
+   "sms",
+   "anrufe",
+   "datenvolumen",
+   "gesprächsminuten",
+   "*mobil"
+  ],
+  "leistungen": {
+   "Mobile-Abo": [
+    "mobile abo",
+    "mobilabo",
+    "mobil-abo",
+    "natel",
+    "mobile unlimited",
+    "abo mobile"
+   ],
+   "Roaming": [
+    "roaming"
+   ],
+   "Prepaid-Aufladung": [
+    "aufladung",
+    "prepaid"
+   ],
+   "Handy-Kauf": [
+    "smartphone",
+    "iphone",
+    "galaxy"
+   ]
+  }
+ },
+ "Strom": {
+  "lieferanten": [
+   "ewz",
+   "ekz",
+   "bkw",
+   "ckw",
+   "iwb",
+   "axpo",
+   "groupe e",
+   "romande energie",
+   "aew energie",
+   "sak",
+   "ebm",
+   "elektrizitätswerk"
+  ],
+  "stark": [
+   "kwh",
+   "stromrechnung",
+   "elektrizität",
+   "netznutzung",
+   "energielieferung",
+   "*stromverbrauch",
+   "hochtarif",
+   "niedertarif"
+  ],
+  "schwach": [
+   "strom",
+   "*strom",
+   "energie",
+   "zählerstand",
+   "zähler"
+  ],
+  "leistungen": {
+   "Stromverbrauch": [
+    "kwh",
+    "stromverbrauch",
+    "energielieferung"
+   ],
+   "Akonto Strom": [
+    "akonto",
+    "teilrechnung",
+    "abschlag"
+   ]
+  }
+ },
+ "Heizung & Gas": {
+  "lieferanten": [
+   "erdgas",
+   "energie 360"
+  ],
+  "stark": [
+   "heizöl",
+   "fernwärme",
+   "erdgas",
+   "gasverbrauch",
+   "heizkosten",
+   "pellets",
+   "kaminfeger"
+  ],
+  "schwach": [
+   "gas",
+   "heizung",
+   "wärme"
+  ],
+  "leistungen": {
+   "Heizöl": [
+    "heizöl"
+   ],
+   "Fernwärme": [
+    "fernwärme"
+   ],
+   "Gas": [
+    "erdgas",
+    "gasverbrauch"
+   ],
+   "Kaminfeger": [
+    "kaminfeger"
+   ],
+   "Pellets": [
+    "pellets"
+   ]
+  }
+ },
+ "Wasser & Abfall": {
+  "lieferanten": [],
+  "stark": [
+   "wasserverbrauch",
+   "abwasser",
+   "kehricht",
+   "abfallgebühr",
+   "grundgebühr wasser",
+   "wasserzins"
+  ],
+  "schwach": [
+   "wasser",
+   "abfall",
+   "m3"
+  ],
+  "leistungen": {
+   "Wasser": [
+    "wasserverbrauch",
+    "wasserzins"
+   ],
+   "Abwasser": [
+    "abwasser"
+   ],
+   "Kehricht": [
+    "kehricht",
+    "abfallgebühr"
+   ]
+  }
+ },
+ "Miete & Nebenkosten": {
+  "lieferanten": [
+   "verwaltung",
+   "immobilien"
+  ],
+  "stark": [
+   "mietzins",
+   "nebenkosten",
+   "nebenkostenabrechnung",
+   "heiz- und nebenkosten",
+   "mietvertrag",
+   "parkplatzmiete"
+  ],
+  "schwach": [
+   "miete",
+   "wohnung",
+   "liegenschaft",
+   "akonto"
+  ],
+  "leistungen": {
+   "Nebenkostenabrechnung {Jahr}": [
+    "nebenkostenabrechnung",
+    "heiz- und nebenkosten"
+   ],
+   "Mietzins": [
+    "mietzins"
+   ],
+   "Parkplatzmiete": [
+    "parkplatzmiete",
+    "einstellplatz"
+   ]
+  }
+ },
+ "Auto Service": {
+  "kontext": [
+   "fahrzeug",
+   "kontrollschild",
+   "kennzeichen",
+   "km-stand",
+   "kilometerstand",
+   "fahrgestell",
+   "garage",
+   "auto",
+   "pw ",
+   "personenwagen",
+   "chassis",
+   "stammnummer",
+   "typenschein"
+  ],
+  "lieferanten": [],
+  "stark": [
+   "service",
+   "inspektion",
+   "ölwechsel",
+   "wartung",
+   "serviceintervall",
+   "reifenwechsel",
+   "radwechsel",
+   "räderwechsel",
+   "pneuwechsel",
+   "mfk-vorbereitung",
+   "bremsflüssigkeit",
+   "*service"
+  ],
+  "schwach": [
+   "motoröl",
+   "luftfilter",
+   "pollenfilter",
+   "zündkerze",
+   "pneu",
+   "reifen"
+  ],
+  "leistungen": {
+   "MFK": [
+    "mfk"
+   ],
+   "Service": [
+    "service",
+    "inspektion",
+    "wartung"
+   ],
+   "Ölwechsel": [
+    "ölwechsel"
+   ],
+   "Reifenwechsel": [
+    "reifenwechsel",
+    "radwechsel",
+    "räderwechsel",
+    "pneuwechsel"
+   ],
+   "Reifeneinlagerung": [
+    "einlagerung"
+   ]
+  }
+ },
+ "Auto Reparatur": {
+  "kontext": [
+   "fahrzeug",
+   "kontrollschild",
+   "kennzeichen",
+   "km-stand",
+   "kilometerstand",
+   "fahrgestell",
+   "garage",
+   "auto",
+   "pw ",
+   "personenwagen",
+   "chassis",
+   "stammnummer",
+   "typenschein"
+  ],
+  "lieferanten": [
+   "carrosserie",
+   "karosserie"
+  ],
+  "stark": [
+   "reparatur",
+   "karosserie",
+   "carrosserie",
+   "instandsetzung",
+   "spenglerei",
+   "lackierung",
+   "windschutzscheibe",
+   "unfallschaden",
+   "*reparatur"
+  ],
+  "schwach": [
+   "ersatzteil",
+   "defekt",
+   "ersetzen",
+   "ersetzt",
+   "schaden",
+   "austausch",
+   "arbeitszeit"
+  ],
+  "leistungen": {
+   "Karosseriereparatur": [
+    "karosserie",
+    "carrosserie",
+    "spenglerei",
+    "unfallschaden"
+   ],
+   "Scheibenersatz": [
+    "windschutzscheibe"
+   ],
+   "Bremsen": [
+    "bremse"
+   ],
+   "Reparatur": [
+    "reparatur",
+    "instandsetzung"
+   ]
+  }
+ },
+ "Auto Versicherung & Steuer": {
+  "kontext": [
+   "fahrzeug",
+   "kontrollschild",
+   "kennzeichen",
+   "km-stand",
+   "kilometerstand",
+   "fahrgestell",
+   "garage",
+   "auto",
+   "pw ",
+   "personenwagen",
+   "chassis",
+   "stammnummer",
+   "typenschein"
+  ],
+  "lieferanten": [
+   "strassenverkehrsamt",
+   "strassenverkehrs- und schifffahrtsamt"
+  ],
+  "stark": [
+   "motorfahrzeugsteuer",
+   "verkehrssteuer",
+   "motorfahrzeugversicherung",
+   "autoversicherung",
+   "teilkasko",
+   "vollkasko",
+   "fahrzeugausweis"
+  ],
+  "schwach": [
+   "haftpflicht",
+   "kasko",
+   "bonus"
+  ],
+  "leistungen": {
+   "Motorfahrzeugsteuer {Jahr}": [
+    "motorfahrzeugsteuer",
+    "verkehrssteuer"
+   ],
+   "Autoversicherung": [
+    "motorfahrzeugversicherung",
+    "autoversicherung",
+    "teilkasko",
+    "vollkasko"
+   ]
+  }
+ },
+ "Treibstoff & Laden": {
+  "lieferanten": [
+   "tankstelle",
+   "avia",
+   "socar",
+   "agrola",
+   "migrolino",
+   "bp ",
+   "shell",
+   "eniwa",
+   "tamoil"
+  ],
+  "stark": [
+   "benzin",
+   "diesel",
+   "bleifrei",
+   "ladestation",
+   "ladevorgang",
+   "treibstoff"
+  ],
+  "schwach": [
+   "liter",
+   "zapfsäule",
+   "laden"
+  ],
+  "leistungen": {
+   "Benzin": [
+    "benzin",
+    "bleifrei"
+   ],
+   "Diesel": [
+    "diesel"
+   ],
+   "Laden E-Auto": [
+    "ladevorgang",
+    "ladestation"
+   ]
+  }
+ },
+ "ÖV & Reisen": {
+  "lieferanten": [
+   "sbb",
+   "bls",
+   "postauto",
+   "zvv",
+   "swiss pass",
+   "swiss international",
+   "easyjet",
+   "edelweiss"
+  ],
+  "stark": [
+   "generalabonnement",
+   "halbtax",
+   "billett",
+   "fahrausweis",
+   "verbundabo",
+   "flug",
+   "*-ticket",
+   "hotel"
+  ],
+  "schwach": [
+   "ga",
+   "abo",
+   "reise",
+   "zug",
+   "buchung"
+  ],
+  "leistungen": {
+   "Halbtax-Abo": [
+    "halbtax",
+    "demi-tarif",
+    "metà-prezzo"
+   ],
+   "GA": [
+    "generalabonnement",
+    "ga 1. klasse",
+    "ga 2. klasse",
+    "ga erwachsene"
+   ],
+   "Verbundabo": [
+    "verbundabo",
+    "netzpass",
+    "zvv-abo",
+    "libero-abo"
+   ],
+   "Velo-Pass": [
+    "velo-pass",
+    "velopass"
+   ],
+   "Billett": [
+    "billett",
+    "einzelbillett"
+   ],
+   "Flug": [
+    "flug",
+    "flight"
+   ],
+   "Hotel": [
+    "hotel",
+    "übernachtung"
+   ]
+  }
+ },
+ "Zahnarzt": {
+  "lieferanten": [
+   "zahnärztekasse",
+   "zahnarztpraxis",
+   "zahnärzte",
+   "dentalhygiene"
+  ],
+  "stark": [
+   "zahnarzt",
+   "zahnärzt",
+   "dental",
+   "implantat",
+   "prophylaxe",
+   "zahnreinigung",
+   "dentalhygiene",
+   "zahnbehandlung",
+   "kieferorthop",
+   "sso-tarif"
+  ],
+  "schwach": [
+   "krone",
+   "füllung",
+   "zahn",
+   "röntgen"
+  ],
+  "leistungen": {
+   "Dentalhygiene": [
+    "dentalhygiene",
+    "zahnreinigung",
+    "prophylaxe"
+   ],
+   "Implantat": [
+    "implantat"
+   ],
+   "Krone": [
+    "krone"
+   ],
+   "Füllung": [
+    "füllung"
+   ],
+   "Wurzelbehandlung": [
+    "wurzelbehandlung"
+   ],
+   "Kontrolle": [
+    "kontrolle",
+    "jahreskontrolle",
+    "befundaufnahme"
+   ],
+   "Kieferorthopädie": [
+    "kieferorthop"
+   ]
+  }
+ },
+ "Arzt & Spital": {
+  "lieferanten": [
+   "ärztekasse",
+   "spital",
+   "klinik",
+   "kantonsspital",
+   "universitätsspital",
+   "physiotherapie",
+   "radiologie"
+  ],
+  "stark": [
+   "tarmed",
+   "tardoc",
+   "konsultation",
+   "arztbesuch",
+   "hausarzt",
+   "physiotherapie",
+   "labor",
+   "spitalaufenthalt",
+   "ambulant",
+   "stationär"
+  ],
+  "schwach": [
+   "arzt",
+   "ärztin",
+   "praxis",
+   "behandlung",
+   "diagnose",
+   "patient"
+  ],
+  "leistungen": {
+   "Physiotherapie": [
+    "physiotherapie"
+   ],
+   "Labor": [
+    "labor"
+   ],
+   "Spitalaufenthalt": [
+    "spitalaufenthalt",
+    "stationär"
+   ],
+   "Konsultation": [
+    "konsultation",
+    "arztbesuch"
+   ]
+  }
+ },
+ "Apotheke": {
+  "lieferanten": [
+   "apotheke",
+   "amavita",
+   "sunstore",
+   "coop vitality",
+   "zur rose",
+   "drogerie"
+  ],
+  "stark": [
+   "medikament",
+   "rezept",
+   "pharmacode",
+   "packungsgrösse"
+  ],
+  "schwach": [
+   "tabletten",
+   "dosierung"
+  ]
+ },
+ "Krankenkasse": {
+  "lieferanten": [
+   "css",
+   "helsana",
+   "swica",
+   "sanitas",
+   "concordia",
+   "visana",
+   "assura",
+   "kpt",
+   "atupri",
+   "ökk",
+   "sympany",
+   "groupe mutuel",
+   "egk",
+   "aquilana"
+  ],
+  "stark": [
+   "prämienrechnung",
+   "grundversicherung",
+   "kvg",
+   "vvg",
+   "zusatzversicherung",
+   "leistungsabrechnung",
+   "franchise",
+   "selbstbehalt",
+   "krankenversicherung"
+  ],
+  "schwach": [
+   "prämie",
+   "versicherte person",
+   "kostenbeteiligung"
+  ],
+  "leistungen": {
+   "Prämie": [
+    "prämienrechnung",
+    "prämie"
+   ],
+   "Leistungsabrechnung": [
+    "leistungsabrechnung",
+    "kostenbeteiligung"
+   ]
+  }
+ },
+ "Versicherung": {
+  "lieferanten": [
+   "mobiliar",
+   "axa",
+   "zurich",
+   "allianz",
+   "generali",
+   "baloise",
+   "helvetia",
+   "vaudoise",
+   "smile.direct",
+   "tcs"
+  ],
+  "stark": [
+   "hausrat",
+   "privathaftpflicht",
+   "gebäudeversicherung",
+   "rechtsschutz",
+   "lebensversicherung",
+   "police",
+   "versicherungsprämie",
+   "reiseversicherung"
+  ],
+  "schwach": [
+   "versicherung",
+   "prämie",
+   "deckung"
+  ],
+  "leistungen": {
+   "Hausrat": [
+    "hausrat"
+   ],
+   "Privathaftpflicht": [
+    "privathaftpflicht"
+   ],
+   "Gebäudeversicherung": [
+    "gebäudeversicherung"
+   ],
+   "Rechtsschutz": [
+    "rechtsschutz"
+   ],
+   "Lebensversicherung": [
+    "lebensversicherung"
+   ],
+   "Reiseversicherung": [
+    "reiseversicherung"
+   ]
+  }
+ },
+ "Steuern": {
+  "lieferanten": [
+   "steueramt",
+   "steuerverwaltung"
+  ],
+  "stark": [
+   "steuerrechnung",
+   "staatssteuer",
+   "gemeindesteuer",
+   "bundessteuer",
+   "direkte bundessteuer",
+   "steuerperiode",
+   "provisorische rechnung",
+   "schlussrechnung steuer",
+   "steuererklärung"
+  ],
+  "schwach": [
+   "steuer",
+   "steuerbares einkommen"
+  ],
+  "leistungen": {
+   "Provisorische Steuerrechnung {Jahr}": [
+    "provisorische"
+   ],
+   "Schlussrechnung Steuern {Jahr}": [
+    "schlussrechnung"
+   ],
+   "Direkte Bundessteuer {Jahr}": [
+    "bundessteuer"
+   ],
+   "Staats- und Gemeindesteuer {Jahr}": [
+    "staatssteuer",
+    "gemeindesteuer"
+   ]
+  }
+ },
+ "Bank & Gebühren": {
+  "lieferanten": [
+   "ubs",
+   "postfinance",
+   "raiffeisen",
+   "kantonalbank",
+   "credit suisse",
+   "migros bank",
+   "cembra",
+   "viseca",
+   "swisscard"
+  ],
+  "stark": [
+   "kontoauszug",
+   "kreditkarte",
+   "kartengebühr",
+   "kontoführung",
+   "jahresgebühr karte",
+   "depotgebühr",
+   "zinsabschluss"
+  ],
+  "schwach": [
+   "gebühr",
+   "saldo",
+   "zins"
+  ],
+  "leistungen": {
+   "Kreditkarte": [
+    "kreditkarte"
+   ],
+   "Kontoführung": [
+    "kontoführung"
+   ],
+   "Depotgebühr": [
+    "depotgebühr"
+   ]
+  }
+ },
+ "Abos & Medien": {
+  "lieferanten": [
+   "netflix",
+   "spotify",
+   "disney",
+   "tamedia",
+   "ringier",
+   "nzz",
+   "serafe",
+   "zattoo"
+  ],
+  "stark": [
+   "zeitung",
+   "zeitschrift",
+   "streaming",
+   "radio- und fernsehabgabe",
+   "serafe",
+   "jahresabo",
+   "digitalabo"
+  ],
+  "schwach": [
+   "abonnement",
+   "ausgabe",
+   "magazin"
+  ],
+  "leistungen": {
+   "Serafe-Abgabe": [
+    "serafe",
+    "radio- und fernsehabgabe"
+   ],
+   "Zeitungsabo": [
+    "zeitung"
+   ],
+   "Streaming-Abo": [
+    "netflix",
+    "spotify",
+    "disney",
+    "zattoo"
+   ],
+   "Zeitschrift": [
+    "zeitschrift"
+   ]
+  }
+ },
+ "Handwerker & Haushalt": {
+  "lieferanten": [
+   "sanitär",
+   "elektro",
+   "malerei",
+   "schreinerei",
+   "gartenbau",
+   "reinigung"
+  ],
+  "stark": [
+   "montage",
+   "regiearbeit",
+   "arbeitsstunden",
+   "anfahrt",
+   "materialkosten",
+   "installation",
+   "reinigung"
+  ],
+  "schwach": [
+   "monteur",
+   "material",
+   "stunden"
+  ]
+ },
+ "Einkauf": {
+  "lieferanten": [
+   "digitec",
+   "galaxus",
+   "brack",
+   "amazon",
+   "zalando",
+   "ikea",
+   "microspot",
+   "interdiscount",
+   "media markt",
+   "jumbo",
+   "hornbach",
+   "coop",
+   "migros"
+  ],
+  "stark": [
+   "lieferschein",
+   "bestellnummer",
+   "bestellung",
+   "versandkosten",
+   "artikelnummer",
+   "rücksendung"
+  ],
+  "schwach": [
+   "artikel",
+   "menge",
+   "lieferung",
+   "versand"
+  ]
+ },
+ "Bildung & Kinder": {
+  "lieferanten": [
+   "schule",
+   "kita",
+   "krippe",
+   "musikschule",
+   "hort",
+   "universität",
+   "hochschule"
+  ],
+  "stark": [
+   "schulgeld",
+   "kursgebühr",
+   "semestergebühr",
+   "betreuungskosten",
+   "elternbeitrag",
+   "lager",
+   "studiengebühr"
+  ],
+  "schwach": [
+   "kurs",
+   "unterricht",
+   "lektion",
+   "betreuung"
+  ],
+  "leistungen": {
+   "Kita": [
+    "kita",
+    "krippe",
+    "betreuungskosten"
+   ],
+   "Musikschule": [
+    "musikschule"
+   ],
+   "Kurs": [
+    "kursgebühr",
+    "kurs"
+   ],
+   "Lager": [
+    "lager"
+   ],
+   "Studiengebühr": [
+    "semestergebühr",
+    "studiengebühr"
+   ]
+  }
+ },
+ "Mitgliedschaft & Verein": {
+  "lieferanten": [
+   "verein",
+   "club",
+   "fitness",
+   "verband"
+  ],
+  "stark": [
+   "mitgliederbeitrag",
+   "mitgliedsbeitrag",
+   "jahresbeitrag",
+   "mitgliedschaft"
+  ],
+  "schwach": [
+   "mitglied",
+   "beitrag",
+   "saison"
+  ],
+  "leistungen": {
+   "Mitgliederbeitrag {Jahr}": [
+    "mitgliederbeitrag",
+    "mitgliedsbeitrag",
+    "jahresbeitrag"
+   ],
+   "Fitness-Abo": [
+    "fitness"
+   ]
+  }
+ }
+}

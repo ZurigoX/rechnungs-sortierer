@@ -36,6 +36,12 @@ def find_tesseract() -> str:
     return ""
 
 
+_OLD_NAME_DEFAULTS = {
+    "name_lang": "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
+    "name_kurz": "{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
+}
+
+
 @dataclass
 class Settings:
     input_dir: str = ""        # Eingangsordner (PDFs zum Verarbeiten)
@@ -47,6 +53,15 @@ class Settings:
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     ocr_dpi: int = 300
+    # Ablage und Dateinamen. Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung}
+    # {Leistungsart} {Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}
+    # {Leistung} = genauere Leistung (z. B. 'Internet + Festnetz'); {Inhalt} = Leistung, sonst Leistungsart
+    ablage_vorlage: str = "{Lieferant}\\{Typ}"
+    name_lang: str = "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
+    name_kurz: str = "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
+    dateiname: str = "kurz"            # welcher Vorschlag fuer den Zielpfad gilt: "kurz" oder "lang"
+    rechtsform_entfernen: bool = True  # neue Lieferanten-Ordner ohne 'AG', 'GmbH', ...
+    max_dateiname: int = 150           # Zeichen ohne .pdf
     min_text_chars: int = 30   # weniger Zeichen pro Seite => Scan => OCR
 
     @property
@@ -69,6 +84,10 @@ class Settings:
             for k, v in raw.items():
                 if k in known:
                     setattr(s, k, v)
+        # alte Standardvorlagen ({Inhalt} = Leistungsart als Rueckfall) auf {Leistung} umstellen
+        for attr, old_default in _OLD_NAME_DEFAULTS.items():
+            if getattr(s, attr) == old_default:
+                setattr(s, attr, getattr(cls(), attr))
         if not s.tesseract_cmd:
             s.tesseract_cmd = find_tesseract()
         return s
