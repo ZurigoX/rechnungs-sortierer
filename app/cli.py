@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n--- Dokument {i}: Seiten {seg.page_from}-{seg.page_to} "
               f"(Trennsicherheit {seg.confidence:.0%}: {', '.join(seg.reasons)})")
         fields = extract_all(text)
-        for key in ("Datum", "Rechnungsnummer", "Betrag"):
+        for key in ("Datum", "Rechnungsnummer", "Betrag", "Waehrung"):
             f = fields.get(key)
             print(f"  {key:16s}: " + (f"{f.value}  (Sicherheit {f.confidence:.0%}, via '{f.hint}')"
                                         if f else "nicht gefunden"))

@@ -30,6 +30,37 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def page_text_by_lines(page) -> str:
+    """Text zeilenweise nach optischer Position zusammensetzen.
+
+    PDFs speichern Beschriftung und Wert oft getrennt (erst alle Labels, dann alle
+    Werte). Hier werden Woerter mit gleicher Hoehe zu einer Zeile verbunden, sodass
+    'Rechnungsdatum' und '01.12.2026' wieder nebeneinander stehen.
+    """
+    words = page.get_text("words")  # (x0, y0, x1, y1, text, block, line, word_no)
+    if not words:
+        return ""
+    words = sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0]))
+    lines: list[list[tuple]] = []
+    cur_yc = cur_h = None
+    for w in words:
+        yc, h = (w[1] + w[3]) / 2, max(w[3] - w[1], 1.0)
+        if cur_yc is not None and abs(yc - cur_yc) <= 0.6 * min(h, cur_h):
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+            cur_yc, cur_h = yc, h
+    out = []
+    for ln in lines:
+        ln.sort(key=lambda w: w[0])
+        parts = [ln[0][4]]
+        for prev, w in zip(ln, ln[1:]):
+            gap = w[0] - prev[2]
+            parts.append(("  " if gap > 1.5 * max(w[3] - w[1], 1.0) else " ") + w[4])
+        out.append("".join(parts))
+    return "\n".join(out)
+
+
 def read_pdf(path: str | Path, settings: Settings | None = None,
              use_ocr: bool = True) -> list[PageContent]:
     settings = settings or Settings.load()
@@ -42,7 +73,7 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
 
     pages: list[PageContent] = []
     for page in doc:
-        text = page.get_text("text") or ""
+        text = page_text_by_lines(page)
         if len(text.strip()) >= settings.min_text_chars:
             pages.append(PageContent(page.number + 1, text, "text"))
             continue

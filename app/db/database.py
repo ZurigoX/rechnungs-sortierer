@@ -49,6 +49,7 @@ DEFAULT_TYPES = [
      [("Datum", "Belegdatum", "date", 1),
       ("Rechnungsnummer", "Rechnungsnummer", "text", 1),
       ("Betrag", "Gesamtbetrag", "amount", 0),
+      ("Waehrung", "Währung", "text", 0),
       ("Kundennummer", "Kundennummer", "text", 0),
       ("Leistungsart", "Leistungsart", "text", 0)]),
     ("Vertrag", "{Datum}_{Lieferant}_Vertrag_{Vertragsnummer}", "{Lieferant}",

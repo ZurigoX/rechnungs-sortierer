@@ -61,3 +61,28 @@ def test_db_seed_and_fts():
     assert con.execute("SELECT COUNT(*) FROM document_fts WHERE document_fts MATCH 'Strom*'").fetchone()[0] == 1
     init_db(con)  # zweiter Aufruf darf nichts duplizieren
     assert con.execute("SELECT COUNT(*) FROM document_types").fetchone()[0] == 5
+
+
+def test_labels_and_values_in_separate_blocks(tmp_path):
+    """Nachbau: PDF speichert erst alle Labels, dann alle Werte (Spaltenlayout)."""
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    rows = [("Rechnungsnummer", "2012916011"), ("Rechnungsperiode", "01.11.2026 - 30.11.2026"),
+            ("Rechnungsdatum", "01.12.2026"), ("Total exkl. MWST", "CHF 29.51"),
+            ("MWST 8.1%", "CHF 2.39"), ("Rechnungstotal", "CHF 31.90")]
+    for i, (label, _) in enumerate(rows):
+        page.insert_text((50, 100 + 20 * i), label, fontsize=11)
+    page.insert_text((50, 60), "Yallo Rechnung " + "x " * 20, fontsize=11)
+    for i, (_, value) in enumerate(rows):
+        page.insert_text((300, 100 + 20 * i), value, fontsize=11)
+    pdf = tmp_path / "spalten.pdf"
+    doc.save(str(pdf)); doc.close()
+
+    text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
+    assert find_invoice_number(text).value == "2012916011"
+    assert find_date(text).value == "2026-12-01"
+    amt = find_amount(text)
+    assert amt.value == "31.90"
+    from app.recognition.fields import find_currency
+    assert find_currency(text).value == "CHF"
