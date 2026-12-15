@@ -383,3 +383,20 @@ def test_stray_letter_and_no_domain_alternative():
     assert "Zahngeld" in g.alternatives
     # nur Domain vorhanden: bleibt als Hauptvorschlag
     assert find_supplier(["Text www.praxis-muster.ch Rechnung"]).name == "Praxis Muster"
+
+
+def test_appointment_date_is_service_date_not_document_date():
+    from app.recognition.fields import find_service_date
+    f = find_service_date("Termindatum 29.04.26/07:00:00")
+    assert f.value == "2026-04-29" and f.display == "2026.04.29" and f.confidence >= 0.9
+    # Termindatum ist nie das Belegdatum
+    assert find_date("Termindatum 29.04.26/07:00:00").confidence < 0.2
+    assert find_date("Termindatum 29.04.26/07:00:00\nRechnungsdatum: 02.12.2026").value == "2026-12-02"
+    # mehrere Termine -> Zeitraum
+    f = find_service_date("Termindatum 29.04.26/07:00:00\nPos 1\nTermindatum 13.05.26/08:30:00\n")
+    assert f.value == "2026-04-29/2026-05-13" and f.display == "2026.04.29-2026.05.13"
+    # naechster Termin zaehlt nicht
+    assert find_service_date("Termindatum 29.04.26/07:00:00\nNächster Termin: 15.01.27").value == "2026-04-29"
+    assert find_service_date("Ihr nächster Termin: 15.01.2027") is None
+    for t in ("Konsultation vom 03.03.2026", "Sitzungsdatum: 03.03.2026", "Untersuchungsdatum 03.03.26"):
+        assert find_service_date(t).value == "2026-03-03", t

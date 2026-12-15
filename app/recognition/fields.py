@@ -47,6 +47,7 @@ _DATE_WEAK = re.compile(r"(datum|date)", re.I)
 # Zeilen, deren Datum NICHT das Belegdatum ist
 _DATE_EXCLUDE = re.compile(
     r"(periode|zeitraum|period|leistungs|behandlung|liefer(?:datum|termin|ung)|delivery|"
+    r"termin|konsultation|sitzung|untersuchung|besuchsdatum|"
     r"date of service|service period|prestation|prestazione|f[aä]llig|due|zahlbar|verfall|bis zum|g[uü]ltig|"
     r"geburt|\bvon\b.*\bbis\b|\d{4}\s*[-\u2013]\s*\d{1,2}\.\d{1,2}\.)", re.I)
 
@@ -116,13 +117,17 @@ def find_date(text: str) -> Found | None:
 # Wert: ISO-Datum oder ISO-Zeitraum 'von/bis'. Anzeige: jjjj.mm.tt bzw. jjjj.mm.tt-jjjj.mm.tt
 _SVC_STRONG = re.compile(
     r"(leistungsdatum|leistungszeitraum|leistungsperiode|leistungsmonat|behandlungsdatum|"
-    r"behandlungszeitraum|behandlung vom|lieferdatum|liefertermin|datum der leistung|leistung vom|"
+    r"behandlungszeitraum|behandlung vom|behandlungstag|lieferdatum|liefertermin|datum der leistung|"
+    r"leistung vom|termindatum|termin vom|konsultationsdatum|konsultation vom|sitzungsdatum|"
+    r"sitzung vom|untersuchungsdatum|untersuchung vom|besuchsdatum|"
     r"lieferung vom|date of service|delivery date|service period|date de (?:la )?prestation|"
     r"p[eé]riode de prestation|data (?:della )?prestazione)", re.I)
 _SVC_GENERIC = re.compile(
     r"(rechnungsperiode|rechnungszeitraum|abrechnungsperiode|abrechnungszeitraum|abrechnungsmonat|"
     r"verbrauchszeitraum|billing period|periode|zeitraum|p[eé]riode|periodo)", re.I)
 _SVC_NOT = re.compile(r"(f[aä]llig|due|zahlbar)", re.I)
+# kuenftige Termine sind keine erbrachte Leistung
+_SVC_FUTURE = re.compile(r"(n[aä]chste[rn]?\s+termin|folgetermin|termin\s*vereinbar|next appointment)", re.I)
 _RANGE_NUM_PARTIAL = re.compile(r"\b(\d{1,2})\.\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
 _RANGE_WORD_PARTIAL = re.compile(
     r"\b(\d{1,2})\.?[ \t]*(?:[-–—]|bis|au|al|to)[ \t]*(\d{1,2})\.?[ \t]*"
@@ -165,16 +170,28 @@ def _service_found(a: str, b: str | None, conf: float, hint: str) -> Found:
 
 def find_service_date(text: str) -> Found | None:
     best: Found | None = None
+    strong_rngs: list[tuple[str, str | None]] = []
+    strong_hint = ""
     for line in text.splitlines():
+        if _SVC_FUTURE.search(line):
+            continue
         strong, generic = _SVC_STRONG.search(line), _SVC_GENERIC.search(line)
         if not (strong or generic) or (not strong and _SVC_NOT.search(line)):
             continue
         rng = _range_from_line(line)
         if not rng:
             continue
-        conf = 0.9 if strong else 0.7
-        if best is None or conf > best.confidence:
-            best = _service_found(rng[0], rng[1], conf, (strong or generic).group(1))
+        if strong:
+            strong_rngs.append(rng)
+            strong_hint = strong_hint or strong.group(1)
+            continue
+        if best is None:
+            best = _service_found(rng[0], rng[1], 0.7, generic.group(1))
+    if strong_rngs:
+        # mehrere Termine/Leistungsdaten -> Zeitraum vom ersten bis zum letzten
+        dates = [d for r in strong_rngs for d in r if d]
+        a, b = min(dates), max(dates)
+        return _service_found(a, b if b != a else None, 0.9, strong_hint)
     if best:
         return best
     # Fallback: Tabellenzeilen, die mit einem Datum beginnen (z.B. Leistungsuebersicht)
