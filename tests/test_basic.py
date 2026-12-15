@@ -429,3 +429,216 @@ def test_service_date_from_range_column(tmp_path):
     pdf = tmp_path / "spalte.pdf"; doc.save(str(pdf)); doc.close()
     text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
     assert find_service_date(text).value == "2025-12-31/2026-06-30"
+
+
+# ---------- Leistungsart ----------
+def test_category_examples():
+    from app.recognition.category import DEFAULT_CATEGORIES, find_category
+    c = DEFAULT_CATEGORIES
+    cases = {
+        "Swisscom\nInternet L\nblue TV Start\nRouter-Miete\nRechnungsdatum 01.12.2026": "Internet & TV",
+        "Yallo Rechnung\nMobile Abo Unlimited\nRoaming EU 2.50": "Handy",
+        "ewz\nStromrechnung\nVerbrauch Hochtarif 1'234 kWh\nNetznutzung": "Strom",
+        "Garage Muster AG\nFahrzeug: VW Golf, Kontrollschild ZH 12345\nService 30'000 km\nÖlwechsel\nLuftfilter":
+            "Auto Service",
+        "Carrosserie Muster\nFahrzeug VW Golf\nReparatur Unfallschaden\nLackierung Stossstange\nErsatzteil":
+            "Auto Reparatur",
+        "Zahnärzte am Stadtturm GmbH\nLeistungsuebersicht\nZahnreinigung\nRöntgen": "Zahnarzt",
+        "Helsana\nPrämienrechnung Januar\nGrundversicherung KVG\nFranchise 2500": "Krankenkasse",
+        "SBB\nGeneralabonnement 2. Klasse\nGültig ab 01.01.2027": "ÖV & Reisen",
+    }
+    for text, expected in cases.items():
+        g = find_category(text, categories=c)
+        assert g is not None and g.name == expected, (text, g)
+    # Service ohne Auto-Bezug ist kein Auto Service
+    g = find_category("Kundenservice\nService-Hotline 0800\nInternet Abo\nRouter", categories=c)
+    assert g.name == "Internet & TV"
+    # nichts Eindeutiges -> keine Kategorie
+    assert find_category("Hallo Welt\nRechnung 4711", categories=c) is None
+
+
+def test_category_supplier_and_wordstart():
+    from app.recognition.category import find_category
+    cats = {"Strom": {"lieferanten": ["ewz"], "stark": ["strom"], "schwach": []},
+            "Oeko": {"stark": ["*strom"], "schwach": []}}
+    assert find_category("Ökostrom Zertifikat", categories=cats).name == "Oeko"   # nur *strom trifft
+    g = find_category("Stromrechnung", supplier="ewz", categories=cats)
+    assert g.name == "Strom" and "Lieferant:ewz" in g.hits
+    # kurze Stichwoerter nur als ganzes Wort
+    assert find_category("Aktivierung", categories={"TV": {"stark": ["tv"]}}) is None
+    assert find_category("Blue TV", categories={"TV": {"stark": ["tv"]}}).name == "TV"
+
+
+def test_category_file_created_and_editable(tmp_path):
+    import json
+    from app.recognition.category import find_category, load_categories
+    p = tmp_path / "kategorien.json"
+    cats = load_categories(p)
+    assert p.exists() and "Strom" in cats and "_hinweis" not in cats
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data["Velo"] = {"stark": ["velo", "fahrrad"], "schwach": []}
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert find_category("Velo Service Kette", categories=load_categories(p)).name == "Velo"
+
+
+# ---------- Ordner verarbeiten ----------
+def test_cli_processes_folder_and_writes_csv(tmp_path, capsys):
+    import csv as _csv
+    from app.cli import collect_pdfs, main
+    src = tmp_path / "eingang"
+    (src / "unter").mkdir(parents=True)
+    (src / "_archiv").mkdir()
+    make_pdf(src / "a.pdf", [inv("Strom AG", "S-1", 1, 1) + "\nStromrechnung 300 kWh"])
+    make_pdf(src / "B.PDF", [inv("Handy GmbH", "H-9", 1, 1) + "\nMobile Abo Roaming"])
+    make_pdf(src / "unter" / "c.pdf", [inv("Firma C", "C-3", 1, 1)])
+    make_pdf(src / "_archiv" / "alt.pdf", [inv("Alt AG", "X-1", 1, 1)])
+    (src / "kaputt.pdf").write_bytes(b"kein pdf")
+    (src / "notiz.txt").write_text("x")
+
+    assert [p.name for p in collect_pdfs(src)] == ["a.pdf", "B.PDF", "kaputt.pdf"]
+    assert [p.name for p in collect_pdfs(src, recursive=True)] == ["a.pdf", "B.PDF", "kaputt.pdf", "c.pdf"]
+
+    out = tmp_path / "uebersicht.csv"
+    rc = main([str(src), "--no-ocr", "--kurz", "--csv", str(out)])
+    text = capsys.readouterr().out
+    assert rc == 1                                  # eine kaputte Datei -> Rueckgabe 1, Lauf geht weiter
+    assert "Fertig: 3 Datei(en), 2 Dokument(e), 1 Fehler" in text
+    rows = list(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+    assert [r["Datei"] for r in rows] == ["a.pdf", "B.PDF", "kaputt.pdf"]
+    assert rows[0]["Leistungsart"] == "Strom" and rows[0]["Datum"] == "2026.03.15"
+    assert rows[1]["Leistungsart"] == "Handy" and rows[1]["Rechnungsnummer"] == "H-9"
+    assert rows[2]["Fehler"]
+    assert main([str(tmp_path / "gibtsnicht"), "--no-ocr"]) == 2
+
+
+# ---------- Leistung (genauer) ----------
+def test_service_from_dictionary():
+    from app.recognition.category import DEFAULT_CATEGORIES as C, find_category
+    from app.recognition.service import find_service
+    sbb = ("SBB AG\nRechnung\nPos  Bezeichnung  Betrag\n1  Halbtax 1 Jahr, 2. Klasse  190.00\n"
+           "2  Bearbeitungsgebühr  5.00\nTotal CHF 195.00\n")
+    cat = find_category(sbb, "SBB AG", C)
+    s = find_service(sbb, cat, C)
+    assert cat.name == "ÖV & Reisen" and s.name == "Halbtax-Abo" and s.confidence >= 0.8
+    assert "Halbtax 1 Jahr, 2. Klasse" in s.alternatives          # Position als Alternative
+    zahn = "Zahnarztpraxis Muster\n13.11.2026  Dentalhygiene 30 Min  120.00\n13.11.2026  Jahreskontrolle  60.00\n"
+    s = find_service(zahn, find_category(zahn, "", C), C)
+    assert s.name == "Dentalhygiene + Kontrolle"
+    swc = "Swisscom\nblue Internet L  49.00\nblue TV Start  20.00\nRouter-Miete  5.00\nGlasfaser"
+    assert find_service(swc, find_category(swc, "", C), C).name == "Internet + TV + Router"
+
+
+def test_service_from_positions_fallback():
+    from app.recognition.category import CategoryGuess
+    from app.recognition.service import find_positions, find_service
+    t = ("Malerei Muster GmbH\nPos  Bezeichnung  Menge  Preis  Betrag\n"
+         "1  Wohnzimmer streichen  1  850.00  850.00\n2  Abdeckmaterial  1  45.00  45.00\n"
+         "Zwischensumme 895.00\nMWST 8.1% 72.50\nTotal CHF 967.50\nIBAN CH44 3199 9123 0008 8901 2\n")
+    assert [p.text for p in find_positions(t)] == ["Wohnzimmer streichen", "Abdeckmaterial"]
+    s = find_service(t, CategoryGuess("Handwerker & Haushalt", 0.5, []), {"Handwerker & Haushalt": {}})
+    assert s.name == "Wohnzimmer streichen" and s.source == "teuerste Position" and s.confidence < 0.6
+    assert s.alternatives == ["Abdeckmaterial"]
+    # Daten/Mengen werden nicht zu Beschreibung oder Betrag
+    p = find_positions("13.11.2026  4.0010  Zahnreinigung 30 Min  1  120.00\n2 x  12.50  Rasenmähen  25.00")
+    assert [(x.text, str(x.amount)) for x in p] == [("Zahnreinigung", "120.00"), ("Rasenmähen", "25.00")]
+    assert find_service("Hallo Welt", None, {}) is None
+
+
+def test_categories_file_upgrade_keeps_user_changes(tmp_path):
+    import json
+    from app.recognition.category import CATEGORIES_VERSION, load_categories
+    p = tmp_path / "kategorien.json"
+    old = {"ÖV & Reisen": {"stark": ["meinwort"], "schwach": []}, "Velo": {"stark": ["velo"]}}
+    p.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    cats = load_categories(p)
+    assert cats["ÖV & Reisen"]["stark"] == ["meinwort"]                    # eigene Aenderung bleibt
+    assert "Halbtax-Abo" in cats["ÖV & Reisen"]["leistungen"]               # neu ergaenzt
+    assert "Velo" in cats and "Strom" in cats
+    assert json.loads(p.read_text(encoding="utf-8"))["_version"] == CATEGORIES_VERSION
+
+
+# ---------- KI (Ollama), mit Schein-Server ----------
+def _fake_ollama(answer, status=200):
+    import json, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"message": {"content": json.dumps(answer)}}).encode())
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def test_ki_suggestion_via_fake_ollama():
+    from app.llm.ollama import suggest_service
+    from app.recognition.service import Position
+    srv, seen = _fake_ollama({"leistung": "Halbtax-Abo", "kategorie": "ÖV & Reisen", "sicherheit": 0.9})
+    try:
+        st = Settings(ollama_url=f"http://127.0.0.1:{srv.server_port}", ollama_timeout=5)
+        g = suggest_service("SBB Rechnung ...", ["ÖV & Reisen", "Strom"],
+                            [Position("Halbtax 1 Jahr", 190)], st)
+    finally:
+        srv.shutdown()
+    assert g.name == "Halbtax-Abo" and g.category == "ÖV & Reisen" and g.confidence <= 0.6
+    req = seen[0]
+    assert req["model"] == st.ollama_model and req["stream"] is False
+    assert "Halbtax 1 Jahr" in req["messages"][1]["content"]
+    assert req["format"]["properties"]["kategorie"]["enum"][-1] == "Sonstiges"
+
+
+def test_ki_answer_validation():
+    import json
+    from app.llm.ollama import parse_answer
+    mk = lambda a: {"message": {"content": json.dumps(a)}}
+    assert parse_answer(mk({"leistung": "unbekannt", "kategorie": "Strom"}), ["Strom"]) is None
+    assert parse_answer({"message": {"content": "kein json"}}, ["Strom"]) is None
+    g = parse_answer(mk({"leistung": "Reifenwechsel", "kategorie": "Erfunden", "sicherheit": "x"}), ["Strom"])
+    assert g.name == "Reifenwechsel" and g.category is None
+
+
+def test_ki_unreachable_is_switched_off(tmp_path, capsys):
+    import socket
+    from app.cli import main
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # freier Port
+    st = Settings.load(); st.ollama_url = f"http://127.0.0.1:{port}"; st.save()
+    try:
+        src = tmp_path / "e"; src.mkdir()
+        make_pdf(src / "a.pdf", ["Firma A AG\nHallo\nRechnungsdatum 01.12.2026\n" + "x " * 20])
+        make_pdf(src / "b.pdf", ["Firma B AG\nHallo\nRechnungsdatum 02.12.2026\n" + "x " * 20])
+        main([str(src), "--no-ocr", "--kurz", "--ki"])
+        out = capsys.readouterr().out
+        assert out.count("nicht erreichbar") == 1 and "1 KI-Anfrage(n)" in out
+    finally:
+        Settings().save()
+
+
+def test_cli_ki_fills_unknown_service(tmp_path, capsys):
+    from app.cli import main
+    srv, seen = _fake_ollama({"leistung": "Gartenpflege", "kategorie": "Handwerker & Haushalt", "sicherheit": 1})
+    st = Settings.load(); st.ollama_url = f"http://127.0.0.1:{srv.server_port}"; st.save()
+    try:
+        pdf = tmp_path / "g.pdf"
+        make_pdf(pdf, ["Gruen GmbH\nRechnungsdatum 01.12.2026\nArbeiten im Juni\n" + "x " * 20,])
+        out_csv = tmp_path / "u.csv"
+        main([str(pdf), "--no-ocr", "--kurz", "--ki", "--csv", str(out_csv)])
+        import csv as _csv
+        row = next(_csv.DictReader(open(out_csv, encoding="utf-8-sig"), delimiter=";"))
+        assert row["Leistung"] == "Gartenpflege" and row["Leistung Quelle"] == "KI (Ollama)"
+        assert row["Leistungsart"] == "Handwerker & Haushalt"
+        # ohne --ki keine Anfrage
+        n = len(seen)
+        main([str(pdf), "--no-ocr", "--kurz"])
+        assert len(seen) == n
+    finally:
+        srv.shutdown()
+        Settings().save()

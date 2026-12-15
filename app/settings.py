@@ -44,6 +44,8 @@ class Settings:
     ocr_languages: str = "deu+eng"
     tesseract_cmd: str = ""    # leer = automatisch suchen
     ollama_model: str = "qwen2.5:7b"
+    ollama_url: str = "http://localhost:11434"
+    ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     ocr_dpi: int = 300
     min_text_chars: int = 30   # weniger Zeichen pro Seite => Scan => OCR
 
