@@ -4,6 +4,7 @@ Erwartet Text mit einer optischen Zeile pro Textzeile (siehe reader.page_text_by
 """
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -45,7 +46,8 @@ _DATE_STRONG = re.compile(r"(rechnungsdatum|belegdatum|invoice date|datum der re
 _DATE_WEAK = re.compile(r"(datum|date)", re.I)
 # Zeilen, deren Datum NICHT das Belegdatum ist
 _DATE_EXCLUDE = re.compile(
-    r"(periode|zeitraum|period|leistungs|f[aä]llig|due|zahlbar|verfall|bis zum|g[uü]ltig|"
+    r"(periode|zeitraum|period|leistungs|behandlung|liefer(?:datum|termin|ung)|delivery|"
+    r"date of service|service period|prestation|prestazione|f[aä]llig|due|zahlbar|verfall|bis zum|g[uü]ltig|"
     r"geburt|\bvon\b.*\bbis\b|\d{4}\s*[-\u2013]\s*\d{1,2}\.\d{1,2}\.)", re.I)
 
 
@@ -79,7 +81,10 @@ def dates_in_line(line: str) -> list[tuple[int, str, bool]]:
 
 
 def format_date(iso: str) -> str:
-    """ISO 2026-12-01 -> Anzeigeformat jjjj.mm.tt (2026.12.01)."""
+    """ISO 2026-12-01 -> jjjj.mm.tt (2026.12.01); Zeitraum 'a/b' -> 'jjjj.mm.tt-jjjj.mm.tt'."""
+    if "/" in iso:
+        a, b = iso.split("/", 1)
+        return f"{format_date(a)}-{format_date(b)}"
     return iso.replace("-", ".")
 
 
@@ -105,6 +110,85 @@ def find_date(text: str) -> Found | None:
         if best is None or conf > best.confidence:   # bei Gleichstand: erstes
             best = Found(dates[0][1], conf, hint, format_date(dates[0][1]))
     return best
+
+
+# ---------- Leistungsdatum / Leistungszeitraum ----------
+# Wert: ISO-Datum oder ISO-Zeitraum 'von/bis'. Anzeige: jjjj.mm.tt bzw. jjjj.mm.tt-jjjj.mm.tt
+_SVC_STRONG = re.compile(
+    r"(leistungsdatum|leistungszeitraum|leistungsperiode|leistungsmonat|behandlungsdatum|"
+    r"behandlungszeitraum|behandlung vom|lieferdatum|liefertermin|datum der leistung|leistung vom|"
+    r"lieferung vom|date of service|delivery date|service period|date de (?:la )?prestation|"
+    r"p[eé]riode de prestation|data (?:della )?prestazione)", re.I)
+_SVC_GENERIC = re.compile(
+    r"(rechnungsperiode|rechnungszeitraum|abrechnungsperiode|abrechnungszeitraum|abrechnungsmonat|"
+    r"verbrauchszeitraum|billing period|periode|zeitraum|p[eé]riode|periodo)", re.I)
+_SVC_NOT = re.compile(r"(f[aä]llig|due|zahlbar)", re.I)
+_RANGE_NUM_PARTIAL = re.compile(r"\b(\d{1,2})\.\s*[-–—]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
+_RANGE_WORD_PARTIAL = re.compile(
+    r"\b(\d{1,2})\.?[ \t]*(?:[-–—]|bis|au|al|to)[ \t]*(\d{1,2})\.?[ \t]*"
+    r"([^\W\d_]{3,10})\.?,?[ \t]*(\d{4})\b")
+_MONTH_YEAR_RE = re.compile(r"\b([^\W\d_]{3,10})\.?[ \t]+(\d{4})\b")
+_TABLE_ROW_RE = re.compile(r"^\s*(\d{1,2}\.\d{1,2}\.\d{2,4})[ \t]+\S")
+_TABLE_ROW_NOT = re.compile(r"(f[aä]llig|due|zahlbar|verfall|g[uü]ltig|bis zum)", re.I)
+
+
+def _range_from_line(line: str) -> tuple[str, str | None] | None:
+    m = _RANGE_NUM_PARTIAL.search(line)
+    if m:
+        d1, d2, mo, y = (int(x) for x in m.groups())
+        a, b = _make_iso(y, mo, d1), _make_iso(y, mo, d2)
+        if a and b:
+            return a, b
+    m = _RANGE_WORD_PARTIAL.search(line)
+    if m and (mo := _MONTHS.get(m.group(3).lower())):
+        a = _make_iso(int(m.group(4)), mo, int(m.group(1)))
+        b = _make_iso(int(m.group(4)), mo, int(m.group(2)))
+        if a and b:
+            return a, b
+    dates = dates_in_line(line)
+    if dates:
+        a, b = dates[0][1], dates[-1][1]
+        a, b = min(a, b), max(a, b)
+        return (a, b) if a != b else (a, None)
+    for m in _MONTH_YEAR_RE.finditer(line):        # nur 'Dezember 2026' -> ganzer Monat
+        mo = _MONTHS.get(m.group(1).lower())
+        if mo:
+            y = int(m.group(2))
+            return (_make_iso(y, mo, 1), _make_iso(y, mo, calendar.monthrange(y, mo)[1]))
+    return None
+
+
+def _service_found(a: str, b: str | None, conf: float, hint: str) -> Found:
+    value = f"{a}/{b}" if b else a
+    return Found(value, conf, hint, format_date(value))
+
+
+def find_service_date(text: str) -> Found | None:
+    best: Found | None = None
+    for line in text.splitlines():
+        strong, generic = _SVC_STRONG.search(line), _SVC_GENERIC.search(line)
+        if not (strong or generic) or (not strong and _SVC_NOT.search(line)):
+            continue
+        rng = _range_from_line(line)
+        if not rng:
+            continue
+        conf = 0.9 if strong else 0.7
+        if best is None or conf > best.confidence:
+            best = _service_found(rng[0], rng[1], conf, (strong or generic).group(1))
+    if best:
+        return best
+    # Fallback: Tabellenzeilen, die mit einem Datum beginnen (z.B. Leistungsuebersicht)
+    iso = []
+    for line in text.splitlines():
+        m = _TABLE_ROW_RE.match(line)
+        if m and not _DATE_STRONG.search(line) and not _TABLE_ROW_NOT.search(line):
+            d = dates_in_line(m.group(1))
+            if d:
+                iso.append(d[0][1])
+    if iso:
+        a, b = min(iso), max(iso)
+        return _service_found(a, b if b != a else None, 0.3, "Tabellenzeilen")
+    return None
 
 
 # ---------- Betrag ----------
@@ -168,17 +252,30 @@ def find_currency(text: str) -> Found | None:
 
 
 # ---------- Rechnungsnummer ----------
-# Label und Wert muessen in derselben Zeile stehen; der Wert braucht mindestens eine Ziffer.
-_INVNO_RE = re.compile(
-    r"(?:rechnungs?[ \t]*-?[ \t]*(?:nummer|nr\.?)|invoice[ \t]*(?:no\.?|number|#)|"
-    r"beleg[ \t]*-?[ \t]*(?:nummer|nr\.?))"
-    r"[ \t]*[:#]?[ \t]*((?=[A-Za-z0-9\-/_.]*\d)[A-Za-z0-9][A-Za-z0-9\-/_.]{2,})", re.I)
+# Label und Wert muessen in derselben Zeile stehen. Zwischen Label und Wert darf ein
+# Zusatz ohne Ziffern stehen ('Rechnung Nr. Praxis :226078048'). Der Wert braucht mindestens
+# eine Ziffer und darf kein Datum sein.
+_INVNO_LABEL_RE = re.compile(
+    r"rechnungs?[ \t]*-?[ \t]*(?:nummer|nr\.?)|invoice[ \t]*(?:no\.?|number|#)|"
+    r"beleg[ \t]*-?[ \t]*(?:nummer|nr\.?)", re.I)
+_TOKEN = r"(?=[A-Za-z0-9\-/_.]*\d)[A-Za-z0-9][A-Za-z0-9\-/_.]{2,}"
+_INVNO_AFTER_COLON = re.compile(rf"^(?P<qual>[^\d:]{{0,60}}):[ \t]*(?P<val>{_TOKEN})")
+_INVNO_PLAIN = re.compile(rf"^(?P<qual>[^\d:]{{0,40}}?)[ \t#]*(?P<val>{_TOKEN})")
 
 
 def find_invoice_number(text: str) -> Found | None:
-    m = _INVNO_RE.search(text)
-    if m:
-        return Found(m.group(1).rstrip(".,"), 0.8, "Rechnungsnummer")
+    for line in text.splitlines():
+        for lm in _INVNO_LABEL_RE.finditer(line):
+            rest = re.sub(r"\s+", " ", line[lm.end():])
+            for rx in (_INVNO_AFTER_COLON, _INVNO_PLAIN):
+                m = rx.match(rest)
+                if not m:
+                    continue
+                val = m.group("val").rstrip(".,")
+                if _DATE_NUM_RE.fullmatch(val) or len(val) < 3:
+                    continue
+                hint = (lm.group(0) + m.group("qual")).strip(" :#")
+                return Found(val, 0.8, hint)
     return None
 
 
@@ -193,9 +290,11 @@ def find_ibans(text: str) -> list[str]:
 def extract_all(text: str, date_text: str | None = None) -> dict[str, Found]:
     """date_text: Text ohne Zahlschein-Seiten (dort stehen Faelligkeitsdaten)."""
     out: dict[str, Found] = {}
-    for key, fn in (("Datum", find_date), ("Rechnungsnummer", find_invoice_number),
+    for key, fn in (("Datum", find_date), ("Leistungsdatum", find_service_date),
+                    ("Rechnungsnummer", find_invoice_number),
                     ("Betrag", find_amount), ("Waehrung", find_currency)):
-        f = fn(date_text if key == "Datum" and date_text is not None else text)
+        use_date_text = key in ("Datum", "Leistungsdatum") and date_text is not None
+        f = fn(date_text if use_date_text else text)
         if f:
             out[key] = f
     return out

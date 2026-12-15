@@ -4,7 +4,8 @@ Signale (jeweils mit Gewicht, ab SPLIT_THRESHOLD wird getrennt):
   - 'Seite 1 von n' auf der Seite
   - vorherige Seite war 'Seite n von n' (Dokument abgeschlossen)
   - andere Rechnungsnummer als auf der Vorseite
-  - Zahlschein-Seiten (QR-Rechnung) beginnen nie ein neues Dokument
+  - reine Zahlschein-Seiten (QR-Rechnung) beginnen nie ein neues Dokument
+  - Absender-Merkmale (IBAN, Domain, UID) komplett verschieden
   - Briefkopf (erste Zeilen) deutlich anders
 Aufeinanderfolgende 'Seite k von n' -> 'Seite k+1 von n' ist ein Veto: gleiches Dokument.
 """
@@ -17,7 +18,8 @@ from rapidfuzz import fuzz
 
 from app.pdf.reader import PageContent
 from app.recognition.fields import find_invoice_number
-from app.recognition.pagetypes import is_payment_slip
+from app.recognition.pagetypes import is_payment_slip_only
+from app.recognition.sender import fingerprint
 
 SPLIT_THRESHOLD = 0.5
 
@@ -33,7 +35,7 @@ class Segment:
     reasons: list[str] = field(default_factory=list)
 
 
-def _page_of(text: str) -> tuple[int, int] | None:
+def page_of(text: str) -> tuple[int, int] | None:
     m = _PAGE_OF_RE.search(text)
     if m:
         k, n = int(m.group(1)), int(m.group(2))
@@ -53,10 +55,10 @@ def propose_segments(pages: list[PageContent]) -> list[Segment]:
     starts: list[tuple[int, float, list[str]]] = [(pages[0].number, 1.0, ["Dateianfang"])]
 
     for prev, cur in zip(pages, pages[1:]):
-        p_prev, p_cur = _page_of(prev.text), _page_of(cur.text)
+        p_prev, p_cur = page_of(prev.text), page_of(cur.text)
 
         # Veto: Zahlschein gehoert immer zur vorherigen Seite
-        if is_payment_slip(cur.text):
+        if is_payment_slip_only(cur.text):
             continue
 
         # Veto: klare Fortsetzung
@@ -81,8 +83,15 @@ def propose_segments(pages: list[PageContent]) -> list[Segment]:
             score -= 0.6
             reasons.append("Rechnungsnr. steht schon auf der Vorseite (gleiches Dokument)")
 
+        fp_prev, fp_cur = fingerprint(prev.text), fingerprint(cur.text)
+        shared_sender = bool(fp_prev & fp_cur)
+        if fp_prev and fp_cur and not shared_sender:
+            score += 0.6
+            reasons.append("anderer Absender (IBAN/Domain/UID)")
+
         h_prev, h_cur = _header(prev.text), _header(cur.text)
-        if h_prev and h_cur and fuzz.token_set_ratio(h_prev, h_cur) < 50:
+        if (not shared_sender and h_prev and h_cur
+                and fuzz.token_set_ratio(h_prev, h_cur) < 50):
             score += 0.3
             reasons.append("anderer Briefkopf")
 

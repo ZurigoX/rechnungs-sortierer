@@ -135,3 +135,251 @@ def test_due_date_on_slip_is_ignored_for_document_date():
     res = extract_all(main + "\n" + SLIP, date_text=main)
     assert res["Datum"].value == "2026-12-08"
     assert res["Betrag"].value == "175.00"
+
+
+# ---------- Absender, Zahlschein am Seitenende ----------
+KASSE = ("Aerztekasse AG\nwww.aerztekasse.ch\nRechnung fuer Behandlung\nRechnungsdatum: 02.12.2026\n"
+         "IBAN CH93 0076 2011 6238 5295 7\nGesamtbetrag CHF 1'450.00\n")
+PRAXIS = ("Zahnarztpraxis Muster\nwww.praxis-muster.ch\nLeistungsuebersicht\n"
+          "IBAN CH56 0483 5012 3456 7800 9\nPosition 1 Beratung\nPosition 2 Behandlung\n")
+HERSTELLER = ("Implantat AG\ninfo@implantat.com\nRechnung Implantat\nCHE-123.456.789 MWST\n"
+              "Position 1 Implantat\nPosition 2 Aufbau\n")
+
+
+def test_fingerprint():
+    from app.recognition.sender import fingerprint
+    fp = fingerprint(KASSE + HERSTELLER)
+    assert "dom:aerztekasse.ch" in fp and "dom:implantat.com" in fp
+    assert "uid:CHE123456789" in fp
+    assert any(x.startswith("iban:CH93") for x in fp)
+    assert fingerprint("Mail an hans@gmail.com") == set()   # Freemail zaehlt nicht
+
+
+def test_different_senders_are_split(tmp_path):
+    pdf = tmp_path / "zahnarzt.pdf"
+    make_pdf(pdf, [KASSE, PRAXIS, HERSTELLER])
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert [(s.page_from, s.page_to) for s in segs] == [(1, 1), (2, 2), (3, 3)]
+    assert "anderer Absender" in " ".join(segs[1].reasons)
+
+
+def test_same_sender_is_not_split(tmp_path):
+    pdf = tmp_path / "gleich.pdf"
+    a = "Praxis Muster\nwww.praxis-muster.ch\nBrief an Patient\n" + "Text " * 10
+    b = "Praxis Muster Rechnung\nwww.praxis-muster.ch\nIBAN CH56 0483 5012 3456 7800 9\n" + "Text " * 10
+    make_pdf(pdf, [a, b])
+    assert len(propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))) == 1
+
+
+def test_invoice_with_slip_at_bottom_still_splits(tmp_path):
+    """Rechnung MIT Zahlschein am Seitenende darf eine Trennung nicht verhindern."""
+    pdf = tmp_path / "zwei.pdf"
+    make_pdf(pdf, [KASSE + "x " * 40, PRAXIS + "x " * 40 + "\n" + SLIP])
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert len(segs) == 2
+
+
+def test_invoice_date_kept_when_slip_on_same_page():
+    from app.recognition.fields import extract_all
+    from app.recognition.pagetypes import is_payment_slip_only, strip_payment_slip
+    page = KASSE + "x " * 40 + "\n" + SLIP
+    assert not is_payment_slip_only(page)
+    assert "13. Dezember" not in strip_payment_slip(page)
+    res = extract_all(page, date_text=strip_payment_slip(page))
+    assert res["Datum"].value == "2026-12-02"
+
+
+def test_invoice_number_variants():
+    f = find_invoice_number("Rechnung Nr. Praxis" + " " * 44 + ":226078048")
+    assert f.value == "226078048" and "Praxis" in f.hint
+    cases = {
+        "Rechnungsnummer: 2012916011": "2012916011",
+        "Rechnungsnummer 2012916011": "2012916011",
+        "Rechnung Nr. 4711 Uhrzeit 12:30": "4711",
+        "Invoice No. INV-2026-001": "INV-2026-001",
+        "Beleg-Nr.: B/2026/17": "B/2026/17",
+        "Rechnungsnr. RE-4711.": "RE-4711",
+    }
+    for text, expected in cases.items():
+        assert find_invoice_number(text).value == expected, text
+    # keine Treffer: reine Woerter oder Daten
+    assert find_invoice_number("Rechnungsnummer\nRechnungsperiode: 01.11.2026 - 30.11.2026") is None
+    assert find_invoice_number("Rechnungsnummer Rechnungsdatum 01.12.2026") is None
+
+
+# ---------- Leistungsdatum ----------
+def test_service_date_variants():
+    from app.recognition.fields import find_service_date
+    cases = {
+        "Rechnungsperiode: 01.11.2026 - 30.11.2026": ("2026-11-01/2026-11-30", "2026.11.01-2026.11.30"),
+        "Leistungszeitraum 01.-30.11.2026": ("2026-11-01/2026-11-30", None),
+        "Leistungszeitraum: 1. bis 30. November 2026": ("2026-11-01/2026-11-30", None),
+        "Leistungsmonat: Dezember 2026": ("2026-12-01/2026-12-31", None),
+        "Behandlungsdatum: 13.11.2026": ("2026-11-13", "2026.11.13"),
+        "Lieferdatum 05.03.2026": ("2026-03-05", None),
+    }
+    for text, (value, display) in cases.items():
+        f = find_service_date(text)
+        assert f is not None and f.value == value, text
+        if display:
+            assert f.display == display, text
+
+
+def test_service_date_table_fallback_and_no_pollution():
+    from app.recognition.fields import find_service_date
+    tab = "Leistungsuebersicht\n13.11.2026 Beratung 50.00\n20.11.2026 Behandlung 120.00\n"
+    f = find_service_date(tab)
+    assert f.value == "2026-11-13/2026-11-20" and f.confidence < 0.5
+    assert find_service_date("Bern, 08.12.2026\nRechnungsdatum: 02.12.2026") is None
+    assert find_date("Behandlungsdatum: 13.11.2026\nRechnungsdatum: 02.12.2026").value == "2026-12-02"
+    assert find_date("Behandlungsdatum: 13.11.2026").confidence < 0.2
+
+
+# ---------- Lieferant / Ersteller ----------
+def test_supplier_sources():
+    from app.recognition.supplier import find_supplier, header_org, slip_creditor
+    slip = ("Empfangsschein  Zahlteil\nKonto / Zahlbar an  Konto / Zahlbar an\n"
+            "CH63 3000 0008 3000 5691 6  CH63 3000 0008 3000 5691 6\nSBB AG  SBB AG\nBern  Bern\n")
+    assert slip_creditor(slip) == "SBB AG"
+    assert header_org("Aerztekasse AG\nPostfach\n8000 Zuerich\nRechnung") == "Aerztekasse AG"
+    assert header_org("Muster Zahnarztpraxis AG · Postfach 12 · 8000 Zürich\nRechnung") \
+        == "Muster Zahnarztpraxis AG"
+    assert header_org("Rechnung der Implantat AG\nSeite 1") == "Implantat AG"
+    assert header_org("Markus Zürcher\nMusterweg 1\n8000 Zürich\nRechnung 4711") is None
+    assert find_supplier(["Text www.praxis-muster.ch Rechnung"]).name == "Praxis Muster"
+    assert find_supplier([slip + "Aerztekasse AG\n"]).source.startswith("QR-Zahlschein")
+    assert find_supplier(["Hallo\nWelt"]) is None
+
+
+def test_supplier_matches_existing_folder():
+    from app.recognition.supplier import find_supplier
+    known = ["Aerztekasse", "SBB", "Swisscom"]
+    g = find_supplier(["Ärztekasse AG\nPostfach\nRechnung"], known)
+    assert g.folder == "Aerztekasse" and g.name == "Aerztekasse" and g.confidence >= 0.9
+    g = find_supplier(["Schweizerische Bundesbahnen SBB\nKundenservice\nRechnung"], known)
+    assert g is not None and g.folder == "SBB"
+    g = find_supplier(["Neue Firma GmbH\nRechnung"], known)
+    assert g.name == "Neue Firma GmbH" and g.folder is None
+
+
+def test_list_supplier_folders(tmp_path):
+    from app.storage.folders import list_supplier_folders
+    for n in ("SBB", "Swisscom", ".git", "_archiv"):
+        (tmp_path / n).mkdir()
+    (tmp_path / "datei.txt").write_text("x")
+    assert list_supplier_folders(tmp_path) == ["SBB", "Swisscom"]
+    assert list_supplier_folders("") == [] and list_supplier_folders(tmp_path / "gibtsnicht") == []
+
+
+# ---------- Lieferant: echtes QR-Layout, Logo ueber zwei Zeilen ----------
+def _qr_invoice_pdf(path, header=True):
+    """Nachbau mit Positionen/Schriftgroessen nach SIX-Norm (Empfangsschein 6/8 pt, Zahlteil 8/10 pt)."""
+    import pymupdf
+    mm = 72 / 25.4
+    doc = pymupdf.open()
+    p = doc.new_page()
+
+    def put(x, y, t, s):
+        p.insert_text((x * mm, y * mm), t, fontsize=s)
+    if header:
+        put(20, 20, "ZAHNÄRZTE", 16)
+        put(20, 27, "AM STADTTURM", 12)
+        put(20, 40, "Zahnärzte am Stadtturm GmbH · Turmweg 2 · 8400 Winterthur", 8)
+    put(120, 50, "Herr Max Muster", 10)
+    put(120, 55, "Musterweg 1", 10)
+    put(20, 80, "Rechnung Nr. Praxis :226078048", 10)
+    put(20, 86, "Rechnungsdatum: 02.12.2026", 10)
+    y = 192
+    put(5, y + 10, "Empfangsschein", 11)
+    put(5, y + 17, "Konto / Zahlbar an", 6)
+    for k, t in enumerate(["CH44 3199 9123 0008 8901 2", "Zahnärztekasse AG", "Seestrasse 13", "8820 Wädenswil"]):
+        put(5, y + 20.5 + 3.5 * k, t, 8)
+        put(118, y + 14.5 + 4.5 * k, t, 10)
+    put(67, y + 10, "Zahlteil", 11)
+    put(118, y + 10, "Konto / Zahlbar an", 8)
+    put(118, y + 36, "Referenz", 8)
+    put(5, y + 40, "Zahlbar durch", 6)
+    put(5, y + 70, "Währung  Betrag", 6)
+    put(67, y + 70, "Währung  Betrag", 8)
+    put(40, y + 85, "Annahmestelle", 6)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_slip_creditor_real_layout_skips_labels(tmp_path):
+    from app.recognition.supplier import find_payee, slip_creditor
+    pdf = tmp_path / "qr.pdf"
+    _qr_invoice_pdf(pdf)
+    text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
+    assert slip_creditor(text) == "Zahnärztekasse AG"
+    assert find_payee([text]) == "Zahnärztekasse AG"
+    # Label-Zeile direkt unter dem Label (versetzte Spalten) ist nie ein Name
+    assert slip_creditor("Empfangsschein  Zahlteil  Konto / Zahlbar an\nCH44 3199 9123 0008 8901 2\n"
+                         "Konto / Zahlbar an  Muster AG\nCH44 3199 9123 0008 8901 2\n") == "Muster AG"
+    # franzoesisch
+    assert slip_creditor("Récépissé  Partie paiement  Compte / Payable à\nCH44 3199 9123 0008 8901 2\n"
+                         "Compte / Payable à  Exemple SA\n") == "Exemple SA"
+
+
+def test_supplier_is_creator_not_billing_service(tmp_path):
+    from app.recognition.supplier import find_supplier
+    pdf = tmp_path / "qr.pdf"
+    _qr_invoice_pdf(pdf)
+    text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
+    g = find_supplier([text])
+    assert g.name == "Zahnärzte am Stadtturm GmbH" and g.source == "Briefkopf"
+    assert "Zahnärztekasse AG" in g.alternatives
+    assert g.confidence < 0.9          # nur eine Quelle, keine Doppelzaehlung derselben Zeile
+    # ohne Briefkopf: QR-Empfaenger als Rueckfall
+    pdf2 = tmp_path / "ohne_kopf.pdf"
+    _qr_invoice_pdf(pdf2, header=False)
+    g = find_supplier([read_pdf(pdf2, Settings.load(), use_ocr=False)[0].text])
+    assert g.name == "Zahnärztekasse AG" and g.source.startswith("QR-Zahlschein")
+
+
+def test_logo_split_over_lines_and_prepositions():
+    from app.recognition.supplier import header_org
+    assert header_org("ZAHNÄRZTE\nAM STADTTURM\nHerr Max Muster\nRechnung") == "Zahnärzte am Stadtturm"
+    assert header_org("AM STADTTURM\nHerr Max Muster") is None
+    assert header_org("Muster\nGesamtbetrag CHF 100.00") is None          # 'amt' nicht in 'Gesamt'
+    assert header_org("Stadt Winterthur\nSteueramt") == "Stadt Winterthur"
+    assert header_org("SBB AG\nRechnung") == "SBB AG"
+
+
+def test_header_and_slip_agree_raises_confidence():
+    from app.recognition.supplier import find_supplier
+    slip = ("Empfangsschein  Zahlteil  Konto / Zahlbar an\nCH63 3000 0008 3000 5691 6\n"
+            "Konto / Zahlbar an  SBB AG\nCH63 3000 0008 3000 5691 6\nSBB AG  Bern\n"
+            "Zahlbar durch\nWährung  Betrag\nAnnahmestelle\n")
+    g = find_supplier(["SBB AG\nKundenservice\nRechnung\n" + "x " * 80 + "\n" + slip])
+    assert g.name == "SBB AG" and g.confidence >= 0.9 and g.alternatives == []
+
+
+def test_existing_payee_folder_does_not_override_creator(tmp_path):
+    from app.recognition.supplier import find_supplier
+    pdf = tmp_path / "qr.pdf"
+    _qr_invoice_pdf(pdf)
+    text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
+    g = find_supplier([text], ["Zahnaerztekasse", "SBB"])
+    assert g.name == "Zahnärzte am Stadtturm GmbH" and g.folder is None
+    assert "Zahnaerztekasse" in g.alternatives
+    g = find_supplier([text], ["Zahnaerztekasse", "Zahnaerzte am Stadtturm"])
+    assert g.folder == "Zahnaerzte am Stadtturm"
+
+
+def test_stray_letter_and_no_domain_alternative():
+    from app.recognition.supplier import find_supplier, header_org
+    # Logozeichen 'A' vor dem Namen
+    assert header_org("A ZAHNÄRZTE\nAM STADTTURM\nLeistungsuebersicht") == "Zahnärzte am Stadtturm"
+    assert header_org("A Zahnärzte am Stadtturm\nLeistungsuebersicht") == "Zahnärzte am Stadtturm"
+    assert header_org("Zahnarztpraxis Muster X\nRechnung") == "Zahnarztpraxis Muster"
+    # Rechtsform/Abkuerzungen bleiben
+    assert header_org("Exemple SA\nFacture") == "Exemple SA"
+    assert header_org("A. Muster AG\nRechnung") == "A. Muster AG"
+    # Domain nicht als Alternative
+    g = find_supplier(["Zahnärzte am Stadtturm GmbH\nwww.zahngeld.ch\nRechnung"])
+    assert g.name == "Zahnärzte am Stadtturm GmbH" and g.alternatives == []
+    g = find_supplier(["Zahnärzte am Stadtturm GmbH\nwww.zahngeld.ch\nRechnung"], ["Zahngeld"])
+    assert "Zahngeld" in g.alternatives
+    # nur Domain vorhanden: bleibt als Hauptvorschlag
+    assert find_supplier(["Text www.praxis-muster.ch Rechnung"]).name == "Praxis Muster"

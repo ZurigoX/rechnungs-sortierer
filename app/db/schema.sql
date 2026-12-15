@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS field_definitions (
     document_type_id TEXT NOT NULL REFERENCES document_types(id),
     key              TEXT NOT NULL,                 -- Platzhalter, z.B. Rechnungsnummer
     label            TEXT NOT NULL,
-    data_type        TEXT NOT NULL DEFAULT 'text',  -- text | date | amount | number
+    data_type        TEXT NOT NULL DEFAULT 'text',  -- text | date | daterange | amount | number
     required         INTEGER NOT NULL DEFAULT 0,
     sort_order       INTEGER NOT NULL DEFAULT 0,
     active           INTEGER NOT NULL DEFAULT 1,
