@@ -1,0 +1,63 @@
+import pymupdf as fitz
+import pytest
+
+from app.db.database import connect, init_db
+from app.pdf.reader import read_pdf
+from app.pdf.splitter import propose_segments
+from app.recognition.fields import find_amount, find_date, find_invoice_number, parse_amount
+from app.settings import Settings
+
+
+def make_pdf(path, pages):
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        page.insert_text((50, 72), text, fontsize=11)
+    doc.save(str(path))
+    doc.close()
+
+
+def inv(firma, nr, k, n, datum="15.03.2026", betrag="1.234,56"):
+    return (f"{firma}\nMusterstrasse 1\n12345 Musterstadt\n\n"
+            f"Rechnungsnummer: {nr}\nRechnungsdatum: {datum}\n"
+            f"Gesamtbetrag: {betrag} EUR\n\nSeite {k} von {n}\n" + "Text " * 20)
+
+
+def test_fields():
+    t = inv("Firma A", "RE-4711", 1, 1)
+    assert find_date(t).value == "2026-03-15"
+    assert find_invoice_number(t).value == "RE-4711"
+    assert find_amount(t).value == "1234.56"
+    assert parse_amount("1'234.50") == parse_amount("1.234,50")
+
+
+def test_split_multi_document(tmp_path):
+    pdf = tmp_path / "sammel.pdf"
+    make_pdf(pdf, [
+        inv("Strom AG", "S-1", 1, 2), inv("Strom AG", "S-1", 2, 2),
+        inv("Handy GmbH", "H-9", 1, 1),
+        inv("Strom AG", "S-2", 1, 1),
+    ])
+    pages = read_pdf(pdf, Settings.load(), use_ocr=False)
+    segs = propose_segments(pages)
+    assert [(s.page_from, s.page_to) for s in segs] == [(1, 2), (3, 3), (4, 4)]
+
+
+def test_split_by_invoice_number_without_page_numbers(tmp_path):
+    pdf = tmp_path / "x.pdf"
+    a = "Rechnungsnummer: A-100\nDatum: 01.01.2026\n" + "x " * 40
+    b = "Rechnungsnummer: B-200\nDatum: 02.01.2026\n" + "x " * 40
+    make_pdf(pdf, [a, b])
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert len(segs) == 2
+
+
+def test_db_seed_and_fts():
+    con = connect(":memory:")
+    init_db(con)
+    names = {r["name"] for r in con.execute("SELECT name FROM document_types")}
+    assert {"Rechnung", "Vertrag"} <= names
+    con.execute("INSERT INTO document_fts (document_id, text) VALUES ('1', 'Stromrechnung Dezember')")
+    assert con.execute("SELECT COUNT(*) FROM document_fts WHERE document_fts MATCH 'Strom*'").fetchone()[0] == 1
+    init_db(con)  # zweiter Aufruf darf nichts duplizieren
+    assert con.execute("SELECT COUNT(*) FROM document_types").fetchone()[0] == 5

@@ -1,0 +1,77 @@
+"""Einstellungen: Pfade, OCR-Sprachen, Ollama-Modell.
+
+Gespeichert als settings.json im Datenverzeichnis (nicht im Repo).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+APP_NAME = "rechnungs-sortierer"
+DEFAULT_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+
+def data_dir() -> Path:
+    """Datenverzeichnis (Datenbank, Einstellungen, eigener tessdata-Ordner)."""
+    override = os.environ.get("RS_DATA_DIR")
+    if override:
+        base = Path(override)
+    elif os.environ.get("APPDATA"):
+        base = Path(os.environ["APPDATA"]) / APP_NAME
+    else:
+        base = Path.home() / f".{APP_NAME}"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def find_tesseract() -> str:
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    if Path(DEFAULT_TESSERACT).exists():
+        return DEFAULT_TESSERACT
+    return ""
+
+
+@dataclass
+class Settings:
+    input_dir: str = ""        # Eingangsordner (PDFs zum Verarbeiten)
+    target_dir: str = ""       # Wurzel der bestehenden Ablage (Lieferanten-Ordner)
+    archive_dir: str = ""      # Hierhin werden verarbeitete Originale verschoben
+    ocr_languages: str = "deu+eng"
+    tesseract_cmd: str = ""    # leer = automatisch suchen
+    ollama_model: str = "qwen2.5:7b"
+    ocr_dpi: int = 300
+    min_text_chars: int = 30   # weniger Zeichen pro Seite => Scan => OCR
+
+    @property
+    def tessdata_dir(self) -> Path:
+        d = data_dir() / "tessdata"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @classmethod
+    def path(cls) -> Path:
+        return data_dir() / "settings.json"
+
+    @classmethod
+    def load(cls) -> "Settings":
+        p = cls.path()
+        s = cls()
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            known = {f.name for f in fields(cls)}
+            for k, v in raw.items():
+                if k in known:
+                    setattr(s, k, v)
+        if not s.tesseract_cmd:
+            s.tesseract_cmd = find_tesseract()
+        return s
+
+    def save(self) -> None:
+        self.path().write_text(
+            json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8"
+        )

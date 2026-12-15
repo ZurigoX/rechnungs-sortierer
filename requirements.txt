@@ -1,0 +1,7 @@
+pymupdf
+pytesseract
+pillow
+rapidfuzz
+PySide6
+ollama
+pytest

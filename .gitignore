@@ -1,0 +1,23 @@
+# Umgebung
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Persoenliche Daten - niemals ins Repo
+*.db
+*.db-journal
+*.sqlite
+settings.json
+tessdata/
+testdaten_privat/
+eingang/
+ablage/
+archiv/
+*.pdf
+!tests/fixtures/*.pdf
+
+# Build
+build/
+dist/
+*.spec
