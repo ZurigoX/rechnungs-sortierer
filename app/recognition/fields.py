@@ -134,6 +134,12 @@ _RANGE_WORD_PARTIAL = re.compile(
     r"([^\W\d_]{3,10})\.?,?[ \t]*(\d{4})\b")
 _MONTH_YEAR_RE = re.compile(r"\b([^\W\d_]{3,10})\.?[ \t]+(\d{4})\b")
 _TABLE_ROW_RE = re.compile(r"^\s*(\d{1,2}\.\d{1,2}\.\d{2,4})[ \t]+\S")
+# Tabellenspalte 'Zeitraum' mit Werten 'TT.MM.JJ-TT.MM.JJ' (Werte stehen unter der Ueberschrift)
+_RANGE_FULL_RE = re.compile(
+    r"(?<![\d.])(\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2}))\s*[-–—]\s*(\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2}))(?![\d])")
+_COLUMN_HEADER_RE = re.compile(
+    r"(?:^|\s)(zeitraum|periode|leistungszeitraum|abrechnungszeitraum|dauer|period|p[eé]riode|periodo)"
+    r"(?:\s|$)", re.I)
 _TABLE_ROW_NOT = re.compile(r"(f[aä]llig|due|zahlbar|verfall|g[uü]ltig|bis zum)", re.I)
 
 
@@ -205,7 +211,30 @@ def find_service_date(text: str) -> Found | None:
     if iso:
         a, b = min(iso), max(iso)
         return _service_found(a, b if b != a else None, 0.3, "Tabellenzeilen")
-    return None
+    return _service_from_range_column(text)
+
+
+def _service_from_range_column(text: str) -> Found | None:
+    """Letzter Rueckfall: Spalte 'Zeitraum' in einer Tabelle, Werte darunter.
+
+    Alle Datumsbereiche unterhalb der Ueberschrift sammeln -> erstes bis letztes Datum.
+    """
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if _COLUMN_HEADER_RE.search(l)), None)
+    if start is None:
+        return None
+    dates: list[str] = []
+    for line in lines[start:]:
+        if _TABLE_ROW_NOT.search(line) or _SVC_FUTURE.search(line):
+            continue
+        for m in _RANGE_FULL_RE.finditer(line):
+            a, b = dates_in_line(m.group(1)), dates_in_line(m.group(2))
+            if a and b and a[0][1] <= b[0][1]:
+                dates += [a[0][1], b[0][1]]
+    if not dates:
+        return None
+    a, b = min(dates), max(dates)
+    return _service_found(a, b if b != a else None, 0.25, "Spalte Zeitraum")
 
 
 # ---------- Betrag ----------

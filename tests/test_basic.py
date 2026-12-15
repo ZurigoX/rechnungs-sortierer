@@ -400,3 +400,32 @@ def test_appointment_date_is_service_date_not_document_date():
     assert find_service_date("Ihr nächster Termin: 15.01.2027") is None
     for t in ("Konsultation vom 03.03.2026", "Sitzungsdatum: 03.03.2026", "Untersuchungsdatum 03.03.26"):
         assert find_service_date(t).value == "2026-03-03", t
+
+
+def test_service_date_from_range_column(tmp_path):
+    from app.recognition.fields import find_service_date
+    col = ("Position  Bezeichnung  Zeitraum  Betrag\n"
+           "1  Grundgebuehr  31.12.25-03.06.26  10.00\n"
+           "2  Zuschlag  03.06.26- 30.06.26  5.00\n"
+           "3  Grundgebuehr  31.12.25-03.06.26  10.00\n"
+           "4  Zuschlag  03.06.26- 30.06.26  5.00\n")
+    f = find_service_date(col)
+    assert f.value == "2025-12-31/2026-06-30" and f.display == "2025.12.31-2026.06.30"
+    assert f.confidence < 0.3 and f.hint == "Spalte Zeitraum"
+    # Ueberschrift allein auf eigener Zeile
+    f = find_service_date("Zeitraum\n31.12.25-03.06.26\n03.06.26- 30.06.26\n")
+    assert f.value == "2025-12-31/2026-06-30"
+    # ohne Ueberschrift kein Treffer; vorrangige Regeln gewinnen
+    assert find_service_date("1  Gebuehr  31.12.25-03.06.26  10.00") is None
+    assert find_service_date("Leistungsdatum 15.05.2026\n" + col).value == "2026-05-15"
+    # Datumsbereiche duerfen das Belegdatum nicht verdraengen
+    assert find_date("Rechnungsdatum: 02.07.2026\n" + col).value == "2026-07-02"
+    # als PDF mit echter Spaltenlage
+    import pymupdf
+    doc = pymupdf.open(); p = doc.new_page()
+    p.insert_text((50, 100), "Bezeichnung", fontsize=10); p.insert_text((250, 100), "Zeitraum", fontsize=10)
+    for i, (b, z) in enumerate([("Grundgebuehr", "31.12.25-03.06.26"), ("Zuschlag", "03.06.26- 30.06.26")]):
+        p.insert_text((50, 120 + 15 * i), b, fontsize=10); p.insert_text((250, 120 + 15 * i), z, fontsize=10)
+    pdf = tmp_path / "spalte.pdf"; doc.save(str(pdf)); doc.close()
+    text = read_pdf(pdf, Settings.load(), use_ocr=False)[0].text
+    assert find_service_date(text).value == "2025-12-31/2026-06-30"
