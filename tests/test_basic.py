@@ -86,3 +86,21 @@ def test_labels_and_values_in_separate_blocks(tmp_path):
     assert amt.value == "31.90"
     from app.recognition.fields import find_currency
     assert find_currency(text).value == "CHF"
+
+
+def test_written_out_dates_and_display_format():
+    from app.recognition.fields import format_date
+    for text in ("Zürich, 04. Dezember 2026", "4 Dez. 2026", "Genève, le 4 décembre 2026",
+                 "December 4, 2026", "Milano, 4 dicembre 2026"):
+        assert find_date(text).value == "2026-12-04", text
+    assert find_date("Zürich, 04. Dezember 2026").display == "2026.12.04"
+    assert format_date("2026-12-01") == "2026.12.01"
+
+
+def test_written_date_beats_bare_numeric_date():
+    text = "Kundennummer 5 Stand 01.12.2026\nZürich, 04. Dezember 2026"
+    assert find_date(text).value == "2026-12-04"
+    # ein Rechnungsdatum-Label bleibt aber staerker
+    assert find_date(text + "\nRechnungsdatum: 03.12.2026").value == "2026-12-03"
+    # Periodenzeilen zaehlen nicht
+    assert find_date("Rechnungsperiode: 01.11.2026 - 30.11.2026") .confidence < 0.2

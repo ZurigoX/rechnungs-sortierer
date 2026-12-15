@@ -15,10 +15,32 @@ class Found:
     value: str
     confidence: float
     hint: str = ""     # Stichwort, bei dem der Wert gefunden wurde
+    display: str = ""  # Anzeigeform (bei Datum: jjjj.mm.tt), leer = value verwenden
 
 
 # ---------- Datum ----------
-_DATE_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})\b|\b(\d{4})-(\d{2})-(\d{2})\b")
+# Intern wird ISO (2026-12-01) gespeichert, angezeigt und in Dateinamen verwendet
+# wird jjjj.mm.tt (2026.12.01).
+_DATE_NUM_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})\b|\b(\d{4})-(\d{2})-(\d{2})\b")
+_DATE_DMY_WORD_RE = re.compile(r"\b(\d{1,2})\.?[ \t]*([^\W\d_]{3,10})\.?,?[ \t]*(\d{4})\b")
+_DATE_MDY_WORD_RE = re.compile(r"\b([^\W\d_]{3,10})\.?[ \t]+(\d{1,2})(?:st|nd|rd|th)?,?[ \t]+(\d{4})\b")
+
+_MONTH_NAMES = {
+    1: "januar jänner jaenner jan january janvier gennaio gen",
+    2: "februar feb february février fevrier fév fev febbraio",
+    3: "märz maerz mär mrz mar march mars marzo",
+    4: "april apr avril aprile",
+    5: "mai may maggio mag",
+    6: "juni jun june juin giugno giu",
+    7: "juli jul july juillet luglio lug",
+    8: "august aug août aout agosto ago",
+    9: "september sep sept septembre settembre set",
+    10: "oktober okt oct october octobre ottobre ott",
+    11: "november nov novembre",
+    12: "dezember dez dec december décembre decembre dicembre dic",
+}
+_MONTHS = {name: num for num, names in _MONTH_NAMES.items() for name in names.split()}
+
 _DATE_STRONG = re.compile(r"(rechnungsdatum|belegdatum|invoice date|datum der rechnung|ausgestellt am)", re.I)
 _DATE_WEAK = re.compile(r"(datum|date)", re.I)
 # Zeilen, deren Datum NICHT das Belegdatum ist
@@ -27,36 +49,61 @@ _DATE_EXCLUDE = re.compile(
     r"geburt|\bvon\b.*\bbis\b|\d{4}\s*[-\u2013]\s*\d{1,2}\.\d{1,2}\.)", re.I)
 
 
-def _to_iso(m: re.Match) -> str | None:
+def _make_iso(y: int, mo: int, d: int) -> str | None:
     try:
-        if m.group(4):
-            y, mo, d = int(m.group(4)), int(m.group(5)), int(m.group(6))
-        else:
-            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if y < 100:
-                y += 2000
         return date(y, mo, d).isoformat()
     except ValueError:
         return None
 
 
+def dates_in_line(line: str) -> list[tuple[int, str, bool]]:
+    """Alle Daten einer Zeile als (Position, ISO, ausgeschrieben), nach Position sortiert."""
+    found: list[tuple[int, str, bool]] = []
+    for m in _DATE_NUM_RE.finditer(line):
+        if m.group(4):
+            iso = _make_iso(int(m.group(4)), int(m.group(5)), int(m.group(6)))
+        else:
+            y = int(m.group(3))
+            iso = _make_iso(y + 2000 if y < 100 else y, int(m.group(2)), int(m.group(1)))
+        if iso:
+            found.append((m.start(), iso, False))
+    for m in _DATE_DMY_WORD_RE.finditer(line):
+        mo = _MONTHS.get(m.group(2).lower())
+        if mo and (iso := _make_iso(int(m.group(3)), mo, int(m.group(1)))):
+            found.append((m.start(), iso, True))
+    for m in _DATE_MDY_WORD_RE.finditer(line):
+        mo = _MONTHS.get(m.group(1).lower())
+        if mo and (iso := _make_iso(int(m.group(3)), mo, int(m.group(2)))):
+            found.append((m.start(), iso, True))
+    return sorted(found)
+
+
+def format_date(iso: str) -> str:
+    """ISO 2026-12-01 -> Anzeigeformat jjjj.mm.tt (2026.12.01)."""
+    return iso.replace("-", ".")
+
+
 def find_date(text: str) -> Found | None:
     best: Found | None = None
     for line in text.splitlines():
-        dates = [iso for m in _DATE_RE.finditer(line) if (iso := _to_iso(m))]
+        dates = dates_in_line(line)
         if not dates:
             continue
         strong, weak = _DATE_STRONG.search(line), _DATE_WEAK.search(line)
+        written = dates[0][2]
         if _DATE_EXCLUDE.search(line) and not strong:
             conf, hint = 0.15, "Zeitraum/Faelligkeit"
         elif strong:
             conf, hint = 0.9, strong.group(1)
         elif weak:
             conf, hint = 0.6, weak.group(1)
+        elif written:
+            # ausgeschriebenes Datum ('4. Dezember 2026') ist meist das Dokumentdatum
+            conf, hint = 0.5, "ausgeschriebenes Datum"
         else:
             conf, hint = 0.3, ""
         if best is None or conf > best.confidence:   # bei Gleichstand: erstes
-            best = Found(dates[0], conf, hint)
+            best = Found(dates[0][1], conf, hint, format_date(dates[0][1]))
     return best
 
 

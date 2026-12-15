@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         fields = extract_all(text)
         for key in ("Datum", "Rechnungsnummer", "Betrag", "Waehrung"):
             f = fields.get(key)
-            print(f"  {key:16s}: " + (f"{f.value}  (Sicherheit {f.confidence:.0%}, via '{f.hint}')"
+            print(f"  {key:16s}: " + (f"{f.display or f.value}  (Sicherheit {f.confidence:.0%}, via '{f.hint}')"
                                         if f else "nicht gefunden"))
         ibans = find_ibans(text)
         if ibans:
