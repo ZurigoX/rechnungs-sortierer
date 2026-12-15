@@ -11,6 +11,8 @@ Aufbau je Kategorie:
   "kontext":     optional; Kategorie zaehlt nur, wenn mind. eines dieser Woerter vorkommt
   "leistungen":  optional; genauere Leistung -> Stichwoerter, z. B. "Halbtax-Abo": ["halbtax"]
                  (Reihenfolge = Vorrang; mehrere Treffer werden mit ' + ' verbunden, max. 3)
+                 Platzhalter {Jahr} im Namen wird mit dem Jahr aus dem Dokument gefuellt,
+                 z. B. "Provisorische Steuerrechnung {Jahr}" -> "Provisorische Steuerrechnung 2026"
 Stichwoerter muessen am Wortanfang stehen ('strom' trifft 'Stromrechnung', nicht 'Ökostrom').
 Mit * davor duerfen sie auch mitten im Wort stehen ('*strom' trifft auch 'Ökostrom').
 Kurze Stichwoerter (bis 4 Zeichen, z. B. 'tv', 'kwh') muessen ein ganzes Wort sein.
@@ -193,7 +195,7 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
                       "Kaminfeger": ["kaminfeger"], "Pellets": ["pellets"]},
     "Wasser & Abfall": {"Wasser": ["wasserverbrauch", "wasserzins"], "Abwasser": ["abwasser"],
                         "Kehricht": ["kehricht", "abfallgebühr"]},
-    "Miete & Nebenkosten": {"Nebenkostenabrechnung": ["nebenkostenabrechnung", "heiz- und nebenkosten"],
+    "Miete & Nebenkosten": {"Nebenkostenabrechnung {Jahr}": ["nebenkostenabrechnung", "heiz- und nebenkosten"],
                             "Mietzins": ["mietzins"], "Parkplatzmiete": ["parkplatzmiete", "einstellplatz"]},
     "Auto Service": {"MFK": ["mfk"], "Service": ["service", "inspektion", "wartung"], "Ölwechsel": ["ölwechsel"],
                      "Reifenwechsel": ["reifenwechsel", "radwechsel", "räderwechsel", "pneuwechsel"],
@@ -201,7 +203,7 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
     "Auto Reparatur": {"Karosseriereparatur": ["karosserie", "carrosserie", "spenglerei", "unfallschaden"],
                        "Scheibenersatz": ["windschutzscheibe"], "Bremsen": ["bremse"],
                        "Reparatur": ["reparatur", "instandsetzung"]},
-    "Auto Versicherung & Steuer": {"Motorfahrzeugsteuer": ["motorfahrzeugsteuer", "verkehrssteuer"],
+    "Auto Versicherung & Steuer": {"Motorfahrzeugsteuer {Jahr}": ["motorfahrzeugsteuer", "verkehrssteuer"],
                                    "Autoversicherung": ["motorfahrzeugversicherung", "autoversicherung",
                                                         "teilkasko", "vollkasko"]},
     "Treibstoff & Laden": {"Benzin": ["benzin", "bleifrei"], "Diesel": ["diesel"],
@@ -222,9 +224,10 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
     "Versicherung": {"Hausrat": ["hausrat"], "Privathaftpflicht": ["privathaftpflicht"],
                      "Gebäudeversicherung": ["gebäudeversicherung"], "Rechtsschutz": ["rechtsschutz"],
                      "Lebensversicherung": ["lebensversicherung"], "Reiseversicherung": ["reiseversicherung"]},
-    "Steuern": {"Provisorische Steuerrechnung": ["provisorische"], "Schlussrechnung Steuern": ["schlussrechnung"],
-                "Direkte Bundessteuer": ["bundessteuer"], "Staats- und Gemeindesteuer": ["staatssteuer",
-                                                                                         "gemeindesteuer"]},
+    "Steuern": {"Provisorische Steuerrechnung {Jahr}": ["provisorische"],
+                "Schlussrechnung Steuern {Jahr}": ["schlussrechnung"],
+                "Direkte Bundessteuer {Jahr}": ["bundessteuer"],
+                "Staats- und Gemeindesteuer {Jahr}": ["staatssteuer", "gemeindesteuer"]},
     "Bank & Gebühren": {"Kreditkarte": ["kreditkarte"], "Kontoführung": ["kontoführung"],
                         "Depotgebühr": ["depotgebühr"]},
     "Abos & Medien": {"Serafe-Abgabe": ["serafe", "radio- und fernsehabgabe"], "Zeitungsabo": ["zeitung"],
@@ -232,13 +235,13 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
     "Bildung & Kinder": {"Kita": ["kita", "krippe", "betreuungskosten"], "Musikschule": ["musikschule"],
                          "Kurs": ["kursgebühr", "kurs"], "Lager": ["lager"], "Studiengebühr": ["semestergebühr",
                                                                                               "studiengebühr"]},
-    "Mitgliedschaft & Verein": {"Mitgliederbeitrag": ["mitgliederbeitrag", "mitgliedsbeitrag", "jahresbeitrag"],
+    "Mitgliedschaft & Verein": {"Mitgliederbeitrag {Jahr}": ["mitgliederbeitrag", "mitgliedsbeitrag", "jahresbeitrag"],
                                 "Fitness-Abo": ["fitness"]},
 }
 for _cat, _svc in DEFAULT_SERVICES.items():
     DEFAULT_CATEGORIES[_cat]["leistungen"] = _svc
 
-CATEGORIES_VERSION = 2
+CATEGORIES_VERSION = 3
 
 
 @dataclass
@@ -269,6 +272,7 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
                 else:
                     for key, val in spec.items():
                         raw[name].setdefault(key, val)
+                    _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
             raw["_version"], raw["_hinweis"] = CATEGORIES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
@@ -276,6 +280,18 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
     data.update(DEFAULT_CATEGORIES)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return dict(DEFAULT_CATEGORIES)
+
+
+def _add_year_placeholders(user: dict | None, default: dict) -> None:
+    """Version 3: Standard-Leistungen haben {Jahr} bekommen. Unveraenderte alte Eintraege umbenennen."""
+    if not isinstance(user, dict):
+        return
+    for new_name, kws in default.items():
+        old_name = new_name.replace(" {Jahr}", "")
+        if old_name != new_name and old_name in user and new_name not in user and user[old_name] == kws:
+            items = [(new_name if k == old_name else k, v) for k, v in user.items()]
+            user.clear()
+            user.update(items)
 
 
 _pattern_cache: dict[str, re.Pattern] = {}

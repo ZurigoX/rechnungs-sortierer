@@ -415,8 +415,11 @@ def test_service_date_from_range_column(tmp_path):
     # Ueberschrift allein auf eigener Zeile
     f = find_service_date("Zeitraum\n31.12.25-03.06.26\n03.06.26- 30.06.26\n")
     assert f.value == "2025-12-31/2026-06-30"
-    # ohne Ueberschrift kein Treffer; vorrangige Regeln gewinnen
-    assert find_service_date("1  Gebuehr  31.12.25-03.06.26  10.00") is None
+    # ohne Ueberschrift: nur Positionszeilen (Betrag am Ende), keine Vertragslaufzeit
+    assert find_service_date("1  Gebuehr  31.12.25-03.06.26  10.00").hint == "Positionen"
+    assert find_service_date("Hinweis 31.12.25-03.06.26 bitte beachten") is None
+    assert find_service_date("Vertragslaufzeit 01.01.25 - 31.12.27  0.00") is None
+    assert find_service_date("Gerät Raten  01.01.25 - 31.12.27  20.00") is None       # > 400 Tage
     assert find_service_date("Leistungsdatum 15.05.2026\n" + col).value == "2026-05-15"
     # Datumsbereiche duerfen das Belegdatum nicht verdraengen
     assert find_date("Rechnungsdatum: 02.07.2026\n" + col).value == "2026-07-02"
@@ -642,3 +645,75 @@ def test_cli_ki_fills_unknown_service(tmp_path, capsys):
     finally:
         srv.shutdown()
         Settings().save()
+
+
+# ---------- Rueckmeldungen Testlauf 3 ----------
+def test_csv_has_path_and_link(tmp_path):
+    import csv as _csv
+    from app.cli import main
+    make_pdf(tmp_path / "a b.pdf", [inv("Strom AG", "S-1", 1, 1)])
+    out = tmp_path / "u.csv"
+    main([str(tmp_path / "a b.pdf"), "--no-ocr", "--kurz", "--csv", str(out)])
+    row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
+    assert row["Pfad"] == str((tmp_path / "a b.pdf").resolve())
+    assert row["Link"] == f'=HYPERLINK("{row["Pfad"]}")'
+
+
+def test_followup_page_without_own_markers_stays(tmp_path):
+    """Nachbau Migrol: Rechnung 'Seite 1 von 1', danach Seite ohne Rechnungsnr./Datum (AGB/Details)."""
+    p1 = ("Migrol AG\nBadenerstrasse 23\nRechnung Nr. 4711-22\nRechnungsdatum: 01.02.2018\n"
+          "Heizöl 2000 l  1'840.00\nTotal CHF 1'840.00\nSeite 1 von 1\n")
+    p2 = ("Allgemeine Geschäftsbedingungen\n1. Geltungsbereich\nDie Lieferung erfolgt ...\n"
+          "2. Zahlung\nInnert 30 Tagen netto.\n")
+    pdf = tmp_path / "migrol.pdf"
+    make_pdf(pdf, [p1, p2])
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert len(segs) == 1
+    # Folgeseite mit gleichem Absender (Domain), aber anderem Kopf und eigener Nummer: zusammen
+    p2b = "Lieferschein\nwww.migrol.ch\nLieferschein-Nr. 998877\n" + "x " * 20
+    make_pdf(pdf, [p1 + "www.migrol.ch\n", p2b])
+    assert len(propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))) == 1
+
+
+def test_boundary_scores_explain_decision(tmp_path):
+    from app.pdf.splitter import boundary_scores
+    pdf = tmp_path / "x.pdf"
+    make_pdf(pdf, [inv("Strom AG", "S-1", 1, 1), inv("Handy GmbH", "H-9", 1, 1)])
+    sc = boundary_scores(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert sc[0][0] == 2 and sc[0][1] >= 0.5 and any("Rechnungsnr." in r for r in sc[0][2])
+
+
+def test_service_period_in_positions():
+    from app.recognition.fields import find_service_date
+    t = ("Rechnung 1664630880\nUp Connect L\n"
+         "Up Internet L  01.12.26 - 31.12.26  49.00\nBasic TV  01.12.26 - 31.12.26  0.00\n"
+         "Up Phone  01.12.26 - 31.12.26  5.00\nTotal CHF 54.00\n")
+    f = find_service_date(t)
+    assert f.value == "2026-12-01/2026-12-31" and f.display == "2026.12.01-2026.12.31"
+    assert f.hint == "Positionen"
+
+
+def test_service_year_placeholder():
+    from app.recognition.category import DEFAULT_CATEGORIES as C, CategoryGuess
+    from app.recognition.service import find_service
+    st = CategoryGuess("Steuern", 0.8, [])
+    assert find_service("PROVISORISCHE STEUERRECHNUNG 2026\nStaatssteuer", st, C).name.startswith(
+        "Provisorische Steuerrechnung 2026")
+    # Jahr aus 'Steuerperiode', nicht aus einem Datum
+    t = "Provisorische Rechnung vom 15.03.2026\nSteuerperiode 2025\n"
+    assert find_service(t, st, C).name == "Provisorische Steuerrechnung 2025"
+    # sonst Belegdatum, sonst ohne Jahr
+    assert find_service("Provisorische Rechnung", st, C, "2027").name == "Provisorische Steuerrechnung 2027"
+    assert find_service("Provisorische Rechnung", st, C).name == "Provisorische Steuerrechnung"
+
+
+def test_categories_upgrade_adds_year_placeholder(tmp_path):
+    import json
+    from app.recognition.category import load_categories
+    p = tmp_path / "kategorien.json"
+    v2 = {"_version": 2, "Steuern": {"stark": ["steuerrechnung"], "leistungen": {
+        "Provisorische Steuerrechnung": ["provisorische"], "Meine Leistung": ["xyz"],
+        "Schlussrechnung Steuern": ["schlussrechnung", "eigenes wort"]}}}
+    p.write_text(json.dumps(v2, ensure_ascii=False), encoding="utf-8")
+    l = load_categories(p)["Steuern"]["leistungen"]
+    assert list(l) == ["Provisorische Steuerrechnung {Jahr}", "Meine Leistung", "Schlussrechnung Steuern"]

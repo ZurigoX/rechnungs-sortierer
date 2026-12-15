@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from app.pdf.reader import PdfProblem, read_pdf
-from app.pdf.splitter import page_of, propose_segments
+from app.pdf.splitter import boundary_scores, page_of, propose_segments
 from app.llm.ollama import OllamaUnavailable, suggest_service
 from app.recognition.category import CategoryGuess, categories_path, find_category, load_categories
 from app.recognition.service import find_positions, find_service
@@ -25,11 +25,17 @@ from app.settings import Settings
 from app.storage.folders import list_supplier_folders
 
 FIELD_KEYS = ("Datum", "Leistungsdatum", "Rechnungsnummer", "Betrag", "Waehrung")
-CSV_COLUMNS = ["Datei", "Dokument", "Seiten", "Trennsicherheit", "Lieferant", "Lieferant Sicherheit",
+CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Lieferant", "Lieferant Sicherheit",
                "Lieferant Quelle", "Ordner", "Alternativen", "Zahlungsempfaenger", "Leistungsart",
                "Leistungsart Sicherheit", "Leistungsart Alternativen", "Leistung", "Leistung Sicherheit",
                "Leistung Quelle", "Leistung Alternativen", "Datum", "Leistungsdatum",
-               "Rechnungsnummer", "Betrag", "Waehrung", "IBAN", "Fehler"]
+               "Rechnungsnummer", "Betrag", "Waehrung", "IBAN", "Pfad", "Fehler"]
+
+
+def _file_cells(pdf: Path) -> dict:
+    """Pfad und Excel-Link. HYPERLINK mit nur einem Argument: unabhaengig vom Listentrennzeichen."""
+    path = str(pdf.resolve())
+    return {"Datei": pdf.name, "Pfad": path, "Link": f'=HYPERLINK("{path}")'}
 
 
 def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
@@ -102,7 +108,8 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
             "seg": seg, "pages": seg_pages, "text": text, "fields": fields, "supplier": sup,
             "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text),
             "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": i,
-            "positions": find_positions(main_text), "service": find_service(main_text, cat, categories),
+            "positions": find_positions(main_text), "service": find_service(main_text, cat, categories,
+                                   fields["Datum"].value[:4] if "Datum" in fields else None),
         }
         if ki:
             _apply_ki(r, main_text, categories, settings, ki)
@@ -113,7 +120,7 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
 def _csv_row(pdf: Path, r: dict) -> dict:
     seg, sup, cat, f = r["seg"], r["supplier"], r["category"], r["fields"]
     row = {
-        "Datei": pdf.name, "Dokument": r["nr"], "Seiten": f"{seg.page_from}-{seg.page_to}",
+        **_file_cells(pdf), "Dokument": r["nr"], "Seiten": f"{seg.page_from}-{seg.page_to}",
         "Trennsicherheit": f"{seg.confidence:.0%}",
         "Lieferant": sup.name if sup else "", "Lieferant Sicherheit": f"{sup.confidence:.0%}" if sup else "",
         "Lieferant Quelle": sup.source if sup else "", "Ordner": (sup.folder or "") if sup else "",
@@ -150,6 +157,10 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
             print(f"  Seite {p.number}: Seitenzahl={f'{po[0]}/{po[1]}' if po else '-'}  "
                   f"Rechnungsnr={inv.value if inv else '-'}  Zahlschein={slip}")
             print(f"     Absender-Merkmale: {', '.join(sorted(fingerprint(p.text))) or '-'}")
+        print("\nTrennbewertung je Seitengrenze (ab 0.5 wird getrennt):")
+        for page, score, reasons in boundary_scores(pages):
+            print(f"  vor Seite {page}: {score:+.2f}  {'TRENNEN' if score >= 0.5 else 'zusammen'}  "
+                  f"({'; '.join(reasons) or '-'})")
 
     for r in rows:
         seg, sup, cat, fields = r["seg"], r["supplier"], r["category"], r["fields"]
@@ -239,12 +250,12 @@ def main(argv: list[str] | None = None) -> int:
         except PdfProblem as e:
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {e}")
-            csv_rows.append({"Datei": pdf.name, "Fehler": str(e)})
+            csv_rows.append({**_file_cells(pdf), "Fehler": str(e)})
             continue
         except Exception as e:   # eine kaputte Datei darf den Lauf nicht abbrechen
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {type(e).__name__}: {e}")
-            csv_rows.append({"Datei": pdf.name, "Fehler": f"{type(e).__name__}: {e}"})
+            csv_rows.append({**_file_cells(pdf), "Fehler": f"{type(e).__name__}: {e}"})
             continue
         n_docs += len(rows)
         print_file(pdf, pages, rows, settings, known, args)

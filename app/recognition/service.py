@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from app.recognition.category import CategoryGuess, _found
+from app.recognition.category import CategoryGuess, _found, _pattern
 from app.recognition.fields import _AMOUNT_RE, parse_amount
 
 MAX_SERVICES = 3
@@ -79,18 +79,52 @@ def find_positions(text: str) -> list[Position]:
     return out
 
 
-def _from_dictionary(text: str, cats: list[str], categories: dict) -> tuple[list[str], str] | None:
+_YEAR_RE = re.compile(r"(?<!\d)(19[89]\d|20\d\d)(?!\d)")
+_YEAR_LABEL = re.compile(r"(steuerperiode|steuerjahr|abrechnungsjahr|abrechnungsperiode|beitragsjahr|"
+                         r"periode|jahr)", re.I)
+_DATE_LIKE = re.compile(r"\d{1,2}\.\d{1,2}\.(?:19|20)\d\d")
+
+
+def _year_for(keywords: list[str], text: str, year_hint: str | None) -> str | None:
+    """Jahr fuer {Jahr}: Zeile mit dem Stichwort -> Zeile mit 'Steuerperiode' o. ae. -> Belegdatum."""
+    lines = text.splitlines()
+    for kw in keywords:
+        pat = _pattern(kw.strip())
+        for line in lines:
+            if pat.search(line):
+                m = _YEAR_RE.search(_DATE_LIKE.sub(" ", line))   # Jahr, nicht aus einem Datum
+                if m:
+                    return m.group(1)
+    for line in lines:
+        if _YEAR_LABEL.search(line):
+            m = _YEAR_RE.search(line)
+            if m:
+                return m.group(1)
+    return year_hint
+
+
+def _from_dictionary(text: str, cats: list[str], categories: dict,
+                     year_hint: str | None = None) -> tuple[list[str], str] | None:
     for cat in cats:
         services = categories.get(cat, {}).get("leistungen") or {}
-        hits = [name for name, kws in services.items() if _found(kws, text)]
+        hits = []
+        for name, kws in services.items():
+            if not _found(kws, text):
+                continue
+            if "{Jahr}" in name:
+                year = _year_for(kws, text, year_hint)
+                name = name.replace("{Jahr}", year) if year else name.replace(" {Jahr}", "").replace("{Jahr}", "")
+            hits.append(name)
         if hits:
             return hits, cat
     return None
 
 
-def find_service(text: str, category: CategoryGuess | None, categories: dict) -> ServiceGuess | None:
+def find_service(text: str, category: CategoryGuess | None, categories: dict,
+                 year_hint: str | None = None) -> ServiceGuess | None:
+    """year_hint: Jahr des Belegdatums, falls im Text kein passendes Jahr steht."""
     cats = ([category.name] + category.alternatives) if category else []
-    d = _from_dictionary(text, cats, categories)
+    d = _from_dictionary(text, cats, categories, year_hint)
     positions = find_positions(text)
     pos_texts = []
     for p in sorted(positions, key=lambda p: -p.amount):

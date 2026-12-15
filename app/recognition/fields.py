@@ -214,27 +214,41 @@ def find_service_date(text: str) -> Found | None:
     return _service_from_range_column(text)
 
 
-def _service_from_range_column(text: str) -> Found | None:
-    """Letzter Rueckfall: Spalte 'Zeitraum' in einer Tabelle, Werte darunter.
+_RANGE_LINE_NOT = re.compile(
+    r"(laufzeit|vertrag|k[uü]ndig|mindest|frist|aktion|f[aä]llig|zahlbar|g[uü]ltig|bis zum|verfall)", re.I)
+_AMOUNT_AT_END = re.compile(r"\d[.,]\d{2}\s*(?:chf|eur|fr\.)?\s*$", re.I)
 
-    Alle Datumsbereiche unterhalb der Ueberschrift sammeln -> erstes bis letztes Datum.
+
+def _service_from_range_column(text: str) -> Found | None:
+    """Letzter Rueckfall: Datumsbereiche 'TT.MM.JJ - TT.MM.JJ' in Tabellen.
+
+    a) unter einer Spaltenueberschrift 'Zeitraum'/'Periode'/... (alle Zeilen darunter)
+    b) ohne Ueberschrift: auf Positionszeilen (Betrag am Zeilenende), z. B.
+       'Up Internet L  01.12.26 - 31.12.26  49.00'; Bereiche ueber 400 Tage zaehlen nicht
+       (eher Vertragslaufzeit)
+    -> erstes bis letztes Datum
     """
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if _COLUMN_HEADER_RE.search(l)), None)
-    if start is None:
-        return None
     dates: list[str] = []
-    for line in lines[start:]:
+    for i, line in enumerate(lines):
         if _TABLE_ROW_NOT.search(line) or _SVC_FUTURE.search(line):
+            continue
+        below_header = start is not None and i >= start
+        if not below_header and (not _AMOUNT_AT_END.search(line) or _RANGE_LINE_NOT.search(line)):
             continue
         for m in _RANGE_FULL_RE.finditer(line):
             a, b = dates_in_line(m.group(1)), dates_in_line(m.group(2))
-            if a and b and a[0][1] <= b[0][1]:
+            if not (a and b and a[0][1] <= b[0][1]):
+                continue
+            span = (date.fromisoformat(b[0][1]) - date.fromisoformat(a[0][1])).days
+            if below_header or span <= 400:
                 dates += [a[0][1], b[0][1]]
     if not dates:
         return None
     a, b = min(dates), max(dates)
-    return _service_found(a, b if b != a else None, 0.25, "Spalte Zeitraum")
+    hint = "Spalte Zeitraum" if start is not None else "Positionen"
+    return _service_found(a, b if b != a else None, 0.25, hint)
 
 
 # ---------- Betrag ----------
