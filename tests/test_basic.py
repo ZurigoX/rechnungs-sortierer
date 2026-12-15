@@ -508,8 +508,9 @@ def test_cli_processes_folder_and_writes_csv(tmp_path, capsys):
     assert "Fertig: 3 Datei(en), 2 Dokument(e), 1 Fehler" in text
     rows = list(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
     assert [r["Datei"] for r in rows] == ["a.pdf", "B.PDF", "kaputt.pdf"]
-    assert rows[0]["Leistungsart"] == "Strom" and rows[0]["Datum"] == "2026.03.15"
-    assert rows[1]["Leistungsart"] == "Handy" and rows[1]["Rechnungsnummer"] == "H-9"
+    assert rows[0]["Leistungsart"] == "Strom" and rows[0]["Datum"] == '="2026.03.15"'
+    assert rows[1]["Leistungsart"] == "Handy" and rows[1]["Rechnungsnummer"] == '="H-9"'
+    assert rows[0]["Seiten"] == '="1-1"'               # Excel darf daraus kein Datum machen
     assert rows[2]["Fehler"]
     assert main([str(tmp_path / "gibtsnicht"), "--no-ocr"]) == 2
 

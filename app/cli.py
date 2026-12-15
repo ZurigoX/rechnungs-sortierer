@@ -32,6 +32,16 @@ CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Liefer
                "Rechnungsnummer", "Betrag", "Waehrung", "IBAN", "Pfad", "Fehler"]
 
 
+# Spalten, die Excel sonst umdeutet ('1-1' -> Datum, '03-2026' -> Datum, lange Nummern -> 1.2E+15)
+_EXCEL_TEXT_COLUMNS = ("Seiten", "Rechnungsnummer", "Datum", "Leistungsdatum")
+
+
+def _excel_text(value) -> str:
+    """Als Excel-Formel ="..." schreiben: Excel zeigt den Wert unveraendert als Text."""
+    v = str(value or "")
+    return f'="{v.replace(chr(34), chr(34) * 2)}"' if v else ""
+
+
 def _file_cells(pdf: Path) -> dict:
     """Pfad und Excel-Link. HYPERLINK mit nur einem Argument: unabhaengig vom Listentrennzeichen."""
     path = str(pdf.resolve())
@@ -136,6 +146,8 @@ def _csv_row(pdf: Path, r: dict) -> dict:
     }
     for k in FIELD_KEYS:
         row[k] = (f[k].display or f[k].value) if k in f else ""
+    for k in _EXCEL_TEXT_COLUMNS:
+        row[k] = _excel_text(row.get(k))
     return row
 
 
