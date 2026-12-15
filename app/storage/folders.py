@@ -1,6 +1,7 @@
 """Abgleich mit der bestehenden Ablage (Lieferanten-/Ersteller-Ordner)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -13,3 +14,40 @@ def list_supplier_folders(target_dir: str | Path | None) -> list[str]:
         return []
     return sorted(d.name for d in root.iterdir()
                   if d.is_dir() and not d.name.startswith((".", "$", "_")))
+
+
+def suppliers_path() -> Path:
+    from app.settings import data_dir
+    return data_dir() / "lieferanten.json"
+
+
+def load_supplier_settings(path: Path | None = None) -> dict:
+    """lieferanten.json: Einstellungen je Lieferant, z. B. {"Swisscom": {"typ_unterordner": true}}.
+
+    Wird beim ersten Lauf mit einem Beispiel angelegt.
+    """
+    import json
+    path = path or suppliers_path()
+    if not path.exists():
+        path.write_text(json.dumps({
+            "_hinweis": ["Je Lieferant (Name wie der Ordner in der Ablage):",
+                         "  typ_unterordner: true  = Ablage in Unterordnern nach Dokumenttyp (Rechnungen, Vertraege, ...)",
+                         "  typ_unterordner: false = immer direkt in den Lieferanten-Ordner",
+                         "  aliase: weitere Namen/Webadressen dieses Lieferanten, z. B. [\"Elektroberatungscenter\"]",
+                         "Ohne Eintrag gilt settings.json 'typ_unterordner' (auto = wie in der Ablage vorhanden)."],
+            "Beispiel Lieferant": {"typ_unterordner": True, "aliase": ["Anderer Name", "beispiel.ch"]},
+        }, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {k: v for k, v in raw.items() if not k.startswith("_") and k != "Beispiel Lieferant"}
+
+
+def supplier_aliases(supplier_settings: dict) -> dict[str, str]:
+    """{'Elektroberatungscenter': 'Bänziger + Zollinger GMBH', ...} aus lieferanten.json."""
+    out = {}
+    for folder, spec in supplier_settings.items():
+        for a in spec.get("aliase", []) if isinstance(spec, dict) else []:
+            a = str(a).strip()
+            if a:
+                out[a.rsplit(".", 1)[0] if re.fullmatch(r"[\w.-]+\.[a-z]{2,}", a) else a] = folder
+    return out

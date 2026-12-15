@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "rechnungs-sortierer"
@@ -60,6 +60,12 @@ class Settings:
     name_lang: str = "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
     name_kurz: str = "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
     dateiname: str = "kurz"            # welcher Vorschlag fuer den Zielpfad gilt: "kurz" oder "lang"
+    # Unterordner nach Dokumenttyp ({Typ} in ablage_vorlage):
+    #   "auto"  = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat (oder lieferanten.json es sagt)
+    #   "immer" / "nie"
+    typ_unterordner: str = "auto"
+    # eigene Namen (Empfaenger), die nie als Lieferant/Ersteller gelten, z. B. ["Markus Zürcher"]
+    eigene_namen: list = field(default_factory=list)
     rechtsform_entfernen: bool = True  # neue Lieferanten-Ordner ohne 'AG', 'GmbH', ...
     max_dateiname: int = 150           # Zeichen ohne .pdf
     min_text_chars: int = 30   # weniger Zeichen pro Seite => Scan => OCR

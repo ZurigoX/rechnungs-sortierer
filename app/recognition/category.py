@@ -33,20 +33,24 @@ W_SUPPLIER, W_STRONG, W_WEAK, W_AGAINST = 4, 3, 1, 3
 MIN_SCORE = 3
 
 _AUTO = ["fahrzeug", "kontrollschild", "kennzeichen", "km-stand", "kilometerstand", "fahrgestell",
-         "garage", "auto", "pw ", "personenwagen", "chassis", "stammnummer", "typenschein"]
+         "garage", "auto", "pw ", "personenwagen", "chassis", "stammnummer", "typenschein",
+         "bmw", "audi", "vw", "volkswagen", "mercedes", "toyota", "skoda", "škoda", "opel", "ford", "renault",
+         "peugeot", "fiat", "tesla", "volvo", "hyundai", "kia", "mazda", "seat", "subaru", "nissan", "citroën",
+         "porsche", "dacia", "suzuki", "mini", "cupra"]
 
 DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
     "Internet & TV": {
+        "gegen": ["internetseite", "internetseiten", "internetauftritt"],
         "lieferanten": ["init7", "quickline", "netplus", "upc"],
         "stark": ["internet", "glasfaser", "breitband", "fernsehen", "blue tv", "festnetz", "router",
-                  "tv-abo", "tv abo", "*internet-abo"],
+                  "tv-abo", "tv abo", "*internet-abo", "*kabelanschluss", "kabel-tv", "cable tv"],
         "schwach": ["tv", "fiber", "wlan", "wifi", "download", "mbit", "gbit"],
     },
     "Handy": {
         "lieferanten": ["yallo", "lebara", "m-budget mobile", "coop mobile", "aldi suisse mobile",
                         "talktalk", "digital republic"],
         "stark": ["mobile", "mobilabo", "mobil-abo", "handy", "natel", "roaming", "sim-karte", "esim",
-                  "mobilnummer"],
+                  "mobilnummer", "mobile services"],
         "schwach": ["sim", "sms", "anrufe", "datenvolumen", "gesprächsminuten", "*mobil"],
     },
     "Strom": {
@@ -57,8 +61,11 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
         "schwach": ["strom", "*strom", "energie", "zählerstand", "zähler"],
     },
     "Heizung & Gas": {
-        "lieferanten": ["erdgas", "energie 360"],
-        "stark": ["heizöl", "fernwärme", "erdgas", "gasverbrauch", "heizkosten", "pellets", "kaminfeger"],
+        "vorrang": 3,
+        "lieferanten": ["erdgas", "energie 360", "migrol", "elcotherm", "elco", "fux tank"],
+        "stark": ["heizöl", "fernwärme", "erdgas", "gasverbrauch", "heizkosten", "pellets", "kaminfeger",
+                  "heizöltank", "heizoeltank", "tankrevision", "*kessel", "brenner", "heizungsanlage",
+                  "wärmepumpe", "heizung"],
         "schwach": ["gas", "heizung", "wärme"],
     },
     "Wasser & Abfall": {
@@ -77,22 +84,25 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
         "kontext": _AUTO,
         "lieferanten": [],
         "stark": ["service", "inspektion", "ölwechsel", "wartung", "serviceintervall", "reifenwechsel",
-                  "radwechsel", "räderwechsel", "pneuwechsel", "mfk-vorbereitung", "bremsflüssigkeit",
-                  "*service"],
+                  "radwechsel", "räderwechsel", "pneuwechsel", "mfk-vorbereitung", "bremsflüssigkeit"],
+        "gegen": ["diagnose", "tacho", "defekt", "probleme"],
         "schwach": ["motoröl", "luftfilter", "pollenfilter", "zündkerze", "pneu", "reifen"],
     },
     "Auto Reparatur": {
         "kontext": _AUTO,
         "lieferanten": ["carrosserie", "karosserie"],
-        "stark": ["reparatur", "karosserie", "carrosserie", "instandsetzung", "spenglerei",
-                  "lackierung", "windschutzscheibe", "unfallschaden", "*reparatur"],
+        "stark": ["reparatur", "karosserie", "carrosserie", "instandsetzung", "lackierung",
+                  "windschutzscheibe", "unfallschaden", "*reparatur", "diagnose", "tacho",
+                  "instrumentenkombination", "aus- und einbauen", "einbauen", "fahrzeugtest", "steuergerät",
+                  "testmodul", "werkstatt rechnung", "werkstattrechnung"],
         "schwach": ["ersatzteil", "defekt", "ersetzen", "ersetzt", "schaden", "austausch", "arbeitszeit"],
     },
     "Auto Versicherung & Steuer": {
         "kontext": _AUTO,
         "lieferanten": ["strassenverkehrsamt", "strassenverkehrs- und schifffahrtsamt"],
+        "vorrang": 3,
         "stark": ["motorfahrzeugsteuer", "verkehrssteuer", "motorfahrzeugversicherung",
-                  "autoversicherung", "teilkasko", "vollkasko", "fahrzeugausweis"],
+                  "autoversicherung", "teilkasko", "vollkasko", "fahrzeugausweis", "police", "prämienrechnung"],
         "schwach": ["haftpflicht", "kasko", "bonus"],
     },
     "Treibstoff & Laden": {
@@ -118,13 +128,22 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
         "lieferanten": ["ärztekasse", "spital", "klinik", "kantonsspital", "universitätsspital",
                         "physiotherapie", "radiologie"],
         "stark": ["tarmed", "tardoc", "konsultation", "arztbesuch", "hausarzt", "physiotherapie",
-                  "labor", "spitalaufenthalt", "ambulant", "stationär"],
+                  "labor", "spitalaufenthalt", "ambulant", "stationär", "physio", "massagetechniken",
+                  "tp-rechnung", "patientenkopie"],
         "schwach": ["arzt", "ärztin", "praxis", "behandlung", "diagnose", "patient"],
     },
     "Apotheke": {
         "lieferanten": ["apotheke", "amavita", "sunstore", "coop vitality", "zur rose", "drogerie"],
         "stark": ["medikament", "rezept", "pharmacode", "packungsgrösse"],
         "schwach": ["tabletten", "dosierung"],
+    },
+    "Vorsorge": {
+        "vorrang": 3,
+        "lieferanten": ["asga", "pensionskasse", "vita sammelstiftung", "swiss life", "swisslife",
+                        "auffangeinrichtung", "ausgleichskasse", "vorsorgestiftung"],
+        "stark": ["vorsorgeausweis", "pensionskasse", "bvg", "altersguthaben", "alterskapital", "säule 3a",
+                  "3. säule", "freizügigkeit", "altersvorsorge", "ahv-beitr"],
+        "schwach": ["altersrente", "invalidenrente", "einkauf", "vorsorge"],
     },
     "Krankenkasse": {
         "lieferanten": ["css", "helsana", "swica", "sanitas", "concordia", "visana", "assura", "kpt",
@@ -169,14 +188,17 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
     "Handwerker & Haushalt": {
         "lieferanten": ["sanitär", "elektro", "malerei", "schreinerei", "gartenbau", "reinigung"],
         "stark": ["montage", "regiearbeit", "arbeitsstunden", "anfahrt", "materialkosten", "installation",
-                  "reinigung"],
+                  "reinigung", "servicemonteur", "haushaltapparate", "haushaltgeräte", "waschmaschine",
+                  "wäschetrockner", "trockner", "kühlschrank", "geschirrspüler", "backofen", "abfluss",
+                  "boiler", "entkalk", "sanitär", "spenglerei", "elektrische hausinstallation", "sicherheitskontrolle",
+                  "reparaturzeit", "anfahrtsweg"],
         "schwach": ["monteur", "material", "stunden"],
     },
     "Einkauf": {
         "lieferanten": ["digitec", "galaxus", "brack", "amazon", "zalando", "ikea", "microspot", "interdiscount",
                         "media markt", "jumbo", "hornbach", "coop", "migros"],
         "stark": ["lieferschein", "bestellnummer", "bestellung", "versandkosten", "artikelnummer",
-                  "rücksendung"],
+                  "rücksendung", "bestellt am", "versendet am", "internet-bestellung", "webshop", "onlineshop"],
         "schwach": ["artikel", "menge", "lieferung", "versand"],
     },
     "Bildung & Kinder": {
@@ -195,14 +217,18 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
 
 # Genauere Leistung je Kategorie (Stichwoerter wie oben; Reihenfolge = Vorrang)
 DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
-    "Internet & TV": {"Internet": ["internet", "glasfaser", "breitband"], "TV": ["blue tv", "tv-abo", "tv abo",
-                      "fernsehen"], "Festnetz": ["festnetz"], "Router": ["router"]},
-    "Handy": {"Mobile-Abo": ["mobile abo", "mobilabo", "mobil-abo", "natel", "mobile unlimited", "abo mobile"],
+    "Internet & TV": {"Internet": ["internet", "glasfaser", "breitband", "!internetseite"],
+                      "TV": ["tv", "blue tv", "tv-abo", "tv abo", "fernsehen"], "Festnetz": ["festnetz"],
+                      "Kabelanschluss": ["kabelanschluss", "*kabelanschluss"], "Router": ["router"]},
+    "Handy": {"Mobile-Abo": ["mobile abo", "mobilabo", "mobil-abo", "natel", "mobile unlimited", "abo mobile",
+                             "mobile services"],
               "Roaming": ["roaming"], "Prepaid-Aufladung": ["aufladung", "prepaid"],
               "Handy-Kauf": ["smartphone", "iphone", "galaxy"]},
-    "Strom": {"Stromverbrauch": ["kwh", "stromverbrauch", "energielieferung"],
-              "Akonto Strom": ["akonto", "teilrechnung", "abschlag"]},
-    "Heizung & Gas": {"Heizöl": ["heizöl"], "Fernwärme": ["fernwärme"], "Gas": ["erdgas", "gasverbrauch"],
+    "Strom": {"Akonto Strom": ["akontorechnung", "akonto-rechnung", "teilrechnung", "abschlagsrechnung"],
+              "Stromverbrauch": ["kwh", "stromverbrauch", "energielieferung", "elektrizität", "!akontorechnung"]},
+    "Heizung & Gas": {"Tankrevision": ["tankrevision", "tankreinigung"],
+                      "Heizungsservice": ["service-abo", "serviceabo", "*vertragsrechnung", "wartungsvertrag"],
+                      "Heizöl": ["heizöl", "!tankrevision"], "Fernwärme": ["fernwärme"], "Gas": ["erdgas", "gasverbrauch"],
                       "Kaminfeger": ["kaminfeger"], "Pellets": ["pellets"]},
     "Wasser & Abfall": {"Wasser": ["wasserverbrauch", "wasserzins"], "Abwasser": ["abwasser"],
                         "Kehricht": ["kehricht", "abfallgebühr"]},
@@ -211,35 +237,41 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
     "Auto Service": {"MFK": ["mfk"], "Service": ["service", "inspektion", "wartung"], "Ölwechsel": ["ölwechsel"],
                      "Reifenwechsel": ["reifenwechsel", "radwechsel", "räderwechsel", "pneuwechsel"],
                      "Reifeneinlagerung": ["einlagerung"]},
-    "Auto Reparatur": {"Karosseriereparatur": ["karosserie", "carrosserie", "spenglerei", "unfallschaden"],
+    "Auto Reparatur": {"Tachoersatz": ["tacho", "instrumentenkombination"], "Karosseriereparatur": ["karosserie", "carrosserie", "spenglerei", "unfallschaden"],
                        "Scheibenersatz": ["windschutzscheibe"], "Bremsen": ["bremse"],
                        "Reparatur": ["reparatur", "instandsetzung"]},
     "Auto Versicherung & Steuer": {"Motorfahrzeugsteuer {Jahr}": ["motorfahrzeugsteuer", "verkehrssteuer"],
                                    "Autoversicherung": ["motorfahrzeugversicherung", "autoversicherung",
-                                                        "teilkasko", "vollkasko"]},
+                                                        "teilkasko", "vollkasko", "prämienrechnung", "police"]},
     "Treibstoff & Laden": {"Benzin": ["benzin", "bleifrei"], "Diesel": ["diesel"],
                            "Laden E-Auto": ["ladevorgang", "ladestation"]},
     "ÖV & Reisen": {"Halbtax-Abo": ["halbtax", "demi-tarif", "metà-prezzo"],
                     "GA": ["generalabonnement", "ga 1. klasse", "ga 2. klasse", "ga erwachsene"],
                     "Verbundabo": ["verbundabo", "netzpass", "zvv-abo", "libero-abo"],
-                    "Velo-Pass": ["velo-pass", "velopass"], "Billett": ["billett", "einzelbillett"],
+                    "Velo-Pass": ["velo-pass", "velopass"],
+                    "Billett": ["billett", "einzelbillett", "!halbtax", "!generalabonnement"],
                     "Flug": ["flug", "flight"], "Hotel": ["hotel", "übernachtung"]},
     "Zahnarzt": {"Dentalhygiene": ["dentalhygiene", "zahnreinigung", "prophylaxe"], "Implantat": ["implantat"],
                  "Krone": ["krone"], "Füllung": ["füllung"], "Wurzelbehandlung": ["wurzelbehandlung"],
                  "Kontrolle": ["kontrolle", "jahreskontrolle", "befundaufnahme"],
                  "Kieferorthopädie": ["kieferorthop"]},
-    "Arzt & Spital": {"Physiotherapie": ["physiotherapie"], "Labor": ["labor"], "Spitalaufenthalt":
+    "Arzt & Spital": {"Physiotherapie": ["physiotherapie", "physio", "massagetechniken"], "Labor": ["labor"], "Spitalaufenthalt":
                       ["spitalaufenthalt", "stationär"], "Konsultation": ["konsultation", "arztbesuch"]},
     "Krankenkasse": {"Prämie": ["prämienrechnung", "prämie"],
                      "Leistungsabrechnung": ["leistungsabrechnung", "kostenbeteiligung"]},
     "Versicherung": {"Hausrat": ["hausrat"], "Privathaftpflicht": ["privathaftpflicht"],
                      "Gebäudeversicherung": ["gebäudeversicherung"], "Rechtsschutz": ["rechtsschutz"],
                      "Lebensversicherung": ["lebensversicherung"], "Reiseversicherung": ["reiseversicherung"]},
+    "Vorsorge": {"Vorsorgeausweis {Jahr}": ["vorsorgeausweis"],
+                 "Einkauf Pensionskasse": ["freiwilliger einkauf", "einkauf in die pensionskasse"],
+                 "AHV-Beiträge": ["ahv-beitr", "ausgleichskasse"]},
     "Steuern": {"Definitive Steuerrechnung {Jahr}": ["definitive steuerrechnung", "definitive rechnung",
-                                                     "schlussrechnung", "!provisorische steuerrechnung"],
-                "Provisorische Steuerrechnung {Jahr}": ["provisorische", "!definitive", "!schlussrechnung"],
+                                                     "schlussrechnung", "definitive steuerveranlagung",
+                                                     "definitive veranlagung", "!provisorische steuerrechnung"],
+                "Provisorische Steuerrechnung {Jahr}": ["provisorische", "!definitive steuerrechnung",
+                                                        "!definitive steuerveranlagung", "!schlussrechnung"],
                 "Direkte Bundessteuer": ["bundessteuer"],
-                "Staats- und Gemeindesteuer": ["staatssteuer", "gemeindesteuer"]},
+                "Staats- und Gemeindesteuer": ["staatssteuer", "gemeindesteuer", "!direkte bundessteuer"]},
     "Kreditkarte": {"Kreditkartenabrechnung": ["kreditkartenabrechnung", "*kartenabrechnung",
                                                "monatsabrechnung", "abrechnung"]},
     "Bank & Gebühren": {"Kontoauszug": ["kontoauszug"], "Kontoführung": ["kontoführung"],
@@ -255,7 +287,7 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
 for _cat, _svc in DEFAULT_SERVICES.items():
     DEFAULT_CATEGORIES[_cat]["leistungen"] = _svc
 
-CATEGORIES_VERSION = 4
+CATEGORIES_VERSION = 6
 
 
 @dataclass
@@ -303,11 +335,13 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
     if path.exists():
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw.get("_version", 1) < CATEGORIES_VERSION:
-            v3 = json.loads((_HISTORY_DIR / "kategorien_v3.json").read_text(encoding="utf-8"))
-            for name, spec in v3.items():                      # v2 -> v3: {Jahr} ergaenzen
-                if isinstance(raw.get(name), dict):
-                    _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
-            upgrade_config(raw, DEFAULT_CATEGORIES, ["kategorien_v3.json"])
+            if raw.get("_version", 1) < 3:                    # v2 -> v3: {Jahr} ergaenzen
+                v3 = json.loads((_HISTORY_DIR / "kategorien_v3.json").read_text(encoding="utf-8"))
+                for name, spec in v3.items():
+                    if isinstance(raw.get(name), dict):
+                        _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
+            upgrade_config(raw, DEFAULT_CATEGORIES, ["kategorien_v3.json", "kategorien_v4.json",
+                                                     "kategorien_v5.json"])
             raw["_version"], raw["_hinweis"] = CATEGORIES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
@@ -358,9 +392,17 @@ def _against(keywords: list[str], text: str) -> list[str]:
 
 
 def find_category(text: str, supplier: str = "",
-                  categories: dict[str, dict[str, list[str]]] | None = None) -> CategoryGuess | None:
-    """Beste Kategorie fuer den Dokumenttext; supplier = erkannter Lieferant (optional)."""
+                  categories: dict[str, dict[str, list[str]]] | None = None,
+                  first_page: str | None = None) -> CategoryGuess | None:
+    """Beste Kategorie fuer den Dokumenttext; supplier = erkannter Lieferant (optional).
+
+    first_page: Stichwoerter, die nur auf Folgeseiten stehen (AGB, Beilagen), zaehlen 0.4-fach.
+    """
     cats = categories if categories is not None else load_categories()
+    first = first_page if first_page is not None else text
+
+    def w(k: str) -> float:
+        return 1.0 if _found([k], first) else 0.4
     scored: list[tuple[int, str, list[str]]] = []
     for name, spec in cats.items():
         if spec.get("kontext") and not _found(spec["kontext"], text):
@@ -372,17 +414,17 @@ def find_category(text: str, supplier: str = "",
         if sup:
             score += W_SUPPLIER
             hits.append(f"Lieferant:{sup[0]}")
-        for k in _found(spec.get("stark", []), text):
-            score += W_STRONG
-            hits.append(k)
         strong = _found(spec.get("stark", []), text)
+        for k in strong:
+            score += W_STRONG * w(k)
+            hits.append(k)
         for k in _found(spec.get("schwach", []), text):
-            score += W_WEAK
+            score += W_WEAK * w(k)
             hits.append(k)
         if strong:
-            score += float(spec.get("vorrang", 0))
+            score += float(spec.get("vorrang", 0)) * max(w(k) for k in strong)
         for k in _found(spec.get("gegen", []), text):
-            score -= W_AGAINST
+            score -= W_AGAINST * w(k)
             hits.append(f"gegen:{k}")
         if score >= MIN_SCORE:
             scored.append((score, name, hits))

@@ -13,6 +13,7 @@ _FREEMAIL = {
     "gmail.com", "googlemail.com", "bluewin.ch", "hotmail.com", "outlook.com", "live.com",
     "gmx.ch", "gmx.net", "gmx.de", "yahoo.com", "icloud.com", "me.com", "proton.me",
     "protonmail.com", "sunrise.ch", "gmx.at", "web.de", "t-online.de",
+    "hin.ch",          # Health Info Net: E-Mail-Dienst fuer Arztpraxen, kein Absender
 }
 _DOMAIN_RE = re.compile(r"(?:www\.|@|https?://)([a-z0-9][a-z0-9.\-]*\.[a-z]{2,})\b", re.I)
 _UID_RE = re.compile(r"\bCHE[-\s]?(\d{3})\.?(\d{3})\.?(\d{3})\b", re.I)

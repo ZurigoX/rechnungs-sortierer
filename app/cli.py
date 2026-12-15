@@ -22,9 +22,9 @@ from app.recognition.service import find_positions, find_service
 from app.recognition.fields import extract_all, find_ibans, find_invoice_number
 from app.recognition.pagetypes import is_payment_slip, is_payment_slip_only, strip_payment_slip
 from app.recognition.sender import fingerprint
-from app.recognition.supplier import SupplierGuess, _same, find_payee, find_supplier, match_known
+from app.recognition.supplier import SupplierGuess, _same, find_payee, find_person, find_supplier, match_known
 from app.settings import Settings
-from app.storage.folders import list_supplier_folders
+from app.storage.folders import list_supplier_folders, load_supplier_settings, supplier_aliases
 from app.storage.naming import NamePlanner, build_values, make_target, supplier_folder_name
 from app.storage.writer import Writer, protocols_dir, undo
 
@@ -86,7 +86,7 @@ class KiState:
 def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki: KiState,
               doctypes: dict, known: list[str]) -> None:
     svc, cat, dt, sup = r["service"], r["category"], r["doctype"], r["supplier"]
-    wants = dt.wants_service
+    wants = dt.spec.get("leistung", True) is not False      # bei 'Sonstiges' darf die KI eine Leistung nennen
     unsure = ((wants and (svc is None or svc.confidence < 0.6 or cat is None))
               or dt.confidence < 0.5 or sup is None or sup.confidence < 0.6)
     if not ki.active or (ki.mode == "auto" and not unsure):
@@ -104,7 +104,7 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
     if g.doctype and g.doctype != dt.name:
         if dt.confidence < 0.5:
             r["doctype"] = DocTypeGuess(g.doctype, 0.5, ["KI"], [dt.name], doctypes.get(g.doctype, {}))
-            wants = r["doctype"].wants_service
+            wants = r["doctype"].spec.get("leistung", True) is not False
         else:
             dt.alternatives.insert(0, f"{g.doctype} (KI)")
     # Ersteller: KI nur, wenn nichts oder wenig Sicheres gefunden wurde, sonst als Alternative
@@ -151,9 +151,10 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None):
 
 def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: dict,
                  use_ocr: bool = True, ki: KiState | None = None, doctypes: dict | None = None,
-                 planner: NamePlanner | None = None) -> tuple[list, list[dict]]:
+                 planner: NamePlanner | None = None, aliases: dict | None = None) -> tuple[list, list[dict]]:
     """Liefert (Seiten, Dokument-Zeilen). Wirft PdfProblem bei unlesbaren Dateien."""
     doctypes = doctypes if doctypes is not None else load_doctypes()
+    aliases = aliases if aliases is not None else supplier_aliases(load_supplier_settings())
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
     rows = []
     by_no = {p.number: p for p in pages}
@@ -162,12 +163,24 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         texts = [p.text for p in seg_pages]
         text = "\n".join(texts)
         main_text = "\n".join(strip_payment_slip(t) for t in texts)
-        fields = extract_all(text, date_text=main_text)
-        sup = find_supplier(texts, known)
-        dt = find_doctype(main_text, doctypes)
+        first = strip_payment_slip(texts[0])
+        fields = extract_all(text, date_text=main_text, first_page=first)
+        dt = find_doctype(main_text, doctypes, first_page=first)
+        sup = find_supplier(texts, known, aliases, settings.eigene_namen)
+        if dt.spec.get("ersteller") == "person":
+            person = find_person(texts[0])
+            if person:
+                folder = aliases.get(person) or match_known(person, known)
+                new = SupplierGuess(folder or person, 0.75, "Absender (Person)", folder=folder, detected=person)
+                if sup:
+                    new.alternatives = [sup.name] + [a for a in sup.alternatives if a != person]
+                sup = new
         if dt.wants_service:
-            cat = find_category(main_text, sup.detected if sup else "", categories)
-            svc = find_service(main_text, cat, categories, fields["Datum"].value[:4] if "Datum" in fields else None)
+            cat = find_category(main_text, sup.detected if sup else "", categories, first_page=first)
+            sd, d = fields.get("Leistungsdatum"), fields.get("Datum")
+            year = (sd.value[:4] if sd else None) or (d.value[:4] if d else None)
+            svc = find_service(main_text, cat, categories, year, first_page=first,
+                               doc_number=fields["Dokumentnummer"].value if "Dokumentnummer" in fields else "")
         else:
             cat = svc = None                    # z. B. Lebenslauf: keine Leistung
         r = {
@@ -354,7 +367,11 @@ def main(argv: list[str] | None = None) -> int:
     known = list_supplier_folders(args.ablage or settings.target_dir)
     categories = load_categories()
     doctypes = load_doctypes()
-    planner = NamePlanner(args.ablage or settings.target_dir)
+    supplier_settings = load_supplier_settings()
+    aliases = supplier_aliases(supplier_settings)
+    planner = NamePlanner(args.ablage or settings.target_dir, settings.typ_unterordner,
+                          sorted({spec.get("ordner") or name for name, spec in doctypes.items()}),
+                          supplier_settings)
     pdfs = collect_pdfs(args.pfad, args.rekursiv)
     root = args.ablage or (Path(settings.target_dir) if settings.target_dir else None)
     writer = None
@@ -390,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n[{k}/{len(pdfs)}]", end="")
         try:
             pages, rows = analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, ki=ki,
-                                       doctypes=doctypes, planner=planner)
+                                       doctypes=doctypes, planner=planner, aliases=aliases)
         except PdfProblem as e:
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {e}")

@@ -45,9 +45,16 @@ def render(template: str, values: dict[str, str]) -> str:
     return out
 
 
-def render_folder(template: str, values: dict[str, str]) -> list[str]:
-    parts = re.split(r"[\\/]+", template)
-    return [p for p in (render(t, values) for t in parts) if p]
+def render_folder(template: str, values: dict[str, str]) -> tuple[list[str], int | None]:
+    """Ordnerteile und Index des Teils, der aus {Typ} entsteht (fuer optionale Typ-Unterordner)."""
+    out, type_idx = [], None
+    for t in re.split(r"[\\/]+", template):
+        r = render(t, values)
+        if r:
+            if "{Typ}" in t:
+                type_idx = len(out)
+            out.append(r)
+    return out, type_idx
 
 
 def shorten(name: str, max_len: int) -> str:
@@ -63,6 +70,8 @@ class Target:
     name_kurz: str
     chosen: str                # "kurz" oder "lang"
     new_folders: list[str] | None = None   # Ordnerteile, die es in der Ablage noch nicht gibt
+    type_part: int | None = None           # Index des Typ-Unterordners in folder
+    supplier: str = ""                     # fuer lieferanten.json
 
     @property
     def filename(self) -> str:
@@ -85,12 +94,13 @@ def build_values(*, supplier: str = "", doctype: str = "", number: str = "", dat
 
 def make_target(values: dict[str, str], settings, type_spec: dict | None = None) -> Target:
     spec = type_spec or {}
-    folder = render_folder(spec.get("ablage_vorlage") or settings.ablage_vorlage, values)
+    folder, type_idx = render_folder(spec.get("ablage_vorlage") or settings.ablage_vorlage, values)
     lang = shorten(render(spec.get("name_lang") or settings.name_lang, values), settings.max_dateiname)
     kurz = shorten(render(spec.get("name_kurz") or settings.name_kurz, values), settings.max_dateiname)
     fallback = values.get("Datum") or "Dokument"
     return Target(folder, lang or fallback, kurz or lang or fallback,
-                  "lang" if settings.dateiname == "lang" else "kurz")
+                  "lang" if settings.dateiname == "lang" else "kurz", type_part=type_idx,
+                  supplier=values.get("Lieferant", ""))
 
 
 def _folder_key(name: str) -> str:
@@ -129,10 +139,16 @@ def match_folder(name: str, existing: list[str]) -> str | None:
 class NamePlanner:
     """Verhindert gleiche Zielnamen und nutzt bestehende Ordner der Ablage."""
 
-    def __init__(self, root: str | Path | None = None):
+    def __init__(self, root: str | Path | None = None, type_mode: str = "auto",
+                 type_folders: list[str] | None = None, suppliers: dict | None = None):
+        """type_mode: 'auto' | 'immer' | 'nie'; type_folders: Ordnernamen aller Dokumenttypen;
+        suppliers: Inhalt von lieferanten.json ({"Swisscom": {"typ_unterordner": true}})."""
         self.root = Path(root) if root else None
         self.used: set[str] = set()
         self._dirs: dict[Path, list[str]] = {}
+        self.type_mode = type_mode
+        self.type_folders = type_folders or []
+        self.suppliers = {_folder_key(k): v for k, v in (suppliers or {}).items() if isinstance(v, dict)}
 
     def _subdirs(self, path: Path) -> list[str]:
         if path not in self._dirs:
@@ -142,10 +158,33 @@ class NamePlanner:
                 self._dirs[path] = []
         return self._dirs[path]
 
+    def _keep_type_folder(self, target: Target) -> bool:
+        """Typ-Unterordner nur, wenn fuer diesen Lieferanten so bestimmt."""
+        own = self.suppliers.get(_folder_key(target.supplier), {}).get("typ_unterordner")
+        if isinstance(own, bool):
+            return own
+        if self.type_mode == "immer":
+            return True
+        if self.type_mode == "nie" or not self.root:
+            return False
+        # auto: hat der Lieferanten-Ordner schon Unterordner, die nach einem Dokumenttyp heissen?
+        cur = self.root
+        for part in target.folder[:target.type_part]:
+            hit = match_folder(part, self._subdirs(cur)) if cur.is_dir() else None
+            if not hit:
+                return False
+            cur = cur / hit
+        subs = self._subdirs(cur)
+        return any(match_folder(tf, subs) for tf in self.type_folders)
+
     def resolve_folders(self, target: Target) -> Target:
         """Ordnerteile auf bestehende Ordner abbilden; fehlende als neu markieren."""
+        if target.type_part is not None and target.type_part < len(target.folder):
+            if not self._keep_type_folder(target):
+                del target.folder[target.type_part]
+            target.type_part = None
         if not self.root:
-            target.new_folders = []
+            target.new_folders = None          # ohne Ablage: unbekannt, ob der Ordner existiert
             return target
         cur, parts, new = self.root, [], []
         exists = self.root.is_dir()

@@ -122,11 +122,61 @@ def _from_dictionary(text: str, cats: list[str], categories: dict,
     return None
 
 
+_SUBJ_SKIP = re.compile(
+    r"^(objekt|besteller|ausgef[uü]hrt|liegenschaft|ref|referenz|kunden|datum|seite|zahlbar|ihr|ihre|unser|"
+    r"herr|frau|pos|code|text|beschreibung|menge|bezeichnung|total|mwst|rechnung|mahnung|telefon|tel|e-?mail|"
+    r"www|bezahlt|anlagenstandort|lieferadresse|auftrag)\b", re.I)
+_SALUTATION = re.compile(r"^(sehr geehrte|guten tag|liebe[r]?\s|grüezi|bonjour|dear)", re.I)
+
+
+def _subject_ok(line: str) -> str | None:
+    from app.recognition.fields import dates_in_line
+    piece = re.split(r"\s{2,}", line.strip())[0]
+    piece = re.split(r",\s|\.\s|\.$", piece)[0].strip(" -:")
+    words = piece.split()
+    letters = len(re.findall(r"[^\W\d_]", piece))
+    if not (2 <= len(words) <= 10) or letters < 8 or letters / max(len(piece), 1) < 0.7:
+        return None
+    if ":" in piece or _SUBJ_SKIP.match(piece) or dates_in_line(piece) or re.match(r"\d", piece) \
+            or re.search(r"\b\d{4}\s+[A-ZÄÖÜ]", line) or re.search(r"(strasse|str\.|weg|gasse|platz)\s+\d", piece, re.I):
+        return None
+    return piece
+
+
+def find_subject(first_page: str, doc_number: str = "") -> str | None:
+    """Betreffzeile: Zeile vor der Anrede, oder die erste Textzeile nach der Rechnungsnummer.
+
+    'Wäschetrockner repariert, Zürcherstrasse 54' -> 'Wäschetrockner repariert'
+    """
+    from app.recognition.supplier import letter_lines
+    lines = letter_lines(first_page, 40)
+    for i, l in enumerate(lines):
+        if _SALUTATION.match(l):
+            for prev in reversed(lines[max(0, i - 3):i]):
+                if (s := _subject_ok(prev)):
+                    return s
+            break
+    for i, l in enumerate(lines):
+        if (doc_number and doc_number in l.replace(" ", "")) or re.match(r"(rechnung|offerte|mahnung)\b.*\d", l, re.I):
+            for nxt in lines[i + 1:i + 9]:
+                if (s := _subject_ok(nxt)):
+                    return s
+            break
+    return None
+
+
 def find_service(text: str, category: CategoryGuess | None, categories: dict,
-                 year_hint: str | None = None) -> ServiceGuess | None:
-    """year_hint: Jahr des Belegdatums, falls im Text kein passendes Jahr steht."""
+                 year_hint: str | None = None, first_page: str | None = None,
+                 doc_number: str = "") -> ServiceGuess | None:
+    """year_hint: Jahr (Leistungszeitraum, sonst Belegdatum), falls im Text kein passendes Jahr steht.
+
+    first_page: das Woerterbuch sucht zuerst nur auf Seite 1 (AGB/Beilagen nennen oft fremde Leistungen).
+    """
     cats = ([category.name] + category.alternatives) if category else []
-    d = _from_dictionary(text, cats, categories, year_hint)
+    d = None
+    if first_page:
+        d = _from_dictionary(first_page, cats, categories, year_hint)
+    d = d or _from_dictionary(text, cats, categories, year_hint)
     positions = find_positions(text)
     pos_texts = []
     for p in sorted(positions, key=lambda p: -p.amount):
@@ -137,6 +187,9 @@ def find_service(text: str, category: CategoryGuess | None, categories: dict,
         conf = 0.85 if cat == cats[0] else 0.6
         return ServiceGuess(" + ".join(hits[:MAX_SERVICES]), conf, f"Woerterbuch ({cat})",
                             alternatives=pos_texts[:2])
+    subj = find_subject(first_page or text, doc_number)
+    if subj:
+        return ServiceGuess(subj, 0.55, "Betreff", alternatives=pos_texts[:2])
     if pos_texts:
         conf = 0.5 if len(pos_texts) == 1 else 0.4
         return ServiceGuess(pos_texts[0], conf, "teuerste Position", alternatives=pos_texts[1:3])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,8 +58,16 @@ def page_text_by_lines(page) -> str:
         for prev, w in zip(ln, ln[1:]):
             gap = w[0] - prev[2]
             parts.append(("  " if gap > 1.5 * max(w[3] - w[1], 1.0) else " ") + w[4])
-        out.append("".join(parts))
+        out.append(_join_spaced("".join(parts)))
     return "\n".join(out)
+
+
+_SPACED = re.compile(r"(?<![^\s])(?:[A-ZÄÖÜ0-9] ){3,}[A-ZÄÖÜ](?![^\s])")
+
+
+def _join_spaced(line: str) -> str:
+    """Gesperrt gesetzte Titel zusammenziehen: 'S T E U E R R E C H N U N G' -> 'STEUERRECHNUNG'."""
+    return _SPACED.sub(lambda m: m.group(0).replace(" ", ""), line)
 
 
 def read_pdf(path: str | Path, settings: Settings | None = None,

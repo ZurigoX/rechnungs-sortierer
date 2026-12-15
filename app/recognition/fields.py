@@ -42,12 +42,13 @@ _MONTH_NAMES = {
 }
 _MONTHS = {name: num for num, names in _MONTH_NAMES.items() for name in names.split()}
 
-_DATE_STRONG = re.compile(r"(rechnungsdatum|belegdatum|invoice date|datum der rechnung|ausgestellt am)", re.I)
+_DATE_STRONG = re.compile(r"(rechnungsdatum|belegdatum|abrechnungsdatum|invoice date|datum der rechnung|"
+                          r"ausgestellt am|versand(?:datum)?:)", re.I)
 _DATE_WEAK = re.compile(r"(datum|date)", re.I)
 # Zeilen, deren Datum NICHT das Belegdatum ist
 _DATE_EXCLUDE = re.compile(
     r"(periode|zeitraum|period|leistungs|behandlung|liefer(?:datum|termin|ung)|delivery|"
-    r"termin|konsultation|sitzung|untersuchung|besuchsdatum|"
+    r"termin|konsultation|sitzung|untersuchung|besuchsdatum|ausgef[uü]hrt|"
     r"date of service|service period|prestation|prestazione|f[aä]llig|due|zahlbar|verfall|bis zum|g[uü]ltig|"
     r"geburt|\bvon\b.*\bbis\b|\d{4}\s*[-\u2013]\s*\d{1,2}\.\d{1,2}\.)", re.I)
 
@@ -89,27 +90,64 @@ def format_date(iso: str) -> str:
     return iso.replace("-", ".")
 
 
+def _label_before(line: str, pos: int) -> str:
+    """Beschriftung direkt vor einem Wert: letztes Textstueck vor pos (Spalten durch 2+ Leerzeichen getrennt).
+
+    'Veranlagungsperiode:  2025  Datum:  30.10.2026' -> 'Datum:' fuer das Datum 30.10.2026.
+    """
+    parts = [p for p in re.split(r"\s{2,}", line[:pos]) if p.strip()]
+    for p in reversed(parts):
+        if re.search(r"[^\W\d_]{2,}", p):
+            return p
+    return ""
+
+
+_PLACE_COMMA = re.compile(r"^[A-ZÄÖÜ][\w.\- ]{1,30},$")
+
+
+def _label_above(prev: str, cur: str, pos: int) -> str:
+    """Label in der Zeile darueber, ungefaehr in derselben Spalte ('Datum:' ueber '02.09.2025')."""
+    best = ""
+    for m in re.finditer(r"[^\s][^\s:]*(?:\s[^\s:]+)*:?", prev):
+        lab = m.group(0)
+        if lab.endswith(":") and (_DATE_STRONG.search(lab) or _DATE_WEAK.search(lab)) and abs(m.start() - pos) <= 12:
+            best = m.group(0)
+    return best
+
+
 def find_date(text: str) -> Found | None:
     best: Found | None = None
+    prev = ""
     for line in text.splitlines():
         dates = dates_in_line(line)
         if not dates:
+            prev = line
             continue
-        strong, weak = _DATE_STRONG.search(line), _DATE_WEAK.search(line)
-        written = dates[0][2]
-        if _DATE_EXCLUDE.search(line) and not strong:
-            conf, hint = 0.15, "Zeitraum/Faelligkeit"
-        elif strong:
-            conf, hint = 0.9, strong.group(1)
-        elif weak:
-            conf, hint = 0.6, weak.group(1)
-        elif written:
-            # ausgeschriebenes Datum ('4. Dezember 2026') ist meist das Dokumentdatum
-            conf, hint = 0.5, "ausgeschriebenes Datum"
-        else:
-            conf, hint = 0.3, ""
-        if best is None or conf > best.confidence:   # bei Gleichstand: erstes
-            best = Found(dates[0][1], conf, hint, format_date(dates[0][1]))
+        for pos, iso, written in dates:
+            label = _label_before(line, pos)
+            if not label or not re.search(r"(datum|date|vom|am)\b", label, re.I):
+                label = _label_above(prev, line, pos) or label
+            label = label or line
+            if _PLACE_COMMA.match(label.strip()) and not _DATE_EXCLUDE.search(label):
+                conf, hint = 0.55, "Ort, Datum"
+                if best is None or conf > best.confidence:
+                    best = Found(iso, conf, hint, format_date(iso))
+                continue
+            strong, weak = _DATE_STRONG.search(label), _DATE_WEAK.search(label)
+            if _DATE_EXCLUDE.search(label) and not strong:
+                conf, hint = 0.15, "Zeitraum/Faelligkeit"
+            elif strong:
+                conf, hint = 0.9, strong.group(1)
+            elif weak:
+                conf, hint = 0.6, weak.group(1)
+            elif written:
+                # ausgeschriebenes Datum ('4. Dezember 2026') ist meist das Dokumentdatum
+                conf, hint = 0.5, "ausgeschriebenes Datum"
+            else:
+                conf, hint = 0.3, ""
+            if best is None or conf > best.confidence:   # bei Gleichstand: erstes
+                best = Found(iso, conf, hint, format_date(iso))
+        prev = line
     return best
 
 
@@ -119,7 +157,7 @@ _SVC_STRONG = re.compile(
     r"(leistungsdatum|leistungszeitraum|leistungsperiode|leistungsmonat|behandlungsdatum|"
     r"behandlungszeitraum|behandlung vom|behandlungstag|lieferdatum|liefertermin|datum der leistung|"
     r"leistung vom|termindatum|termin vom|konsultationsdatum|konsultation vom|sitzungsdatum|"
-    r"sitzung vom|untersuchungsdatum|untersuchung vom|besuchsdatum|"
+    r"sitzung vom|untersuchungsdatum|untersuchung vom|besuchsdatum|ausgef[uü]hrt|rechnung\s+vom(?=.*\bbis\b)|"
     r"lieferung vom|date of service|delivery date|service period|date de (?:la )?prestation|"
     r"p[eé]riode de prestation|data (?:della )?prestazione)", re.I)
 _SVC_GENERIC = re.compile(
@@ -184,7 +222,15 @@ def find_service_date(text: str) -> Found | None:
         strong, generic = _SVC_STRONG.search(line), _SVC_GENERIC.search(line)
         if not (strong or generic) or (not strong and _SVC_NOT.search(line)):
             continue
-        rng = _range_from_line(line)
+        lab = strong or generic
+        rest = line[lab.end():]
+        y = re.match(r"[\s:]*(19\d\d|20\d\d)(?![\d.])", rest)
+        if y:                                           # 'Steuerperiode: 2025' -> ganzes Jahr
+            yy = int(y.group(1))
+            rng = (_make_iso(yy, 1, 1), _make_iso(yy, 12, 31))
+        else:
+            rng = _range_from_line(rest) if dates_in_line(rest) or _MONTH_YEAR_RE.search(rest) else None
+            rng = rng or _range_from_line(line)
         if not rng:
             continue
         if strong:
@@ -205,15 +251,28 @@ def find_service_date(text: str) -> Found | None:
     for line in text.splitlines():
         m = _TABLE_ROW_RE.match(line)
         if m and not _DATE_STRONG.search(line) and not _TABLE_ROW_NOT.search(line):
+            r = _RANGE_FULL_RE.match(line.strip())
+            if r:                                   # Zeile beginnt mit einem Zeitraum: beide Daten
+                iso += [d[1] for d in dates_in_line(r.group(0)) if not d[2]][:2]
+                continue
             d = dates_in_line(m.group(1))
             if d:
                 iso.append(d[0][1])
+            continue
+        # Positionszeile 'Pos  Anzahl  13.05.2026 Massage ...  70.08': genau ein Datum, davor nur Zahlen,
+        # Betrag am Zeilenende
+        ds = [x for x in dates_in_line(line) if not x[2]]
+        if len(ds) == 1 and not _label_before(line, ds[0][0]) and not _TABLE_ROW_NOT.search(line) \
+                and _AMOUNT_AT_END.search(_DATE_NUM_RE.sub(" ", line)):
+            iso.append(ds[0][1])
     if iso:
         a, b = min(iso), max(iso)
         return _service_found(a, b if b != a else None, 0.3, "Tabellenzeilen")
     return _service_from_range_column(text)
 
 
+# Tabellenkopf mit getrennten Spalten 'Von' und 'Bis' (Werte: zwei Daten pro Zeile, ohne Bindestrich)
+_VON_BIS_HEADER = re.compile(r"(?:^|\s)(von|ab|from|du)(?:\s.*)?\s(bis|to|au)(?:\s|$)", re.I)
 _RANGE_LINE_NOT = re.compile(
     r"(laufzeit|vertrag|k[uü]ndig|mindest|frist|aktion|f[aä]llig|zahlbar|g[uü]ltig|bis zum|verfall)", re.I)
 _AMOUNT_AT_END = re.compile(r"\d[.,]\d{2}\s*(?:chf|eur|fr\.)?\s*$", re.I)
@@ -230,11 +289,19 @@ def _service_from_range_column(text: str) -> Found | None:
     """
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if _COLUMN_HEADER_RE.search(l)), None)
+    von_bis = next((i for i, l in enumerate(lines) if _VON_BIS_HEADER.search(l) and not dates_in_line(l)), None)
     dates: list[str] = []
     for i, line in enumerate(lines):
         if _TABLE_ROW_NOT.search(line) or _SVC_FUTURE.search(line):
             continue
         below_header = start is not None and i >= start
+        # Spalten 'Von' / 'Bis': zwei Daten auf einer Positionszeile unter diesem Kopf
+        if von_bis is not None and i > von_bis and not _RANGE_FULL_RE.search(line) \
+                and _AMOUNT_RE.search(_DATE_NUM_RE.sub(" ", line)) and not _DATE_STRONG.search(line):
+            ds = [d[1] for d in dates_in_line(line) if not d[2]]
+            if len(ds) >= 2 and ds[0] <= ds[1] and (date.fromisoformat(ds[1]) - date.fromisoformat(ds[0])).days <= 400:
+                dates += ds[:2]
+                continue
         if not below_header and (not _AMOUNT_AT_END.search(line) or _RANGE_LINE_NOT.search(line)):
             continue
         for m in _RANGE_FULL_RE.finditer(line):
@@ -247,15 +314,17 @@ def _service_from_range_column(text: str) -> Found | None:
     if not dates:
         return None
     a, b = min(dates), max(dates)
-    hint = "Spalte Zeitraum" if start is not None else "Positionen"
+    hint = "Spalte Zeitraum" if start is not None else ("Spalten Von/Bis" if von_bis is not None else "Positionen")
     return _service_found(a, b if b != a else None, 0.25, hint)
 
 
 # ---------- Betrag ----------
-_AMOUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.'\u2019 ]\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?![\d])")
+_AMOUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,'\u2019 ]\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?![\d])")
+# Was der Empfaenger tatsaechlich bezahlt (z. B. Leistungsabrechnung der Krankenkasse): Vorrang
+_AMOUNT_TOP = re.compile(r"(sie bezahlen|von ihnen zu bezahlen|zu ihren lasten|ihr anteil)", re.I)
 _AMOUNT_STRONG = re.compile(
     r"(rechnungstotal|rechnungsbetrag|gesamtbetrag|gesamttotal|endbetrag|zahlbetrag|zu zahlen|"
-    r"invoice total|total amount|amount due|total inkl|total brutto|betrag inkl|brutto)", re.I)
+    r"invoice total|total amount|amount due|total inkl|total brutto|betrag inkl|brutto|restbetrag)", re.I)
 _AMOUNT_WEAK = re.compile(r"(total|summe|betrag)", re.I)
 # Netto-/Steuerzeilen sind nicht der Zahlbetrag (ausser 'inkl'/'brutto' steht dabei)
 _AMOUNT_EXCLUDE = re.compile(
@@ -282,22 +351,31 @@ def parse_amount(s: str) -> Decimal | None:
 def find_amount(text: str) -> Found | None:
     # (Prioritaet, Betrag, Stichwort): hoechste Prioritaet, darin groesster Betrag
     best: tuple[int, Decimal, str] | None = None
+    prev_line = ""
     for line in text.splitlines():
-        strong, weak = _AMOUNT_STRONG.search(line), _AMOUNT_WEAK.search(line)
-        kw = strong or weak
+        top, strong, weak = _AMOUNT_TOP.search(line), _AMOUNT_STRONG.search(line), _AMOUNT_WEAK.search(line)
+        kw = top or strong or weak
         if not kw:
+            prev_line = line
             continue
-        if _AMOUNT_EXCLUDE.search(line) and not _AMOUNT_KEEP.search(line):
+        if not top and _AMOUNT_EXCLUDE.search(line) and not _AMOUNT_KEEP.search(line):
+            prev_line = line
             continue
-        prio = 2 if strong else 1
-        for m in _AMOUNT_RE.finditer(line[kw.end():]):
+        prio = 3 if top else 2 if strong else 1
+        after = line[kw.end():]
+        if (top or strong) and not _AMOUNT_RE.search(after) and prev_line and len(line.split()) <= 4:
+            above = re.sub(r"\d{1,2}:\d{2}(:\d{2})?", " ", prev_line)
+            if len(_AMOUNT_RE.findall(above)) == 1:
+                after = above                                      # Wert steht allein ueber dem Label
+        for m in _AMOUNT_RE.finditer(after):
             val = parse_amount(m.group(1))
             if val is None:
                 continue
             if best is None or (prio, val) > (best[0], best[1]):
                 best = (prio, val, kw.group(1))
+        prev_line = line
     if best:
-        return Found(f"{best[1]:.2f}", 0.85 if best[0] == 2 else 0.55, best[2])
+        return Found(f"{best[1]:.2f}", 0.85 if best[0] >= 2 else 0.55, best[2])
     return None
 
 
@@ -305,7 +383,15 @@ def find_amount(text: str) -> Found | None:
 _CURRENCIES = {"CHF": r"\bCHF\b|\bFr\.", "EUR": r"\bEUR\b|\u20ac", "USD": r"\bUSD\b|\$", "GBP": r"\bGBP\b|\u00a3"}
 
 
+_CUR_STATED = re.compile(r"(?:abrechnung|betrag|betr[aä]ge|rechnung|amount|montant)\s+(?:in\s+)?(CHF|EUR|USD|GBP)\b",
+                         re.I)
+
+
 def find_currency(text: str) -> Found | None:
+    """Ausdruecklich genannte Waehrung ('Kreditkartenabrechnung in CHF', 'Betrag CHF'), sonst Haeufigkeit."""
+    m = _CUR_STATED.search(text)
+    if m:
+        return Found(m.group(1).upper(), 0.85, m.group(0))
     counts = {c: len(re.findall(rx, text)) for c, rx in _CURRENCIES.items()}
     code, n = max(counts.items(), key=lambda kv: kv[1])
     return Found(code, min(0.5 + 0.1 * n, 0.9), "Haeufigkeit") if n else None
@@ -317,7 +403,11 @@ def find_currency(text: str) -> Found | None:
 # eine Ziffer und darf kein Datum sein.
 _INVNO_LABEL_RE = re.compile(
     r"rechnungs?[ \t]*-?[ \t]*(?:nummer|nr\.?)|invoice[ \t]*(?:no\.?|number|#)|"
-    r"beleg[ \t]*-?[ \t]*(?:nummer|nr\.?)", re.I)
+    r"beleg[ \t]*-?[ \t]*(?:nummer|nr\.?)|abrechnungs?[ \t]*-?[ \t]*(?:nummer|nr\.?)|"
+    r"(?<![\w-])rechnung(?=[ \t]*:[ \t]*\d)|^[ \t]*rechnung(?=[ \t]+(?!vom\b)[A-Z]{0,4}-?\d)|"
+    r"^[ \t]*mahnung\b", re.I | re.M)
+# Ziffern in Dreiergruppen mit Leerzeichen: '1 517 341 309' -> '1517341309'
+_SPACED_DIGITS = re.compile(r"^[\s:#]*(\d{1,3}(?: \d{3}){2,})(?![\d.,])")
 _TOKEN = r"(?=[A-Za-z0-9\-/_.]*\d)[A-Za-z0-9][A-Za-z0-9\-/_.]{2,}"
 _INVNO_AFTER_COLON = re.compile(rf"^(?P<qual>[^\d:]{{0,60}}):[ \t]*(?P<val>{_TOKEN})")
 _INVNO_PLAIN = re.compile(rf"^(?P<qual>[^\d:]{{0,40}}?)[ \t#]*(?P<val>{_TOKEN})")
@@ -326,16 +416,28 @@ _INVNO_PLAIN = re.compile(rf"^(?P<qual>[^\d:]{{0,40}}?)[ \t#]*(?P<val>{_TOKEN})"
 # weitere Nummern fuer andere Dokumenttypen (Vorrang nach Reihenfolge), Kundennummer nur als Rueckfall
 _DOCNO_LABELS = [
     (re.compile(r"(?:vertrags?|police|policen|polizze|versicherungs?)[ \t]*-?[ \t]*(?:nummer|nr\.?)|"
-                r"police[ \t]+no\.?", re.I), 0.75),
+                r"police[ \t]+no\.?|^[ \t]*police(?=[ \t]+\d)", re.I | re.M), 0.75),
     (re.compile(r"(?:gutschrift|mahnung|offert|offerte|angebots?|auftrags?|bestell|lieferschein|dokument|"
                 r"verf[uü]gungs?|veranlagungs?|fall|referenz|order)[ \t]*-?[ \t]*(?:nummer|nr\.?|no\.?)", re.I), 0.7),
     (re.compile(r"kunden[ \t]*-?[ \t]*(?:nummer|nr\.?)|customer[ \t]*(?:no\.?|number)", re.I), 0.4),
 ]
+# nur im Kopf (erste 15 Zeilen): blosses 'Nummer' bzw. 'Nr.' am Zeilenanfang
+_DOCNO_HEAD_LABELS = [
+    (re.compile(r"(?<![\w-])nummer\b", re.I), 0.6),
+    (re.compile(r"^\s*nr\.?(?=\s)", re.I), 0.6),
+]
 
 
 def _number_after(label_re: re.Pattern, text: str, conf: float) -> Found | None:
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
         for lm in label_re.finditer(line):
+            if n + 1 < len(lines) and (v := _value_below(line, lm.end(), lines[n + 1])):
+                if not _DATE_NUM_RE.fullmatch(v) and len(v) >= 3:
+                    return Found(v, conf, lm.group(0).strip(" :#"))
+            sp = _SPACED_DIGITS.match(line[lm.end():])
+            if sp:
+                return Found(sp.group(1).replace(" ", ""), conf, lm.group(0).strip(" :#"))
             rest = re.sub(r"\s+", " ", line[lm.end():])
             for rx in (_INVNO_AFTER_COLON, _INVNO_PLAIN):
                 m = rx.match(rest)
@@ -354,15 +456,42 @@ def find_document_number(text: str) -> Found | None:
     f = find_invoice_number(text)
     if f:
         return f
-    for rx, conf in _DOCNO_LABELS:
+    head = "\n".join([l for l in text.splitlines() if l.strip()][:15])
+    for rx, conf in _DOCNO_LABELS[:-1]:
         if (f := _number_after(rx, text, conf)):
             return f
-    return None
+    for rx, conf in _DOCNO_HEAD_LABELS:
+        if (f := _number_after(rx, head, conf)):
+            return f
+    rx, conf = _DOCNO_LABELS[-1]
+    return _number_after(rx, text, conf)
+
+
+def _value_below(line: str, label_end: int, nxt: str) -> str | None:
+    """Wert in der naechsten Zeile, wenn hinter dem Label nichts steht ('Rechnungs-Nr:' / '28581621 / 2025')."""
+    rest = line[label_end:].strip(" :#.")
+    if rest and not re.match(r"^[^\d]{2,}$", rest):
+        return None
+    pieces = [p for p in re.split(r"\s{2,}", line.strip()) if p]
+    idx = next((i for i, p in enumerate(pieces) if line.find(p) <= label_end <= line.find(p) + len(p) + 1), 0)
+    below = [p for p in re.split(r"\s{2,}", nxt.strip()) if p]
+    if not below:
+        return None
+    cand = below[idx] if idx < len(below) else below[0]
+    m = re.match(_TOKEN, cand.strip())
+    return m.group(0).rstrip(".,") if m else None
 
 
 def find_invoice_number(text: str) -> Found | None:
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
         for lm in _INVNO_LABEL_RE.finditer(line):
+            if n + 1 < len(lines) and (v := _value_below(line, lm.end(), lines[n + 1])):
+                if not _DATE_NUM_RE.fullmatch(v) and len(v) >= 3:
+                    return Found(v, 0.8, lm.group(0).strip(" :#"))
+            sp = _SPACED_DIGITS.match(line[lm.end():])
+            if sp:
+                return Found(sp.group(1).replace(" ", ""), 0.8, lm.group(0).strip(" :#"))
             rest = re.sub(r"\s+", " ", line[lm.end():])
             for rx in (_INVNO_AFTER_COLON, _INVNO_PLAIN):
                 m = rx.match(rest)
@@ -384,14 +513,21 @@ def find_ibans(text: str) -> list[str]:
     return sorted({m.group(0).replace(" ", "") for m in _IBAN_RE.finditer(text)})
 
 
-def extract_all(text: str, date_text: str | None = None) -> dict[str, Found]:
-    """date_text: Text ohne Zahlschein-Seiten (dort stehen Faelligkeitsdaten)."""
+def extract_all(text: str, date_text: str | None = None, first_page: str | None = None) -> dict[str, Found]:
+    """date_text: Text ohne Zahlschein-Seiten (dort stehen Faelligkeitsdaten).
+
+    first_page: ein beschriftetes Datum auf Seite 1 hat Vorrang vor Daten auf Beilagen/Folgeseiten.
+    """
     out: dict[str, Found] = {}
     for key, fn in (("Datum", find_date), ("Leistungsdatum", find_service_date),
                     ("Rechnungsnummer", find_invoice_number), ("Dokumentnummer", find_document_number),
                     ("Betrag", find_amount), ("Waehrung", find_currency)):
         use_date_text = key in ("Datum", "Leistungsdatum") and date_text is not None
         f = fn(date_text if use_date_text else text)
+        if key == "Datum" and first_page:
+            f1 = find_date(first_page)
+            if f1 and f1.confidence >= 0.5 and (not f or f1.confidence >= f.confidence - 0.1):
+                f = f1
         if f:
             out[key] = f
     return out

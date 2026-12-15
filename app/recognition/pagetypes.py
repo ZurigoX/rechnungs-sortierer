@@ -16,7 +16,7 @@ _ANCHORS = [
 ]
 # weitere typische Beschriftungen
 _OTHERS = [
-    r"konto\s*/\s*zahlbar\s*an", r"zahlbar\s*durch", r"zus[aä]tzliche\s*informationen",
+    r"konto\s*[/1l|]?\s*zahlbar\s*an", r"zahlbar\s*durch", r"zus[aä]tzliche\s*informationen",
     r"annahmestelle", r"w[aä]hrung\s+betrag",
     r"compte\s*/\s*payable\s*[aà]", r"payable\s*par", r"point\s*de\s*d[eé]p[oô]t",
     r"informations\s*suppl[eé]mentaires",

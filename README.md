@@ -59,8 +59,39 @@ in die Ablage geschrieben (Original bleibt unveraendert, nie ueberschreiben, Pro
     python -m app.cli --rueckgaengig letzte                                                          # letzten Lauf zuruecknehmen
 
 Bestehende Ordner werden auf jeder Ebene erkannt ("Rechnung" -> "Rechnungen", "Vertrag" -> "Verträge").
+Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner` in settings.json):
+"auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant ueberschreibbar in
+`%APPDATA%\rechnungs-sortierer\lieferanten.json`, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
 Bereits abgelegte Seiten derselben Datei werden uebersprungen.
 Protokolle: `%APPDATA%\rechnungs-sortierer\protokolle`.
+
+## Aufteilung und Beilagen
+Beilagen bleiben beim Hauptdokument: Seiten "2 von n", Kopien der gemahnten Rechnung, Lieferscheine an
+den Absender der Vorseite (z. B. Labor an die Praxis), Seiten mit gemeinsamer Referenznummer und Seiten
+ohne eigene Nummer/eigenes Datum. `--debug` zeigt die Bewertung jeder Seitengrenze.
+
+## Leistung aus der Betreffzeile
+Findet das Woerterbuch keine Leistung, wird die Betreffzeile genommen (Zeile vor der Anrede oder erste
+Textzeile nach der Rechnungsnummer), z. B. "Wäschetrockner repariert"; sonst die teuerste Position.
+
+## Eigene Namen und Aliase
+- `settings.json` -> `"eigene_namen": ["Vorname Nachname"]`: der Empfaenger wird nie als Lieferant erkannt.
+- `lieferanten.json` -> weitere Namen/Webadressen eines bestehenden Ordners:
+
+      "Bänziger + Zollinger GMBH": {"aliase": ["Elektroberatungscenter", "elektroberatungscenter.ch"]},
+      "ICH": {"aliase": ["Vorname Nachname"]}
+
+Bestehende Ordner werden auch erkannt, wenn der Brief sie anders nennt: ueber die Webadresse
+(css.ch -> "CSS Versicherung") und ueber das erste Wort im Logo/Absender ("asga" -> "ASGA Pensionskasse").
+
+## Erkennung pruefen (Sollwerte)
+1. `python -m app.cli "C:\Testordner" --kurz --csv C:\temp\soll.csv`
+2. `soll.csv` in Excel oeffnen, **nur falsche Werte korrigieren**, speichern
+   (unveraendert = richtig, leere Zelle = soll leer sein, `*` = egal;
+   falsche Aufteilung: richtige Seiten in 'Seiten' eintragen, Zeilen loeschen/kopieren)
+3. `python -m app.pruefen C:\temp\soll.csv --ablage "C:\Temp\Test KI" --bericht C:\temp\fehler.csv`
+
+Zeigt die Trefferquote je Feld (mit Vergleich zum letzten Pruefungslauf) und alle Abweichungen.
 
 ## Tests
     python -m pytest

@@ -731,7 +731,7 @@ def test_doctype_examples():
         "Bedienungsanleitung\nSicherheitshinweise\nInbetriebnahme\nSchritt 1": "Anleitung",
         "Swisscom\nWichtige Informationen zu Ihrem Abonnement\nSehr geehrte Damen und Herren\n"
         "Freundliche Grüsse": "Infoschreiben",
-        "Kantonales Steueramt\nPROVISORISCHE STEUERRECHNUNG 2026\nZahlbar bis 30.09.2026": "Rechnung",
+        "Kantonales Steueramt\nPROVISORISCHE STEUERRECHNUNG 2026\nTotal CHF 9 163.00\nZahlbar bis 30.09.2026": "Rechnung",
         "Sunrise\nKündigungsbestätigung\nWir bestätigen die Kündigung per Ende Dezember": "Kündigung",
         "Garage Muster\nOfferte Nr. 55\nKostenvoranschlag\ngültig bis 31.01.2027": "Offerte",
     }
@@ -809,7 +809,7 @@ def test_name_conflicts(tmp_path):
     from app.storage.naming import NamePlanner, build_values, make_target
     (tmp_path / "Swisscom" / "Rechnung").mkdir(parents=True)
     (tmp_path / "Swisscom" / "Rechnung" / "1_2026.12.01.pdf").write_bytes(b"x")
-    pl = NamePlanner(tmp_path)
+    pl = NamePlanner(tmp_path, type_folders=["Rechnung"])
     v = build_values(supplier="Swisscom", doctype="Rechnung", number="1", date_display="2026.12.01")
     a = pl.reserve(make_target(v, Settings()))
     b = pl.reserve(make_target(v, Settings()))
@@ -826,10 +826,10 @@ def test_cli_dry_run_columns(tmp_path):
     main([str(pdf), "--no-ocr", "--kurz", "--csv", str(out), "--ablage", str(tmp_path / "ablage")])
     row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
     assert row["Dokumenttyp"] == "Rechnung"
-    assert row["Zielordner"] == "SBB\\Rechnung"
+    assert row["Zielordner"] == "SBB"                          # neuer Lieferant: kein Typ-Unterordner
     assert row["Dateiname kurz"] == "2026-555_2026.12.01_Halbtax-Abo.pdf"
     assert row["Dateiname lang"] == "SBB_Rechnung_2026-555_2026.12.01_Halbtax-Abo.pdf"
-    assert row["Zielpfad"] == "SBB\\Rechnung\\2026-555_2026.12.01_Halbtax-Abo.pdf"
+    assert row["Zielpfad"] == "SBB\\2026-555_2026.12.01_Halbtax-Abo.pdf"
     assert not (tmp_path / "ablage").exists()                  # Trockenlauf: nichts angelegt
 
 
@@ -929,13 +929,31 @@ def test_match_existing_folders(tmp_path):
     assert match_folder("Police", ["Policen"]) == "Policen"
     assert match_folder("Mahnung", ["Rechnungen"]) is None
     (tmp_path / "Swisscom" / "Rechnungen").mkdir(parents=True)
-    pl = NamePlanner(tmp_path)
-    t = pl.reserve(make_target(build_values(supplier="swisscom", doctype="Rechnung", number="1"), Settings()))
+    (tmp_path / "Sunrise" / "2025").mkdir(parents=True)
+    types = ["Rechnung", "Mahnung", "Vertrag"]
+    pl = NamePlanner(tmp_path, type_folders=types)
+    mk = lambda sup, typ: pl.reserve(make_target(build_values(supplier=sup, doctype=typ, number="1"), Settings()))
+    t = mk("swisscom", "Rechnung")
     assert t.folder == ["Swisscom", "Rechnungen"] and t.new_folders == []
-    t = pl.reserve(make_target(build_values(supplier="Swisscom", doctype="Mahnung", number="1"), Settings()))
+    t = mk("Swisscom", "Mahnung")                # Swisscom nutzt Typ-Ordner -> neuer Typ-Ordner
     assert t.folder == ["Swisscom", "Mahnung"] and t.new_folders == ["Mahnung"]
-    t = pl.reserve(make_target(build_values(supplier="Neu", doctype="Rechnung", number="1"), Settings()))
-    assert t.new_folders == ["Neu", "Rechnung"]
+    t = mk("Sunrise", "Rechnung")                # Sunrise hat keine Typ-Ordner -> direkt hinein
+    assert t.folder == ["Sunrise"] and t.new_folders == []
+    t = mk("Neu", "Rechnung")                    # neuer Lieferant -> nur Lieferanten-Ordner
+    assert t.folder == ["Neu"] and t.new_folders == ["Neu"]
+    # lieferanten.json und Modi
+    pl = NamePlanner(tmp_path, type_folders=types, suppliers={"Sunrise": {"typ_unterordner": True},
+                                                              "Swisscom": {"typ_unterordner": False}})
+    assert pl.reserve(make_target(build_values(supplier="Sunrise", doctype="Rechnung"), Settings())).folder \
+        == ["Sunrise", "Rechnung"]
+    assert pl.reserve(make_target(build_values(supplier="Swisscom", doctype="Rechnung"), Settings())).folder \
+        == ["Swisscom"]
+    pl = NamePlanner(tmp_path, type_mode="immer", type_folders=types)
+    assert pl.reserve(make_target(build_values(supplier="Neu", doctype="Vertrag"), Settings())).folder \
+        == ["Neu", "Vertrag"]
+    pl = NamePlanner(tmp_path, type_mode="nie", type_folders=types)
+    assert pl.reserve(make_target(build_values(supplier="Swisscom", doctype="Rechnung"), Settings())).folder \
+        == ["Swisscom"]
 
 
 def test_writer_files_skips_duplicates_and_undo(tmp_path):
@@ -1009,3 +1027,346 @@ def test_ki_doctype_and_supplier_via_fake_ollama(tmp_path):
     finally:
         srv.shutdown()
         Settings().save()
+
+
+def test_service_period_von_bis_columns():
+    from app.recognition.fields import find_service_date
+    t = ("Sunrise GmbH\nRechnungsdatum 07.01.2025\nBeschreibung  Von  Bis  Betrag\n"
+         "Internet  01.01.25  31.12.25  600.00\nTV  01.01.25  31.12.25  300.00\n"
+         "Festnetz  15.01.25  31.12.25  41.85\nTotal CHF 1441.85\nZahlbar bis 06.02.2025")
+    f = find_service_date(t)
+    assert f.value == "2025-01-01/2025-12-31" and f.hint == "Spalten Von/Bis"
+    assert find_service_date("Rechnungsdatum 07.01.2025  Fällig 06.02.2025  0.00") is None
+
+
+def test_supplier_settings_file(tmp_path):
+    import json
+    from app.storage.folders import load_supplier_settings
+    p = tmp_path / "lieferanten.json"
+    assert load_supplier_settings(p) == {} and p.exists()
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data["Swisscom"] = {"typ_unterordner": True}
+    p.write_text(json.dumps(data), encoding="utf-8")
+    assert load_supplier_settings(p) == {"Swisscom": {"typ_unterordner": True}}
+
+
+# ---------- Pruefskript ----------
+def test_pruefen_end_to_end(tmp_path, capsys):
+    import csv as _csv
+    from app.cli import main as cli
+    from app.pruefen import main as pruefen, read_csv, same
+    src = tmp_path / "pdfs"
+    src.mkdir()
+    make_pdf(src / "sbb.pdf", ["SBB AG\nRechnung\nRechnungsnummer: 2026-555\nRechnungsdatum: 01.12.2026\n"
+                               "1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"])
+    make_pdf(src / "zwei.pdf", [inv("Strom AG", "S-1", 1, 1), inv("Handy GmbH", "H-9", 1, 1)])
+    out = tmp_path / "soll.csv"
+    cli([str(src), "--no-ocr", "--kurz", "--csv", str(out)])
+    capsys.readouterr()
+
+    # unveraendert -> alles richtig
+    assert pruefen([str(out), "--no-ocr"]) == 0
+    assert "Keine Abweichungen" in capsys.readouterr().out
+
+    # wie Excel: ANSI, ohne ="...", Betrag mit Komma, Datum anders geschrieben; zwei Werte korrigiert
+    rows = read_csv(out)
+    rows[0]["Betrag"] = "190,00"
+    rows[0]["Datum"] = "01.12.2026"
+    rows[0]["Leistung"] = "Halbtax Abo 2. Klasse"          # Korrektur -> Abweichung
+    rows[1]["Lieferant"] = "*"                              # egal
+    rows[2]["Seiten"] = "1-2"                               # Aufteilung falsch: eigentlich ein Dokument
+    del rows[1]
+    soll = tmp_path / "korrigiert.csv"
+    with open(soll, "w", newline="", encoding="cp1252") as fh:
+        w = _csv.DictWriter(fh, fieldnames=list(rows[0]), delimiter=";")
+        w.writeheader()
+        w.writerows(rows)
+    bericht = tmp_path / "fehler.csv"
+    assert pruefen([str(soll), "--no-ocr", "--pdf-ordner", str(src), "--bericht", str(bericht)]) == 1
+    text = capsys.readouterr().out
+    assert "Halbtax Abo 2. Klasse" in text and "Seiten (Aufteilung)" in text
+    fehler = list(_csv.DictReader(open(bericht, encoding="utf-8-sig"), delimiter=";"))
+    assert {f["Feld"] for f in fehler} == {"Leistung", "Seiten (Aufteilung)"}
+    # zweiter Lauf zeigt Vergleich mit vorher
+    pruefen([str(soll), "--no-ocr", "--pdf-ordner", str(src)])
+    assert "vorher" in capsys.readouterr().out
+
+    # Vergleichsregeln
+    assert same("Betrag", "1'441.85", "1441.85") and same("Datum", "01.12.2026", "2026.12.01")
+    assert same("Leistungsdatum", "01.12.26 - 31.12.26", "2026.12.01-2026.12.31")
+    assert same("Lieferant", "Sunrise GmbH", "Sunrise") and not same("Lieferant", "CSS", "Apotheke")
+    assert not same("Leistung", "", "Internet")
+
+
+# ---------- Paket 1 (echte Dokumente, hier als Nachbau) ----------
+FOLDERS = ["ASGA Pensionskasse", "CSS Versicherung", "Fidelity Investments Luxembourg S.A", "Joy Baden",
+           "Turgi", "Wissen", "Martin Zürcher", "TCS", "Touring club schweiz", "tecTake", "Enter Air",
+           "Felix Emmenegger AG", "Garage Felix Emmenegger AG", "Gross AG", "Migros", "Stadt Aarau",
+           "Bänziger + Zollinger GMBH"]
+
+
+def test_letter_lines_skip_recipient_and_franking():
+    from app.recognition.supplier import letter_lines
+    t = "asga Rosenbergstrasse 16\nCH-9001  Post CH AG\nP.P. St. Gallen  B -ECONOMY\nHerr\nMarkus Muster\nWeg 1\n5300 Turgi\nText"
+    assert letter_lines(t) == ["asga Rosenbergstrasse 16", "Text"]
+
+
+def test_supplier_from_existing_folders():
+    from app.recognition.supplier import find_supplier
+    own = ["Markus Zürcher"]
+    # Logo-Wort in den ersten Zeilen -> bestehender Ordner, auch gegen Arbeitgeber mit Rechtsform in der Tabelle
+    t = ("asga\nd pensionskasse\nVorsorgeausweis\nHerr\nMarkus Zürcher\nBaumgartenweg 1\n5300 Turgi\n"
+         "Gross Generalunternehmung AG  Mitglied-Nummer  AA 55732")
+    assert find_supplier([t], FOLDERS, own_names=own).folder == "ASGA Pensionskasse"
+    t = "Fidelity Funds\nSociete d'Investissement\n2a rue Albert\nHerrn Markus Zürcher\nBaumgartenweg 1\nCH-5300 Turgi"
+    assert find_supplier([t], FOLDERS, own_names=own).folder == "Fidelity Investments Luxembourg S.A"
+    # Webadresse -> Ordner
+    t = "CSS  Ihr direkter Kontakt\nwww.css.ch\nHerr\nMarkus Zürcher\n1  Markus Zürcher\nApotheke am Wasserschloss AG, Gebenstorf"
+    assert find_supplier([t], FOLDERS, own_names=own).folder == "CSS Versicherung"
+    # Ortsname nach PLZ und kurzes erstes Ordnerwort zaehlen nicht ('Joy Baden', 'Stadt Aarau', 'Turgi')
+    t = "CSS\nAgentur Baden\nMellingerstrasse 18\n5400 Baden\nwww.css.ch"
+    assert find_supplier([t], FOLDERS).folder == "CSS Versicherung"
+    t = ("STEUERAMT DES KANTONS AARGAU\nSektion Bezug 5001 Aarau\nHerr\nMarkus Zürcher\nBaumgartenweg 1\n5300 Turgi\n"
+         "Wissen Sie schon, dass Sie online bezahlen können?")
+    g = find_supplier([t], FOLDERS, own_names=own)
+    assert g.folder not in ("Stadt Aarau", "Turgi", "Wissen")
+    # 'enter' darf nicht in '...center.ch' gefunden werden
+    t = "Geplante Stromabschaltung\nText\nzollinger@elektroberatungscenter.ch"
+    g = find_supplier([t], FOLDERS)
+    assert g is None or g.folder != "Enter Air"
+    # Alias aus lieferanten.json
+    g = find_supplier([t], FOLDERS, aliases={"Elektroberatungscenter": "Bänziger + Zollinger GMBH"})
+    assert g.folder == "Bänziger + Zollinger GMBH"
+    # nur Rechtsform ist kein Name
+    from app.recognition.supplier import header_org
+    assert header_org("AG/AG2\n012520799") is None
+
+
+def test_person_as_creator():
+    from app.recognition.supplier import find_person
+    assert find_person("MARKUS ZÜRCHER\nBrühlstrasse 17\n5412 Gebenstorf") == "Markus Zürcher"
+    assert find_person("Marc Jordan  38678 Clausthal-Zellerfeld  +4915256122745\nmarc@gmx.de") == "Marc Jordan"
+    assert find_person("Muster AG\nRechnung") is None
+
+
+def test_fields_from_package1():
+    from app.recognition.fields import find_amount, find_currency, find_document_number, find_service_date
+    # Label direkt vor dem Datum zaehlt, nicht die ganze Zeile
+    t = "Veranlagungsperiode:  2025  Datum:  30.10.2026\nZahlungen berücksichtigt bis 12.10.2026  4 624.00-"
+    assert find_date(t).value == "2026-10-30"
+    assert find_service_date(t).value == "2025-01-01/2025-12-31"
+    # Nummern
+    assert find_document_number("Kundennummer Leistungsempfänger:  733-04-689\n"
+                                "Abrechnungsnummer:  1 517 341 309").value == "1517341309"
+    assert find_document_number("Rechnung:  54816180\nReferenz-Nr:  300534031").value == "54816180"
+    assert find_document_number("Kontrollbericht  Nummer  47174.26.01  Seite 1 von 3").value == "47174.26.01"
+    assert find_document_number("PERSONALIENBLATT\nNr. B2610101322618-01 (10.10.2026)").value == "B2610101322618-01"
+    assert find_document_number("Kopf\n" * 20 + "Superpunkte für Supercard Nummer 2501 64XX") is None
+    # Betrag: was Sie bezahlen; Tausender mit Komma
+    assert find_amount("Total CHF  32.85  3.30\nSie bezahlen CHF  3.30").value == "3.30"
+    assert find_amount("Total inkl. MwSt.  CHF  2,137.50").value == "2137.50"
+    # Waehrung ausdruecklich genannt
+    assert find_currency("Kreditkartenabrechnung in CHF\nHotel 120.00 EUR\nRestaurant 30.00 EUR").value == "CHF"
+    # Von/Bis-Spalten, Zeile endet mit MwSt-Satz
+    t = ("Position  Anzahl Einheit Von  Bis  Preis (CHF) Total MWST\n"
+         "3-in-1 Kabelanschluss  3.00 monatlich 01.01.2025 31.12.2025  34.71 1'249.56  8.1 %")
+    assert find_service_date(t).value == "2025-01-01/2025-12-31"
+
+
+def test_doctype_package1():
+    from app.recognition.doctype import DEFAULT_DOCTYPES as D, find_doctype
+    p1 = "Migrol AG\nNummer 20734751\nAuftragsbestätigung\nSehr geehrter Herr\nHeizöl 1,500 L\nTotal inkl. MwSt. CHF 2,137.50"
+    agb = "\nAllgemeine Geschäftsbedingungen\nGeltungsbereich\nHaftung\nGerichtsstand\nVertrag\nMahnung\n" * 3
+    assert find_doctype(p1 + agb, D, first_page=p1).name == "Auftragsbestätigung"
+    letter = "MIGROS\nHerr\nMarkus\nZürich, Anfang November 2026\nEine starke Migros\nSehr geehrter Herr Zürcher\nText"
+    assert find_doctype(letter, D).name == "Infoschreiben"
+    t = ("asga pensionskasse\nOptimierung Ihrer Altersvorsorge\nSehr geehrter Herr\nAuf Ihrem Vorsorgeausweis sehen Sie\n"
+         "Das Formular finden Sie unter www.asga.ch")
+    assert find_doctype(t, D).name == "Infoschreiben"
+    tcs = ("Touring Club Schweiz\nIhre TCS-Mitgliedschaftsrechnung\nWir senden Ihnen Ihren neuen Mitgliederausweis\n"
+           "Gültig bis 31.12.2027\nRechnungsnummer 50015276778")
+    assert find_doctype(tcs, D).name == "Rechnung"
+    for text, typ in {"Führerausweis-Permis de conduire\n1. Muster\n3. 11.10.1972": "Ausweis",
+                      "GUTSCHEIN\nEin VR-Erlebnis": "Gutschein",
+                      "netvoip\nVollmacht für Rufnummernportierung\nKündigung des Telefondienstes": "Formular",
+                      "Kontrollbericht  Nummer 47174.26.01\nMängel": "Bericht",
+                      "ASSEMBLY/MONTAGE/ASSEMBLAGE\nSTÜCKLISTE/PARTS LIST": "Anleitung"}.items():
+        assert find_doctype(text, D).name == typ, text
+
+
+def test_split_continues_mid_sentence(tmp_path):
+    a = "Fidelity Funds\nwww.fidelity.lu\nSehr geehrte Anteilinhaber\n" + "Text " * 30
+    b = "und ihre Stimme abzugeben. Weitere Angaben\nwww.fil.com\n" + "Text " * 30
+    pdf = tmp_path / "f.pdf"
+    make_pdf(pdf, [a, b])
+    assert len(propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))) == 1
+
+
+def test_category_and_service_package1():
+    from app.recognition.category import DEFAULT_CATEGORIES as C, find_category
+    from app.recognition.service import find_service
+    t = ("EMMENEGGER  BMW Service\nWerkstatt Rechnung\nKontrollschild AG 325463\nKW: Tacho ers.\n"
+         "6211280  Instrumentenkombination aus- und einbauen und Diagnose  282.06")
+    c = find_category(t, "Felix Emmenegger AG", C)
+    assert c.name == "Auto Reparatur" and find_service(t, c, C).name == "Tachoersatz"
+    p1 = "Migrol AG\nAuftragsbestätigung\nHeizöl Greenlife 1,500 L  2,137.50\nLieferung ab 03.12.2026"
+    rest = "\nAGB: Lieferung von Pellets, Bestellung, Versand, Lieferschein, Menge\n"
+    c = find_category(p1 + rest, "Migrol AG", C, first_page=p1)
+    assert c.name == "Heizung & Gas" and find_service(p1 + rest, c, C, first_page=p1).name == "Heizöl"
+    t = "Rechnung\nInternet, Festnetz und TV  71.45"
+    assert find_service(t, find_category(t, "", C), C).name == "Internet + TV + Festnetz"
+    t = "Bilder auf Internetseiten, Social Media, Broschüren"
+    assert find_category(t, "", C) is None
+    t = "asga pensionskasse\nVorsorgeausweis\nAltersguthaben\nGross Generalunternehmung AG  Mitglied-Nummer"
+    c = find_category(t, "ASGA Pensionskasse", C)
+    assert c.name == "Vorsorge" and find_service(t, c, C, "2026").name == "Vorsorgeausweis 2026"
+    # Jahr aus dem Leistungszeitraum (TCS 2027), nicht aus dem Rechnungsdatum (2026)
+    t = "TCS Mitgliedschaft Motorisiert  99.00\nMitgliederbeitrag"
+    c = find_category(t, "TCS", C)
+    assert find_service(t, c, C, "2027").name == "Mitgliederbeitrag 2027"
+
+
+def test_categories_v4_upgrade_keeps_year_off_bundessteuer(tmp_path):
+    import json
+    from app.recognition.category import _HISTORY_DIR, load_categories
+    v4 = json.loads((_HISTORY_DIR / "kategorien_v4.json").read_text(encoding="utf-8"))
+    v4["_version"] = 4
+    p = tmp_path / "kategorien.json"
+    p.write_text(json.dumps(v4, ensure_ascii=False), encoding="utf-8")
+    cats = load_categories(p)
+    assert "Direkte Bundessteuer" in cats["Steuern"]["leistungen"] and "Vorsorge" in cats
+
+
+def test_pruefen_alternatives_and_folder():
+    from app.pruefen import same
+    assert same("Lieferant", "TCS|Touring club schweiz", "Touring Club Schweiz")
+    assert same("Zielordner", "TCS|Touring club schweiz", "TCS") and not same("Zielordner", "TCS", "Migros")
+
+
+def test_no_ablage_means_folder_state_unknown():
+    from app.storage.naming import NamePlanner, build_values, make_target
+    t = NamePlanner(None).reserve(make_target(build_values(supplier="X", doctype="Rechnung"), Settings()))
+    assert t.new_folders is None
+
+
+# ---------- Paket 2 (Nachbau) ----------
+def test_fields_package2():
+    from app.recognition.fields import find_amount, find_document_number, find_invoice_number, find_service_date
+    assert find_invoice_number("Rechnung RE-05194  Seite 1 von 2").value == "RE-05194"
+    assert find_invoice_number("Rechnung 4051009  Seite 1 / 2").value == "4051009"
+    assert find_invoice_number("Rechnung vom 12.03.2026") is None
+    assert find_invoice_number("P.P. CH-7324 Vilters  Rechnungs-Nr:\n28581621 / 2025").value == "28581621"
+    assert find_invoice_number("Rechnungsnr.  Debitornr.\n3457437  DEB18970").value == "3457437"
+    assert find_invoice_number("Mahnung  Debitorennr.\nRMAHN010241  DEB18970").value == "RMAHN010241"
+    assert find_document_number("Policennummer\n3649041").value == "3649041"
+    assert find_document_number("Police 1514997  BMW 325i").value == "1514997"
+    assert find_amount("Total  281.05\nZzgL MWST 8.10%  22.77\n303.80 11:40:15\nBetrag inkl. MWST").value == "303.80"
+    assert find_amount("Rechnungsbetrag CHF 32.85\nBetrag  Franchise Selbstbehalt Sie bezahlen\n"
+                       "Sie bezahlen CHF 3.30").value == "3.30"
+    assert find_date("Rechnung 2026.1552 / 11383.00  Wettingen, 30.06.2026 / lke\nAusgeführt  25.06.2026").value \
+        == "2026-06-30"
+    assert find_service_date("Ausgeführt  25.06.2026").value == "2026-06-25"
+    assert find_date("Interne Referenz:  Datum:\nHerr  9813298179  02.09.2025").value == "2025-09-02"
+    assert find_date("Datum  Anz.  Beschreibung\n15.09.2026  1  x  Arbeit  350.00\nMellingen, 16. September 2026") \
+        .value == "2026-09-16"
+    assert find_service_date("IHRE RECHNUNG  vom 01.01.2026 bis 30.06.2026").value == "2026-01-01/2026-06-30"
+    t = ("Pos Anzahl  Datum  Bezeichnung\n1  6  13.05.2026 Massagetechniken, pro 5 Minuten  11.68  70.08\n"
+         "9  6  17.08.2026 Massagetechniken, pro 5 Minuten  11.68  70.08")
+    assert find_service_date(t).value == "2026-05-13/2026-08-17"
+    assert find_service_date("Details Steuerveranlagung 2025\n01.01.2025 - 31.12.2025  Markus").value \
+        == "2025-01-01/2025-12-31"
+
+
+def test_letter_spaced_title():
+    from app.pdf.reader import _join_spaced
+    assert _join_spaced("PROVISORISCHE S T E U E R R E C H N U N G 2026") == "PROVISORISCHE STEUERRECHNUNG 2026"
+    assert _join_spaced("A B Muster") == "A B Muster"
+
+
+def test_supplier_package2():
+    from app.recognition.supplier import find_supplier
+    F = FOLDERS + ["yallo", "Sunrise", "smile", "Brack.ch", "Immobilie Baumgartenweg 1 Turgi", "swiss-parfum.ch",
+                   "Regionalwerke Baden", "Dr. B. Hollinger"]
+    own = ["Markus Zürcher"]
+    # Marke mit eigenem Ordner schlaegt die Fusszeile der Mutterfirma
+    t = ("Rechnungsnummer  2009421608\nwww.yallo.ch/kontakt\nc/o Sunrise GmbH  Postfach\nHerr\nMarkus Zürcher\n"
+         "Weg 1\n5300 Turgi\nRechtlicher Sitz: Sunrise GmbH, Thurgauerstrasse 101B")
+    assert find_supplier([t], F, own_names=own).folder == "yallo"
+    # eigene Adresse ohne 'Herr' davor ist kein Ordner; 'smile.direct' passt zu 'smile'
+    t = ("Brz. 2026.09.21\nMarkus Zürcher\nBaumgartenweg 1\n5300 Turgi\nPrämienrechnung\n"
+         "Empfangsschein  Zahlteil  Konto / Zahlbar an\nCH92 3000 0001 1635 9460 7\n"
+         "Konto / Zahlbar an  smile.direct versicherungen\nCH92 3000 0001 1635 9460 7  Zürichstrasse 130\n")
+    assert find_supplier([t], F, own_names=own).folder == "smile"
+    assert find_supplier(["Bestellung\nBrack AG, Hintermättlistrasse 3, 5506 Mägenwil"], F).folder == "Brack.ch"
+    # 'swiss' allein verbindet keine Webadresse mit einem Ordner
+    g = find_supplier(["Rizatriptan\nMepha Pharma AG\nhttps://swissmedicinfo-pro.ch/showText"], F)
+    assert g.folder != "swiss-parfum.ch"
+    # Rechnungsstelle ist nicht der Ersteller
+    t = ("Elektrizität Wasser Neuenhof ewn, Zürcherstrasse 107, CH-5432 Neuenhof\nCHE-430.141.802 MWST\n"
+         "Rechnungsstelle: Regionalwerke AG Baden, Haselstrasse 15, CH-5401 Baden\nRechnungsnummer 558596\n"
+         "info@regionalwerke.ch")
+    g = find_supplier([t], F)
+    assert g.name == "Elektrizität Wasser Neuenhof ewn" and g.folder is None
+    # RechnungsstellerIn (Patientenkopie)
+    t = ("Patientenkopie der TP-Rechnung\nRechnungsstellerIn\nDr. med. B. Hollinger\nAllgemeine Medizin FMH\n"
+         "zbb@hin.ch")
+    assert find_supplier([t], F).folder == "Dr. B. Hollinger"
+    # Logo zweigeteilt: der laengere Name gewinnt
+    from app.recognition.supplier import header_org
+    assert header_org("XS I Leibundgut\nHaushaltapparate AG\nLeibundgut Haushaltapparate AG, Seetalstrasse 3") \
+        == "Leibundgut Haushaltapparate AG"
+
+
+def test_subject_as_service():
+    from app.recognition.service import find_service, find_subject
+    p = ("Leibundgut Haushaltapparate AG, Seetalstrasse 3, 5706 Boniswil\nHerr\nMarkus Zürcher\nWeg 1\n5300 Turgi\n"
+         "Rechnung RE-05194  Seite 1 von 2\nWäschetrockner repariert, Zürcherstrasse 54 / Neuenhof\n"
+         "Datum:  13.11.2026\nSehr geehrte Damen und Herren")
+    assert find_subject(p, "RE-05194") == "Wäschetrockner repariert"
+    p = ("Mellingen, 16. September 2026\nRECHNUNG  Nr. 26-38394  CHE-109.853.676  MWST\nRef-Nr.  553 611\n"
+         "Kontrolle der elektrischen Hausinstallationen\nLiegenschaft:  Baumgartenweg 1, 5300 Turgi")
+    s = find_service(p, None, {}, first_page=p, doc_number="26-38394")
+    assert s.name == "Kontrolle der elektrischen Hausinstallationen" and s.source == "Betreff"
+    p = "asga\nSt. Gallen, 16. September 2026\nOptimierung Ihrer Altersvorsorge\nSehr geehrter Herr Zürcher\nText"
+    assert find_subject(p) == "Optimierung Ihrer Altersvorsorge"
+
+
+def test_doctype_package2():
+    from app.recognition.doctype import DEFAULT_DOCTYPES as D, find_doctype
+    p1 = ("SBB Contact Center\nBern, 08.12.2026\nDie automatische Verlängerung Ihres Halbtax steht bevor.\n"
+          "Guten Tag\nbitten wir Sie, die beiliegende Rechnung zu bezahlen\n" + "Text\n" * 10 +
+          "Ihr Abo bis spätestens 04.01.2027 zu kündigen. ohne Ihre rechtzeitige Kündigung\n")
+    p2 = "Rechnungsnr.  4017373235\nHalbtax mit Treuerabatt\nRechnungsbetrag  CHF 175.00"
+    assert find_doctype(p1 + p2, D, first_page=p1).name == "Rechnung"
+    t = "Prämienrechnung\nPolice 1514997  BMW 325i\nRechnungsperiode 14.11.2026 - 13.11.2027\nOffener Betrag  CHF 931.70"
+    assert find_doctype(t, D).name == "Rechnung"
+    t = "Elcotherm AG\nVERTRAGSRECHNUNG\nRechnungs-Nr:\n28581621 / 2025\nWartungsvertragsnummer:\nTotal CHF 802.20"
+    assert find_doctype(t, D).name == "Rechnung"
+    t = "Smart Meter - Umstellung\nDie Rechnungsstellung erfolgt per Stichtag\nStromabrechnung wird einfacher"
+    assert find_doctype(t, D).name != "Rechnung"
+    t = "Rizatriptan-Mepha oro\nMepha Pharma AG\nZusammensetzung\nWirkstoffe\nHilfsstoffe\nDosierung/Anwendung"
+    assert find_doctype(t, D).name == "Anleitung"
+
+
+def test_split_package2(tmp_path):
+    from app.pdf.splitter import boundary_scores
+    def scores(pages):
+        pdf = tmp_path / "x.pdf"
+        make_pdf(pdf, pages)
+        return [s for _, s, _ in boundary_scores(read_pdf(pdf, Settings.load(), use_ocr=False))]
+    # 'Seite 2/4' ohne Seitenzahl auf Seite 1
+    assert scores(["EWN\nRechnungsnummer 558596\nIBAN CH14 3076 1645 5364 3200 1\n" + "x " * 30,
+                   "Objekt: Allgemein  Seite 2/4\nwww.regionalwerke.ch\n" + "x " * 30])[0] < 0.5
+    # Mahnung mit Kopie der Rechnung
+    assert scores(["Mahnung\nRMAHN010241\nRech. 3457437 / Markus  660.05\n" + "x " * 30,
+                   "Werkstatt Rechnung\nRechnungsnr.  Debitornr.\n3457437  DEB18970\nSeite 1/2\nwww.other.ch\n"
+                   + "x " * 30])[0] < 0.5
+    # Labor-Lieferschein an die Praxis = Beilage
+    assert scores(["Zahnärzte am Stadtturm GmbH\nRechnung Nr. 226078048\nwww.zahngeld.ch\n" + "x " * 30,
+                   "CERA-TECH AG\nPraxis\nZahnärzte am Stadtturm\nLieferschein  Beleg-Nr. 11300109\nwww.cera.ch\n"
+                   + "x " * 30])[0] < 0.5
+    # gemeinsame Referenznummer
+    assert scores(["Steuerkommission Baden\nAdr-Nr.: 2136.2166.06\nDEFINITIVE STEUERVERANLAGUNG 2025\n" + "x " * 30,
+                   "Stadt Baden Steuern  Seite 1 von 3\nDetails Steuerveranlagung 2025  2136.2166.06\n" + "x " * 30])[0] < 0.5
+    # zwei verschiedene Rechnungen desselben Absenders werden weiter getrennt
+    assert scores([inv("Sunrise GmbH", "1651664124", 1, 1), inv("Sunrise GmbH", "1658073649", 1, 1)])[0] >= 0.5
