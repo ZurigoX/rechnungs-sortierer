@@ -104,3 +104,34 @@ def test_written_date_beats_bare_numeric_date():
     assert find_date(text + "\nRechnungsdatum: 03.12.2026").value == "2026-12-03"
     # Periodenzeilen zaehlen nicht
     assert find_date("Rechnungsperiode: 01.11.2026 - 30.11.2026") .confidence < 0.2
+
+
+SLIP = ("Empfangsschein\nKonto / Zahlbar an\nCH63 3000 0008 3000 5691 6\nSBB AG\n"
+        "Zahlbar durch\nWaehrung Betrag\nCHF 175.00\nAnnahmestelle\n"
+        "Zahlteil\nZahlbar bis 13. Dezember 2026\n")
+LETTER = ("SBB AG\nKundenservice\nPostfach\n3000 Bern\nBern, 08.12.2026\n"
+          "Ihr Abonnement. Den Einzahlungsschein finden Sie anbei.\n" + "Text " * 10)
+INVOICE = ("SBB AG\nKundenservice\nPostfach\n3000 Bern\nRechnungsnummer: 4017373235\n"
+           "Rechnungsbetrag CHF 175.00\nSeite 1 von 1\n" + "Text " * 10)
+
+
+def test_payment_slip_detection():
+    from app.recognition.pagetypes import is_payment_slip
+    assert is_payment_slip(SLIP)
+    assert not is_payment_slip(LETTER)      # erwaehnt nur das Wort
+    assert not is_payment_slip(INVOICE)
+
+
+def test_letter_invoice_slip_is_one_document(tmp_path):
+    pdf = tmp_path / "bundle.pdf"
+    make_pdf(pdf, [LETTER, INVOICE, SLIP])
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert [(s.page_from, s.page_to) for s in segs] == [(1, 3)]
+
+
+def test_due_date_on_slip_is_ignored_for_document_date():
+    from app.recognition.fields import extract_all
+    main = LETTER + "\n" + INVOICE
+    res = extract_all(main + "\n" + SLIP, date_text=main)
+    assert res["Datum"].value == "2026-12-08"
+    assert res["Betrag"].value == "175.00"

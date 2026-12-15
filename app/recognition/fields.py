@@ -190,11 +190,12 @@ def find_ibans(text: str) -> list[str]:
     return sorted({m.group(0).replace(" ", "") for m in _IBAN_RE.finditer(text)})
 
 
-def extract_all(text: str) -> dict[str, Found]:
+def extract_all(text: str, date_text: str | None = None) -> dict[str, Found]:
+    """date_text: Text ohne Zahlschein-Seiten (dort stehen Faelligkeitsdaten)."""
     out: dict[str, Found] = {}
     for key, fn in (("Datum", find_date), ("Rechnungsnummer", find_invoice_number),
                     ("Betrag", find_amount), ("Waehrung", find_currency)):
-        f = fn(text)
+        f = fn(date_text if key == "Datum" and date_text is not None else text)
         if f:
             out[key] = f
     return out

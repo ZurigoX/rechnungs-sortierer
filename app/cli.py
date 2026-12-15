@@ -8,6 +8,7 @@ from pathlib import Path
 from app.pdf.reader import PdfProblem, read_pdf
 from app.pdf.splitter import propose_segments
 from app.recognition.fields import extract_all, find_ibans
+from app.recognition.pagetypes import is_payment_slip
 from app.settings import Settings
 
 
@@ -38,10 +39,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nVorgeschlagene Dokumente: {len(segments)}")
     by_no = {p.number: p for p in pages}
     for i, seg in enumerate(segments, 1):
-        text = "\n".join(by_no[n].text for n in range(seg.page_from, seg.page_to + 1))
+        seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
+        text = "\n".join(p.text for p in seg_pages)
+        slips = [p.number for p in seg_pages if is_payment_slip(p.text)]
+        main_text = "\n".join(p.text for p in seg_pages if p.number not in slips) or text
         print(f"\n--- Dokument {i}: Seiten {seg.page_from}-{seg.page_to} "
               f"(Trennsicherheit {seg.confidence:.0%}: {', '.join(seg.reasons)})")
-        fields = extract_all(text)
+        if slips:
+            print(f"  Zahlschein-Seiten: {', '.join(map(str, slips))} (nicht fuers Datum genutzt)")
+        fields = extract_all(text, date_text=main_text)
         for key in ("Datum", "Rechnungsnummer", "Betrag", "Waehrung"):
             f = fields.get(key)
             print(f"  {key:16s}: " + (f"{f.display or f.value}  (Sicherheit {f.confidence:.0%}, via '{f.hint}')"
