@@ -1595,3 +1595,374 @@ def test_recipient_with_several_addresses(tmp_path, monkeypatch):
     st = Settings.load()
     st.profile["Alt"] = {"empfaenger": [{"name": "X Y", "ablage": "C", "adresse": "Weg 1, 1000 Ort"}]}
     assert load_profiles(st)["Alt"].empfaenger[0].adressen == ["Weg 1, 1000 Ort"]
+
+
+def test_undo_with_open_and_changed_files(tmp_path, monkeypatch):
+    """Rueckgaengig, waehrend eine abgelegte Datei geoeffnet ist (Windows sperrt sie) bzw. veraendert wurde."""
+    from pathlib import Path as _P
+    from app.storage.writer import Writer, undo
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    src = tmp_path / "in.pdf"
+    make_pdf(src, ["Muster AG\nRechnung 1", "Muster AG\nRechnung 2"])
+    w = Writer(tmp_path / "ablage")
+    a = w.file(src, 1, 1, ["Muster"], "a.pdf").path
+    b = w.file(src, 2, 2, ["Muster"], "b.pdf").path
+    b.write_bytes(b.read_bytes() + b"\n% Notiz")                 # b veraendert
+    real_unlink = _P.unlink
+    locked = {a}
+    def fake_unlink(self, *x, **k):
+        if self in locked:
+            raise PermissionError(32, "wird von einem anderen Prozess verwendet")
+        return real_unlink(self, *x, **k)
+    monkeypatch.setattr(_P, "unlink", fake_unlink)
+    # 1) ohne Rueckfrage: nichts stuerzt ab, a uebersprungen, b behalten
+    msgs = undo(w.protocol)
+    assert a.exists() and b.exists() and any(m.startswith("UNVOLLSTAENDIG") for m in msgs)
+    # 2) mit Rueckfrage: Benutzer schliesst die Datei und bestaetigt das Loeschen der veraenderten
+    asked = []
+    def ask(kind, path):
+        asked.append(kind)
+        if kind == "gesperrt":
+            locked.clear()                                       # "Datei geschlossen"
+            return "w"
+        return "j"
+    msgs = undo(w.protocol, ask=ask)
+    assert not a.exists() and not b.exists() and asked == ["gesperrt", "veraendert"]
+    assert not any(m.startswith("UNVOLLSTAENDIG") for m in msgs)
+    # 3) nochmals: nichts mehr offen, keine Fehler
+    assert not any(m.startswith(("UNVOLLSTAENDIG", "FEHLER")) for m in undo(w.protocol))
+
+
+# ---------------------------------------------------------------- Positionstabellen
+def _table_pdf(path):
+    doc = fitz.open()
+    p = doc.new_page()
+    def row(y, cells):
+        for x, t in cells:
+            p.insert_text((x, y), t, fontsize=10)
+    row(60, [(50, "Muster AG")])
+    row(80, [(50, "Rechnung Nr. 4711")])
+    row(120, [(50, "Pos"), (80, "Bezeichnung"), (300, "Menge"), (360, "Preis"), (450, "Betrag")])
+    row(140, [(50, "1"), (80, "Heizungsservice inkl."), (310, "1"), (360, "180.00"), (450, "180.00")])
+    row(152, [(80, "Brennerkontrolle und Reinigung")])
+    row(170, [(50, "2"), (80, "Kleinmaterial"), (310, "3"), (365, "12.50"), (455, "37.50")])
+    row(190, [(50, "3"), (80, "Fahrspesen Pauschale"), (310, "1"), (365, "45.00"), (455, "45.00")])
+    row(215, [(300, "Total CHF"), (450, "262.50")])
+    doc.save(str(path))
+    doc.close()
+
+
+def test_position_table_auto(tmp_path):
+    from app.pdf.tables import page_words, auto_table, extract_table
+    pdf = tmp_path / "t.pdf"
+    _table_pdf(pdf)
+    words = page_words(pdf, 1, use_ocr=False)
+    t = auto_table(words)
+    assert t.header == ["Pos", "Bezeichnung", "Menge", "Preis", "Betrag"]
+    assert t.rows == [["1", "Heizungsservice inkl. Brennerkontrolle und Reinigung", "1", "180.00", "180.00"],
+                      ["2", "Kleinmaterial", "3", "12.50", "37.50"],
+                      ["3", "Fahrspesen Pauschale", "1", "45.00", "45.00"]]
+    assert t.to_tsv().splitlines()[1].split("\t")[4] == "180.00"
+    # Spaltengrenzen von Hand (wie spaeter in der Oberflaeche): Menge/Preis zusammenlegen
+    t2 = extract_table(words, t.area, [t.bounds[0], t.bounds[1], t.bounds[3]], merge_wrapped=False)
+    assert t2.rows[0][2] == "1 180.00" and len(t2.rows) == 4      # ohne Zusammenfuehren: Umbruchzeile einzeln
+
+
+def test_cli_positionen(tmp_path, capsys):
+    from app.cli import main
+    pdf = tmp_path / "t.pdf"
+    _table_pdf(pdf)
+    assert main([str(pdf), "--no-ocr", "--kurz", "--positionen"]) == 0
+    out = capsys.readouterr().out
+    assert "Positionen Dok 1 Seite 1 (3 Zeilen, 5 Spalten)" in out and "2\tKleinmaterial\t3\t12.50\t37.50" in out
+
+
+# ---------------------------------------------------------------- Sitzung (Grundlage der Oberflaeche)
+def _session_setup(tmp_path, monkeypatch):
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    abl, src = tmp_path / "Ablage", tmp_path / "Eingang"
+    (abl / "SBB").mkdir(parents=True)
+    (abl / "Swisscom").mkdir()
+    src.mkdir()
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nBaumgartenweg 1\n5300 Turgi\nRechnungsnummer: {}\n"
+           "Rechnungsdatum: 01.12.2026\n1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n")
+    make_pdf(src / "Scan 10.pdf", [sbb.format("2026-010")])
+    make_pdf(src / "Scan 2.pdf", [sbb.format("2026-002")])
+    make_pdf(src / "scan 1.pdf", [sbb.format("2026-001"), "Seite 2 von 2\nweitere Bedingungen " * 3])
+    return abl, src
+
+
+def test_session_order_edit_merge_split_file_undo(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    pdfs = s.collect(src)
+    assert [p.name for p in pdfs] == ["scan 1.pdf", "Scan 2.pdf", "Scan 10.pdf"]   # nach Namen, natuerlich
+    s.analyze(pdfs)
+    assert [d.label for d in s.docs] == ["scan 1.pdf S.1-2", "Scan 2.pdf S.1", "Scan 10.pdf S.1"]
+    d = s.docs[1]
+    assert d.values["Lieferant"] == "SBB" and d.values["Nummer"] == "2026-002"
+    assert s.target_text(d) == str(abl / "SBB" / "2026-002_2026.12.01_Halbtax-Abo.pdf")
+    # Wert aendern -> Ziel neu
+    s.set_value(1, "Leistung", "Halbtax")
+    assert s.docs[1].target.filename == "2026-002_2026.12.01_Halbtax.pdf" and s.docs[1].changed() == ["Leistung"]
+    # gleiche Namen bekommen _2 in Listenreihenfolge
+    s.set_value(2, "Nummer", "2026-002")
+    s.set_value(2, "Leistung", "Halbtax")
+    assert s.docs[2].target.filename == "2026-002_2026.12.01_Halbtax_2.pdf"
+    # zusammenfuehren ueber Dateien hinweg, dann wieder trennen
+    s.merge_with_previous(2)
+    assert len(s.docs) == 2 and s.docs[1].label == "Scan 2.pdf S.1 + Scan 10.pdf S.1"
+    assert s.docs[1].target.filename == "2026-002_2026.12.01_Halbtax.pdf"
+    s.split(1, 1)
+    assert [d.label for d in s.docs] == ["scan 1.pdf S.1-2", "Scan 2.pdf S.1", "Scan 10.pdf S.1"]
+    assert s.docs[2].values["Nummer"] == "2026-010"                 # hinterer Teil neu erkannt
+    # erneut zusammenfuehren und ablegen: ein PDF aus zwei Dateien, beide Originale archiviert
+    s.merge_with_previous(2)
+    s.docs[0].checked = s.docs[1].checked = True
+    msgs = s.file()
+    assert all(d.status == "abgelegt" for d in s.docs), msgs
+    merged = s.docs[1].path
+    assert fitz.open(str(merged)).page_count == 2
+    assert not list(src.glob("*.pdf")) and len(list((src / "_Archiv").rglob("*.pdf"))) == 3
+    # rueckgaengig: alles wieder wie vorher
+    s.undo_last()
+    assert len(list(src.glob("*.pdf"))) == 3 and not merged.exists()
+    assert all(d.status == "offen" for d in s.docs)
+    # nochmals ablegen geht (Teile gelten nach dem Rueckgaengig nicht mehr als abgelegt)
+    s.docs[1].checked = True
+    s.file()
+    assert s.docs[1].status == "abgelegt"
+
+
+def test_session_learns_supplier_alias(tmp_path, monkeypatch):
+    from app.session import Session
+    from app.storage.folders import load_supplier_settings
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    make_pdf(src / "x.pdf", ["Muster Telecom GmbH\nHerr\nMarkus Zürcher\nRechnung Nr. 55\n"
+                             "Rechnungsdatum: 02.12.2026\nTotal CHF 20.00"])
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    assert s.docs[0].values["Lieferant"] != "Swisscom"
+    s.set_value(0, "Lieferant", "Swisscom")
+    s.file([0])
+    assert s.docs[0].status == "abgelegt" and s.learned
+    assert any("Muster Telecom" in a for a in load_supplier_settings()["Swisscom"]["aliase"])
+
+
+# ---------------------------------------------------------------- Oberflaeche (ohne Bildschirm)
+def _qt():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_gui_flow(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    _table_pdf(src / "Scan 3.pdf")
+    w = MainWindow(use_ocr=False)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    assert [d.label for d in s.docs] == ["scan 1.pdf S.1-2", "Scan 2.pdf S.1", "Scan 3.pdf S.1", "Scan 10.pdf S.1"]
+    assert w.model.rowCount() == 4 and w.model.data(w.model.index(1, 4)) == "SBB"
+    # Dokument 2 auswaehlen, Leistung aendern -> Ziel und Liste aktualisiert
+    w.table.selectRow(1)
+    app.processEvents()
+    assert "Scan 2.pdf S.1" in w.lbl_page.text()
+    w.inputs["Leistung"].setText("Halbtax")
+    w._edited("Leistung")
+    assert s.docs[1].target.filename.endswith("_Halbtax.pdf") and "Halbtax.pdf" in w.lbl_target.text()
+    # zusammenfuehren mit vorherigem, Seite 2 anzeigen, wieder trennen
+    w.table.selectRow(3)
+    app.processEvents()
+    w.merge()
+    assert len(s.docs) == 3 and s.docs[2].label == "Scan 3.pdf S.1 + Scan 10.pdf S.1"
+    w.goto_page(1)
+    w.split_here()
+    assert len(s.docs) == 4
+    # Positionen der Tabellen-Rechnung: automatisch erkannt, Rolle setzen, kopieren, Vorlage merken
+    w.table.selectRow(2)
+    app.processEvents()
+    w.tabs.setCurrentWidget(w.positions)
+    p = w.positions
+    assert p.table and len(p.table.rows) == 3 and w.view.show_table
+    p._set_role(0, p_roles_index("ignorieren"))
+    assert p.tsv().splitlines()[1].startswith("Heizungsservice inkl. Brennerkontrolle")
+    p.copy()
+    assert "Kleinmaterial\t3\t12.50\t37.50" in app.clipboard().text()
+    w.inputs["Lieferant"].setCurrentText("Heizung Muster")
+    w._edited("Lieferant")
+    p.save()
+    from app.pdf.tables import load_templates
+    assert load_templates()["Heizung Muster"]["rollen"][0] == "ignorieren"
+    p.load(*s.docs[2].pages[0], "Heizung Muster", force=True)
+    assert p.table.source == "Vorlage Heizung Muster"
+    # Spaltengrenze von Hand entfernen (wie Rechtsklick)
+    p.set_bounds(p.table.bounds[1:])
+    assert len(p.table.header) == 4
+    # abhaken + ablegen, dann rueckgaengig
+    w.table.selectRow(0)
+    app.processEvents()
+    w.check_and_next()
+    assert s.docs[0].checked and w.current() == 1
+    w.check_and_next()
+    w.file_checked()
+    assert s.docs[0].status == "abgelegt" and s.docs[1].status == "abgelegt"
+    assert w.model.data(w.model.index(0, 9)) == "abgelegt"
+    w.undo()
+    assert s.docs[0].status == "offen"
+    w.close()
+
+
+def p_roles_index(name):
+    from app.pdf.tables import ROLES
+    return ROLES.index(name)
+
+
+def test_pageview_columns(tmp_path):
+    app = _qt()
+    from app.gui.pageview import PageView
+    pdf = tmp_path / "t.pdf"
+    _table_pdf(pdf)
+    v = PageView()
+    v.resize(600, 800)
+    v.show()
+    v.set_page(pdf, 1)
+    got = []
+    v.boundsChanged.connect(got.append)
+    v.set_table((50, 110, 480, 195), [68.0, 246.5], visible=True)
+    assert len(v._overlay) == 3                 # Rahmen + 2 Linien
+    # Maus: Bereich aufziehen, Linie per Klick setzen, per Rechtsklick entfernen
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt as _Qt
+    from app.gui.pageview import SCALE
+    def vp(x, y):
+        return v.mapFromScene(QPointF(x * SCALE, y * SCALE))
+    areas = []
+    v.areaChanged.connect(areas.append)
+    v.set_mode("area")
+    QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(45, 105))
+    QTest.mouseMove(v.viewport(), vp(300, 150))
+    QTest.mouseMove(v.viewport(), vp(485, 200))
+    QTest.mouseRelease(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(485, 200))
+    assert areas and abs(areas[-1][0] - 45) < 2 and abs(areas[-1][3] - 200) < 2
+    v.set_mode("columns")
+    QTest.mouseClick(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(400, 150))
+    assert got and any(abs(b - 400) < 2 for b in got[-1])
+    QTest.mouseClick(v.viewport(), _Qt.MouseButton.RightButton, pos=vp(400, 150))
+    assert not any(abs(b - 400) < 2 for b in got[-1])
+    v.set_page(None)
+    assert v._overlay == []
+
+
+def test_gui_autostart(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from app.gui.main import MainWindow
+    from app.cli import main as cli_main
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    assert cli_main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    w = MainWindow(use_ocr=False)
+    w.show()
+    w.autostart()
+    end = time.time() + 20
+    while time.time() < end and (len(w.session.docs) < 3 or (w.thread and w.thread.isRunning())):
+        app.processEvents()
+        time.sleep(0.05)
+    app.processEvents()
+    assert len(w.session.docs) == 3 and w.current() == 0
+    w.close()
+
+
+def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import QPointF, Qt as _Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow, apply_theme, light_palette
+    from app.gui.pageview import SCALE
+    from app.storage.metadata import read_xml
+    from app.storage.writer import undo
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    _table_pdf(src / "Scan 3.pdf")
+    apply_theme(app)
+    assert app.palette().color(light_palette().ColorRole.Text).name() == "#000000"
+    w = MainWindow(use_ocr=False)
+    w.resize(1400, 900)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    # Liste: Schrift immer schwarz, Werte direkt in der Liste aendern
+    m = w.model
+    assert m.data(m.index(0, 4), _Qt.ItemDataRole.ForegroundRole).color().name() == "#000000"
+    assert m.flags(m.index(1, 6)) & _Qt.ItemFlag.ItemIsEditable
+    assert m.setData(m.index(1, 6), "Halbtax Jahresabo")
+    assert s.docs[1].values["Leistung"] == "Halbtax Jahresabo" and "Halbtax Jahresabo" in s.docs[1].target.filename
+    # Wert aus dem PDF markieren: Nummer der Tabellen-Rechnung (Zeile 'Rechnung Nr. 4711' bei y=80)
+    w.table.selectRow(2)
+    app.processEvents()
+    w.start_pick("Nummer")
+    assert w.view.mode == "pick"
+    v = w.view
+    def vp(x, y):
+        return v.mapFromScene(QPointF(x * SCALE, y * SCALE))
+    QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(45, 70))
+    QTest.mouseMove(v.viewport(), vp(200, 84))
+    QTest.mouseRelease(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(200, 84))
+    assert s.docs[2].values["Nummer"] == "4711" and w.view.mode == "none"
+    m.setData(m.index(2, 6), "Heizungsservice 2026")
+    assert "Leistung" in s.docs[2].changed()
+    # Betrag aus der Total-Zeile (y=215)
+    w.start_pick("Betrag")
+    w._picked((290, 205, 490, 220))
+    assert s.docs[2].values["Betrag"] == "262.50"
+    # XML einschalten, Positionen ansehen (wird mitgespeichert), ablegen
+    w.chk_xml.setChecked(True)
+    assert Settings.load().metadaten_xml is True
+    w.tabs.setCurrentWidget(w.positions)
+    app.processEvents()
+    s.docs[2].checked = True
+    w.file_checked()
+    d = s.docs[2]
+    assert d.status == "abgelegt" and d.xml and d.xml.exists() and d.xml.with_suffix(".pdf") == d.path
+    vals = read_xml(d.xml)
+    assert vals["Nummer"] == "4711" and vals["Betrag"] == "262.50"
+    import xml.etree.ElementTree as ET
+    root = ET.parse(d.xml).getroot()
+    assert root.find("angaben/Leistung").get("geaendert") == "ja"
+    assert root.find("angaben/Leistung").text == "Heizungsservice 2026"
+    assert len(root.findall("positionen/tabelle/zeile")) == 3
+    # Rueckgaengig loescht auch die XML-Datei
+    w.undo()
+    assert not d.xml.exists() if d.xml else True
+    assert not list(abl.rglob("*.xml"))
+    w.close()
+
+
+def test_cli_writes_xml_when_switched_on(tmp_path, monkeypatch):
+    from app.cli import main
+    from app.storage.metadata import read_xml
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    assert main(["--einstellen", "xml=ja"]) == 0
+    assert main([str(src), "--no-ocr", "--kurz", "--ablegen"]) == 0
+    xmls = sorted(abl.rglob("*.xml"))
+    assert len(xmls) == 3 and all(x.with_suffix(".pdf").exists() for x in xmls)
+    assert read_xml(xmls[0])["Lieferant"] == "SBB"
+    assert main(["--rueckgaengig", "letzte"]) == 0
+    assert not list(abl.rglob("*.xml"))
+    assert main(["--einstellen", "xml=vielleicht"]) == 2

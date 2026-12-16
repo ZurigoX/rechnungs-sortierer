@@ -51,3 +51,26 @@ def supplier_aliases(supplier_settings: dict) -> dict[str, str]:
             if a:
                 out[a.rsplit(".", 1)[0] if re.fullmatch(r"[\w.-]+\.[a-z]{2,}", a) else a] = folder
     return out
+
+
+def remember_alias(folder: str, alias: str, path: Path | None = None) -> bool:
+    """Weiteren Namen eines bestehenden Lieferanten-Ordners in lieferanten.json merken.
+
+    Wird genutzt, wenn in der Pruefmaske ein erkannter Name einem Ordner zugeordnet wird.
+    Liefert True, wenn etwas neu gespeichert wurde.
+    """
+    import json
+    alias = alias.strip()
+    if not folder or not alias or alias.lower() == folder.lower():
+        return False
+    path = path or suppliers_path()
+    raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    spec = raw.get(folder) if isinstance(raw.get(folder), dict) else {}
+    aliases = list(spec.get("aliase", []))
+    if alias.lower() in {a.lower() for a in aliases}:
+        return False
+    spec["aliase"] = aliases + [alias]
+    raw[folder] = spec
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    return True

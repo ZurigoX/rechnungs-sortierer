@@ -1,0 +1,396 @@
+"""Arbeitssitzung der Oberflaeche (ohne Qt, damit testbar).
+
+Eine Sitzung liest PDFs, schlaegt Dokumente vor und haelt sie in der Reihenfolge der Verarbeitung:
+Dateien nach Namen sortiert (natuerlich: 'Scan 2' vor 'Scan 10'), darin nach Seiten. So stehen
+Blaetter, die in mehreren Scans erfasst wurden, direkt untereinander und lassen sich zusammenfuehren.
+
+Werte koennen geaendert, Dokumente zusammengefuehrt (auch ueber Dateien hinweg) oder getrennt werden;
+Zielordner und Dateiname werden danach neu berechnet. Ablegen und Rueckgaengig wie in der Kommandozeile.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app import cli
+from app.pdf.reader import PageContent, PdfProblem, read_pdf
+from app.pdf.splitter import Segment, propose_segments
+from app.profiles import resolve_profile
+from app.recognition.category import load_categories
+from app.recognition.doctype import load_doctypes
+from app.settings import Settings
+from app.storage.folders import load_supplier_settings, remember_alias, supplier_aliases
+from app.storage.metadata import row_values
+from app.storage.naming import Target, build_values, make_target, supplier_folder_name
+from app.storage.writer import Writer, undo
+
+FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Nummer", "Datum", "Leistungsdatum",
+          "Betrag", "Waehrung"]
+FILED = ("abgelegt", "bereits abgelegt", "Duplikat")
+UNSURE = 0.7          # darunter gilt ein Wert als unsicher (gelb)
+
+
+def natural_key(p: Path) -> list:
+    """'Scan 2.pdf' vor 'Scan 10.pdf', Gross-/Kleinschreibung egal."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p.name.casefold())] + [str(p).casefold()]
+
+
+@dataclass
+class Part:
+    pdf: Path
+    page_from: int
+    page_to: int
+
+    @property
+    def label(self) -> str:
+        pages = f"S.{self.page_from}" if self.page_from == self.page_to else f"S.{self.page_from}-{self.page_to}"
+        return f"{self.pdf.name} {pages}"
+
+    @property
+    def n_pages(self) -> int:
+        return self.page_to - self.page_from + 1
+
+
+@dataclass
+class Doc:
+    parts: list[Part]
+    values: dict[str, str]
+    detected: dict[str, str]
+    confidence: dict[str, float]
+    row: dict
+    target: Target | None = None
+    root: Path | None = None
+    status: str = "offen"          # offen | abgelegt | bereits abgelegt | Duplikat | Fehler
+    checked: bool = False          # in der Liste abgehakt = geprueft, zum Ablegen freigegeben
+    message: str = ""
+    path: Path | None = None
+    xml: Path | None = None
+    tables: dict = field(default_factory=dict)   # {(pdf, seite): Table} - in der Oberflaeche bearbeitet
+
+    @property
+    def filed(self) -> bool:
+        return self.status in FILED
+
+    @property
+    def pages(self) -> list[tuple[Path, int]]:
+        """Alle Seiten als (Datei, Seitennummer), in Dokument-Reihenfolge."""
+        return [(p.pdf, n) for p in self.parts for n in range(p.page_from, p.page_to + 1)]
+
+    @property
+    def label(self) -> str:
+        return " + ".join(p.label for p in self.parts)
+
+    def changed(self) -> list[str]:
+        return [k for k in FIELDS if self.values.get(k, "") != self.detected.get(k, "")]
+
+    def unsure(self) -> list[str]:
+        """Felder, die geprueft werden sollten."""
+        out = [k for k, c in self.confidence.items() if c < UNSURE and self.values.get(k) and k not in self.changed()]
+        if not self.values.get("Lieferant"):
+            out.append("Lieferant")
+        if self.values.get("Empfaenger") == "?":
+            out.append("Empfaenger")
+        return out
+
+
+def _iso(display: str) -> str:
+    m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})", display or "")
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
+
+
+class Session:
+    def __init__(self, settings: Settings | None = None, profile: str | None = None,
+                 ablage: str | Path | None = None, use_ocr: bool = True, ki_mode: str | None = None):
+        self.settings = settings or Settings.load()
+        self.profile = resolve_profile(self.settings, profile)
+        if ablage:
+            for r in self.profile.empfaenger:
+                r.ablage = str(ablage)
+        self.settings.eigene_namen = list(dict.fromkeys([*self.profile.own_names(),
+                                                         *(self.settings.eigene_namen or [])]))
+        self.use_ocr = use_ocr
+        mode = ki_mode if ki_mode is not None else (
+            self.settings.ki_modus if self.settings.ki_modus in ("auto", "immer") else "aus")
+        self.ki = cli.KiState(mode)
+        self.categories = load_categories()
+        self.doctypes = load_doctypes()
+        self.supplier_settings = load_supplier_settings()
+        self.aliases = supplier_aliases(self.supplier_settings)
+        type_folders = sorted({spec.get("ordner") or n for n, spec in self.doctypes.items()})
+        self.router = cli.Router(self.profile, self.settings, type_folders, self.supplier_settings)
+        self.docs: list[Doc] = []
+        self.pages: dict[Path, list[PageContent]] = {}
+        self.errors: list[tuple[Path, str]] = []
+        self.input_dir: Path | None = Path(self.profile.eingang) if self.profile.eingang else None
+        self.last_protocol: Path | None = None
+        self.learned: list[str] = []
+
+    # ------------------------------------------------------------ Auswahl
+    def recipients(self) -> list[str]:
+        names = [r.name for r in self.profile.empfaenger if r.name]
+        return names + ["?"] if len(names) > 1 or not names else names
+
+    def known_folders(self) -> list[str]:
+        out: set[str] = set()
+        for r in self.profile.empfaenger:
+            if r.ablage:
+                out.update(self.router.known(Path(r.ablage)))
+        return sorted(out, key=str.casefold)
+
+    def collect(self, path: str | Path, recursive: bool = False) -> list[Path]:
+        path = Path(path)
+        self.input_dir = path if path.is_dir() else path.parent
+        roots = [Path(x).resolve() for x in self.router.roots()]
+        pdfs = [p for p in cli.collect_pdfs(path, recursive)
+                if not any(rt in p.resolve().parents for rt in roots)]
+        return sorted(pdfs, key=natural_key)
+
+    # ------------------------------------------------------------ Erkennen
+    def analyze_pdf(self, pdf: Path) -> list[Doc]:
+        """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an)."""
+        pages = read_pdf(pdf, self.settings, use_ocr=self.use_ocr)
+        self.pages[pdf] = pages
+        out = []
+        for i, seg in enumerate(propose_segments(pages, self.settings.eigene_namen), 1):
+            r = self._analyze(pages, seg, i)
+            out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
+        return out
+
+    def add(self, docs: list[Doc]) -> None:
+        self.docs.extend(docs)
+        self.replan()
+
+    def analyze(self, pdfs: list[Path], progress=None) -> None:
+        for k, pdf in enumerate(pdfs, 1):
+            try:
+                self.add(self.analyze_pdf(pdf))
+            except PdfProblem as e:
+                self.errors.append((pdf, str(e)))
+            if progress:
+                progress(k, len(pdfs), pdf)
+
+    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int) -> dict:
+        return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
+                                   self.ki if self.ki.active else None, self.doctypes, None, self.aliases,
+                                   self.router, planned=False)
+
+    def _analyze_parts(self, parts: list[Part]) -> dict:
+        """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
+        virt, n = [], 0
+        for p in parts:
+            for no in range(p.page_from, p.page_to + 1):
+                n += 1
+                src = self.pages[p.pdf][no - 1]
+                virt.append(PageContent(n, src.text, src.method))
+        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1)
+
+    def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
+        single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""
+        values, conf = row_values(r, self.settings, single)
+        return Doc(parts, values, dict(values), conf, r)
+
+    # ------------------------------------------------------------ Ziel berechnen
+    def replan(self) -> None:
+        """Ziele aller noch offenen Dokumente neu berechnen (eindeutige Namen in Listen-Reihenfolge)."""
+        self.router.reset_planners()
+        for d in self.docs:
+            if not d.filed:
+                self._plan(d)
+
+    def _plan(self, d: Doc) -> None:
+        v = d.values
+        route = self.router.route_for(v.get("Empfaenger", ""))
+        spec = self.doctypes.get(v.get("Typ", ""), {})
+        supplier = v.get("Lieferant", "").strip()
+        values = build_values(
+            supplier=supplier or "Unbekannt", doctype=spec.get("ordner") or v.get("Typ", ""),
+            number=v.get("Nummer", ""), date_iso=_iso(v.get("Datum", "")), date_display=v.get("Datum", ""),
+            service=v.get("Leistung", ""), category=v.get("Leistungsart", ""),
+            service_date=v.get("Leistungsdatum", ""), amount=v.get("Betrag", ""), currency=v.get("Waehrung", ""))
+        t = make_target(values, self.settings, spec)
+        if not supplier and route.unknown_root:
+            t.folder, t.type_part = [], None
+            d.root, planner = route.unknown_root, route.unknown_planner
+        else:
+            d.root, planner = route.root, route.planner
+        d.target = planner.reserve(t) if planner else t
+
+    def target_text(self, d: Doc) -> str:
+        if not d.target:
+            return ""
+        if not d.root:
+            return d.target.relative()
+        return str(Path(d.root).joinpath(*d.target.folder, d.target.filename))
+
+    # ------------------------------------------------------------ Bearbeiten
+    def set_value(self, i: int, key: str, value: str) -> None:
+        d = self.docs[i]
+        if d.filed or d.values.get(key, "") == value:
+            return
+        d.values[key] = value.strip()
+        self.replan()
+
+    def merge_with_previous(self, i: int) -> None:
+        """Dokument i an das vorherige anhaengen (auch aus einer anderen Datei)."""
+        if i <= 0 or i >= len(self.docs):
+            raise IndexError(i)
+        prev, cur = self.docs[i - 1], self.docs[i]
+        if prev.filed or cur.filed:
+            raise ValueError("abgelegte Dokumente koennen nicht mehr zusammengefuehrt werden")
+        for p in cur.parts:
+            last = prev.parts[-1]
+            if last.pdf == p.pdf and last.page_to + 1 == p.page_from:
+                last.page_to = p.page_to                       # angrenzende Seiten derselben Datei
+            else:
+                prev.parts.append(Part(p.pdf, p.page_from, p.page_to))
+        prev.checked = False
+        del self.docs[i]
+        self.replan()
+
+    def split(self, i: int, at: int) -> None:
+        """Dokument i vor seiner Seite Nr. at (0-basiert innerhalb des Dokuments) trennen.
+
+        Der hintere Teil wird neu erkannt; der vordere behaelt seine (evtl. korrigierten) Werte.
+        """
+        d = self.docs[i]
+        pages = d.pages
+        if d.filed or not 0 < at < len(pages):
+            raise ValueError("Trennen nur innerhalb eines offenen Dokuments")
+        front, back = self._parts_of(pages[:at]), self._parts_of(pages[at:])
+        d.parts = front
+        d.checked = False
+        new = self._doc_from_row(back, self._analyze_parts(back))
+        self.docs.insert(i + 1, new)
+        self.replan()
+
+    @staticmethod
+    def _parts_of(pages: list[tuple[Path, int]]) -> list[Part]:
+        out: list[Part] = []
+        for pdf, no in pages:
+            if out and out[-1].pdf == pdf and out[-1].page_to + 1 == no:
+                out[-1].page_to = no
+            else:
+                out.append(Part(pdf, no, no))
+        return out
+
+    def reanalyze(self, i: int) -> None:
+        """Werte des Dokuments aus dem Text neu erkennen (verwirft Korrekturen)."""
+        d = self.docs[i]
+        new = self._doc_from_row(d.parts, self._analyze_parts(d.parts))
+        self.docs[i] = new
+        self.replan()
+
+    # ------------------------------------------------------------ Ablegen
+    def file(self, indices: list[int] | None = None, archive: bool = True) -> list[str]:
+        """Dokumente ablegen (Standard: alle abgehakten). Danach vollstaendig abgelegte Originale archivieren."""
+        todo = [i for i in (indices if indices is not None else range(len(self.docs)))
+                if (indices is not None or self.docs[i].checked) and not self.docs[i].filed]
+        if not todo:
+            return ["Nichts abzulegen (Dokumente zuerst abhaken)."]
+        msgs = []
+        missing = {r.ablage for r in self.profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()}
+        writer = Writer()
+        for i in todo:
+            d = self.docs[i]
+            if not d.root or not d.target:
+                d.status, d.message = "Fehler", "keine Ablage fuer diesen Empfaenger eingestellt"
+                continue
+            if str(d.root) in missing:
+                d.status, d.message = "Fehler", f"Ablage gibt es nicht: {d.root}"
+                continue
+            res = writer.file_parts([(p.pdf, p.page_from, p.page_to) for p in d.parts],
+                                    d.target.folder, d.target.filename, root=d.root)
+            d.status, d.path, d.message = res.status, res.path, res.message
+            if res.status == "abgelegt":
+                self._learn(d)
+                if self.settings.metadaten_xml:
+                    d.xml = writer.write_metadata(
+                        res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
+                        values=d.values, detected=d.detected, confidence=d.confidence, row=d.row,
+                        parts=[(p.pdf, p.page_from, p.page_to, writer._sha_of(p.pdf)) for p in d.parts],
+                        tables=[(pdf, no, t) for (pdf, no), t in d.tables.items() if t and t.rows],
+                        profile=self.profile.name)
+        for i in todo:
+            d = self.docs[i]
+            msgs.append(f"{d.label}: {d.status}" + (f" ({d.message})" if d.message else "")
+                        + (f" -> {d.path}" if d.path else ""))
+        if archive:
+            msgs += self._archive(writer)
+        self.last_protocol = writer.protocol if writer.protocol.exists() else self.last_protocol
+        self.replan()
+        return msgs
+
+    def _learn(self, d: Doc) -> None:
+        """Korrektur des Lieferanten merken: erkannter Name wird Alias des gewaehlten Ordners."""
+        sup = d.row.get("supplier")
+        chosen = d.values.get("Lieferant", "")
+        if (sup and "Lieferant" in d.changed() and chosen in self.known_folders()
+                and remember_alias(chosen, sup.detected or sup.name)):
+            self.learned.append(f"'{sup.detected or sup.name}' gehoert ab jetzt zu Ordner '{chosen}'")
+            self.supplier_settings = load_supplier_settings()
+            self.aliases = supplier_aliases(self.supplier_settings)
+
+    def archive_root(self) -> Path | None:
+        if self.profile.archiv:
+            return Path(self.profile.archiv)
+        return self.input_dir / "_Archiv" if self.input_dir else None
+
+    def _archive(self, writer: Writer) -> list[str]:
+        root = self.archive_root()
+        if root is None:
+            return []
+        msgs = []
+        for pdf in list(self.pages):
+            docs = [d for d in self.docs if any(p.pdf == pdf for p in d.parts)]
+            if not pdf.exists() or not docs or not all(d.filed for d in docs):
+                continue
+            res = writer.archive(pdf, root)
+            msgs.append(f"Original {pdf.name}: {res.status}" + (f" -> {res.path}" if res.path else "")
+                        + (f" ({res.message})" if res.message else ""))
+        return msgs
+
+    def undo_last(self, ask=None) -> list[str]:
+        if not self.last_protocol:
+            return ["In dieser Sitzung wurde noch nichts abgelegt."]
+        msgs = undo(self.last_protocol, ask=ask)
+        for d in self.docs:
+            if d.status == "abgelegt" and d.path and not d.path.exists():
+                d.status, d.path, d.xml, d.message = "offen", None, None, "rueckgaengig gemacht"
+        self.replan()
+        return msgs
+
+
+# ---------------------------------------------------------------- Wert aus markiertem PDF-Bereich
+def normalize_value(key: str, text: str) -> str:
+    """Markierten Text passend zum Feld aufbereiten (Datum jjjj.mm.tt, Betrag 1234.50, ...)."""
+    from app.recognition.fields import _range_from_line, dates_in_line, format_date, parse_amount
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if not text:
+        return ""
+    if key == "Datum":
+        d = dates_in_line(text)
+        return format_date(d[0][1]) if d else text
+    if key == "Leistungsdatum":
+        r = _range_from_line(text)
+        if r:
+            a, b = r
+            return format_date(f"{a}/{b}" if b else a)
+        return text
+    if key == "Betrag":
+        nums = [m.group(0) for m in re.finditer(r"-?\d[\d'’ ]*(?:[.,]\d{1,2})?", text)]
+        vals = [v for v in (parse_amount(n.strip()) for n in nums) if v is not None]
+        return f"{vals[-1]:.2f}" if vals else text
+    if key == "Waehrung":
+        m = re.search(r"\b(CHF|EUR|USD|GBP|Fr\.?|SFr\.?)", text, re.I)
+        if m:
+            c = m.group(1).upper().rstrip(".")
+            return "CHF" if c in ("FR", "SFR") else c
+        return text
+    if key == "Nummer":
+        if ":" in text:
+            text = text.rsplit(":", 1)[1].strip() or text
+        toks = text.split()
+        k = next((i for i, t in enumerate(toks) if re.search(r"\d", t)), None)
+        return " ".join(toks[k:]) if k else text          # 'Rechnung Nr. 4711' -> '4711'
+    return text

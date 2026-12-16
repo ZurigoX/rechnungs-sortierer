@@ -1,0 +1,210 @@
+"""Reiter 'Positionen': Tabelle der aktuellen Seite erkennen, anpassen, kopieren, als Vorlage merken."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from app.pdf.tables import (ROLES, Table, auto_table, delete_template, extract_table, load_templates,
+                            page_words, save_template, table_for)
+
+
+class PositionsPanel(QWidget):
+    """Arbeitet mit der PageView zusammen: Bereich/Linien dort, Ergebnis hier im Raster."""
+
+    tableChanged = Signal()           # Bereich/Grenzen fuer die Vorschau neu zeichnen
+    modeChanged = Signal(str)         # 'none' | 'area' | 'columns'
+    message = Signal(str)
+
+    def __init__(self, settings, use_ocr: bool = True, parent=None):
+        super().__init__(parent)
+        self.settings, self.use_ocr = settings, use_ocr
+        self.words: list = []
+        self.table: Table | None = None
+        self.supplier = ""
+        self._cache: dict[tuple[Path, int], list] = {}
+        self._loaded: tuple[Path, int] | None = None
+
+        self.source = QLabel("")
+        self.btn_auto = QPushButton("Automatisch erkennen")
+        self.btn_area = QPushButton("Bereich aufziehen")
+        self.btn_area.setCheckable(True)
+        self.btn_cols = QPushButton("Spalten setzen")
+        self.btn_cols.setCheckable(True)
+        self.btn_cols.setToolTip("Klick in den Bereich: neue Grenze · Linie ziehen: verschieben · "
+                                 "Rechtsklick auf Linie: entfernen")
+        self.chk_head = QCheckBox("Erste Zeile ist Kopfzeile")
+        self.chk_head.setChecked(True)
+        self.chk_out_head = QCheckBox("Kopfzeile mitkopieren")
+        self.chk_out_head.setChecked(True)
+        self.btn_copy = QPushButton("Kopieren")
+        self.btn_copy.setToolTip("Tabulator-getrennt in die Zwischenablage (in Excel einfuegen)")
+        self.btn_save = QPushButton("Für Lieferant merken")
+        self.btn_del = QPushButton("Vorlage löschen")
+        self.grid = QTableWidget()
+        self.grid.setAlternatingRowColors(True)
+
+        top = QHBoxLayout()
+        for w in (self.btn_auto, self.btn_area, self.btn_cols):
+            top.addWidget(w)
+        top.addStretch(1)
+        mid = QHBoxLayout()
+        mid.addWidget(self.chk_head)
+        mid.addWidget(self.chk_out_head)
+        mid.addStretch(1)
+        bottom = QHBoxLayout()
+        for w in (self.btn_copy, self.btn_save, self.btn_del):
+            bottom.addWidget(w)
+        bottom.addStretch(1)
+        lay = QVBoxLayout(self)
+        lay.addLayout(top)
+        lay.addLayout(mid)
+        lay.addWidget(self.source)
+        lay.addWidget(self.grid, 1)
+        lay.addLayout(bottom)
+        hint = QLabel("Rolle je Spalte in der ersten Rasterzeile wählen; 'ignorieren' wird nicht kopiert.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666")
+        lay.addWidget(hint)
+
+        self.btn_auto.clicked.connect(self.auto)
+        self.btn_area.toggled.connect(lambda on: self._mode("area" if on else "none"))
+        self.btn_cols.toggled.connect(lambda on: self._mode("columns" if on else "none"))
+        self.chk_head.toggled.connect(lambda _: self._reextract())
+        self.btn_copy.clicked.connect(self.copy)
+        self.btn_save.clicked.connect(self.save)
+        self.btn_del.clicked.connect(self.delete)
+
+    # ------------------------------------------------------------ Laden
+    def words_for(self, pdf: Path, page_no: int) -> list:
+        key = (pdf, page_no)
+        if key not in self._cache:
+            self._cache[key] = page_words(pdf, page_no, self.settings, self.use_ocr)
+        return self._cache[key]
+
+    def set_supplier(self, supplier: str) -> None:
+        """Lieferant geaendert: nur Vorlagen-Knoepfe anpassen, die Tabelle bleibt wie eingestellt."""
+        self.supplier = supplier or ""
+        self.btn_save.setText(f"Für {self.supplier} merken" if self.supplier else "Für Lieferant merken")
+        self.btn_save.setEnabled(bool(self.supplier))
+        self.btn_del.setEnabled(bool(self.supplier) and self.supplier in load_templates())
+
+    def load(self, pdf: Path | None, page_no: int, supplier: str, force: bool = False) -> None:
+        self.set_supplier(supplier)
+        if not force and pdf is not None and self._loaded == (pdf, page_no):
+            return                         # gleiche Seite: eigene Einstellungen behalten
+        self._loaded = (pdf, page_no) if pdf is not None else None
+        if pdf is None:
+            self.words, self.table = [], None
+        else:
+            self.words = self.words_for(pdf, page_no)
+            self.table = table_for(self.words, self.supplier)
+        self._show()
+
+    def auto(self) -> None:
+        self.table = auto_table(self.words)
+        self._show()
+
+    # ------------------------------------------------------------ Aenderungen aus der Vorschau
+    def set_area(self, area: tuple) -> None:
+        bounds = self.table.bounds if self.table else None
+        if bounds is not None:
+            bounds = [b for b in bounds if area[0] < b < area[2]]
+        roles = self.table.roles if self.table else []
+        self.table = extract_table(self.words, area, bounds, header=self.chk_head.isChecked())
+        self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
+        self.btn_area.setChecked(False)
+        self._show()
+
+    def set_bounds(self, bounds: list[float]) -> None:
+        if not self.table:
+            return
+        roles = self.table.roles
+        self.table = extract_table(self.words, self.table.area, bounds, header=self.chk_head.isChecked())
+        self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
+        self._show()
+
+    def _reextract(self) -> None:
+        if self.table:
+            self.set_bounds(self.table.bounds)
+
+    def _mode(self, mode: str) -> None:
+        if mode == "area":
+            self.btn_cols.setChecked(False)
+        elif mode == "columns":
+            self.btn_area.setChecked(False)
+        self.modeChanged.emit(mode if (self.btn_area.isChecked() or self.btn_cols.isChecked()) else "none")
+
+    # ------------------------------------------------------------ Anzeige
+    def _show(self) -> None:
+        t = self.table
+        self.grid.clear()
+        if not t:
+            self.grid.setRowCount(0)
+            self.grid.setColumnCount(0)
+            self.source.setText("Keine Tabelle erkannt - 'Bereich aufziehen' und Spalten setzen.")
+            self.tableChanged.emit()
+            return
+        n = len(t.header)
+        t.roles = (t.roles + [""] * n)[:n]
+        self.source.setText(f"{len(t.rows)} Zeilen, {n} Spalten · Quelle: {t.source}")
+        self.grid.setColumnCount(n)
+        self.grid.setRowCount(len(t.rows) + 1)
+        self.grid.setHorizontalHeaderLabels([h or f"Spalte {k + 1}" for k, h in enumerate(t.header)])
+        self.grid.setVerticalHeaderLabels(["Rolle"] + [str(i) for i in range(1, len(t.rows) + 1)])
+        for k in range(n):
+            cb = QComboBox()
+            cb.addItems([r or "(Kopf behalten)" for r in ROLES])
+            cb.setCurrentIndex(ROLES.index(t.roles[k]) if t.roles[k] in ROLES else 0)
+            cb.currentIndexChanged.connect(lambda idx, k=k: self._set_role(k, idx))
+            self.grid.setCellWidget(0, k, cb)
+        for i, r in enumerate(t.rows, 1):
+            for k in range(n):
+                it = QTableWidgetItem(r[k] if k < len(r) else "")
+                if t.roles[k] == "ignorieren":
+                    f = QFont()
+                    f.setStrikeOut(True)
+                    it.setFont(f)
+                self.grid.setItem(i, k, it)
+        self.grid.resizeColumnsToContents()
+        for k in range(n):
+            self.grid.setColumnWidth(k, min(max(self.grid.columnWidth(k), 90), 260))
+        self.tableChanged.emit()
+
+    def _set_role(self, k: int, idx: int) -> None:
+        if self.table:
+            self.table.roles[k] = ROLES[idx]
+            self._show()
+
+    # ------------------------------------------------------------ Kopieren / Vorlage
+    def tsv(self) -> str:
+        if not self.table:
+            return ""
+        # Korrekturen im Raster uebernehmen
+        for i, r in enumerate(self.table.rows, 1):
+            for k in range(len(r)):
+                it = self.grid.item(i, k)
+                if it is not None:
+                    r[k] = it.text()
+        return self.table.to_tsv(self.chk_out_head.isChecked())
+
+    def copy(self) -> None:
+        text = self.tsv()
+        if text:
+            QGuiApplication.clipboard().setText(text)
+            self.message.emit(f"{len(self.table.rows)} Positionen kopiert - in Excel mit Strg+V einfügen.")
+
+    def save(self) -> None:
+        if self.table and self.supplier:
+            save_template(self.supplier, self.table, self.words, header=self.chk_head.isChecked())
+            self.btn_del.setEnabled(True)
+            self.message.emit(f"Spaltenaufteilung für {self.supplier} gemerkt - gilt ab jetzt für dessen Rechnungen.")
+
+    def delete(self) -> None:
+        if self.supplier:
+            delete_template(self.supplier)
+            self.btn_del.setEnabled(False)
+            self.message.emit(f"Vorlage für {self.supplier} gelöscht.")

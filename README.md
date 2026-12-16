@@ -1,43 +1,132 @@
 # Rechnungs-Sortierer
 
-Lokales Windows-Programm: PDFs erkennen, aufteilen, zusammenfuehren und in die
-bestehende Lieferanten-Ordnerstruktur ablegen. Alles offline (PyMuPDF, Tesseract, Ollama).
+Lokales Windows-Programm: PDFs erkennen, aufteilen und in die bestehende Lieferanten-Ordnerstruktur
+ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySide6) und Kommandozeile.
 
-## Einrichtung
+## Einrichtung (einmalig)
     py -3.13 -m venv .venv
-    .venv\Scripts\Activate.ps1
+    .venv\Scripts\activate            (Eingabeaufforderung; in PowerShell: .venv\Scripts\Activate.ps1)
     pip install -r requirements.txt
 
-## Prototyp
-    python -m app.cli "C:\pfad\zur\datei.pdf"
-    python -m app.cli "C:\pfad\zum\ordner"                    # alle PDFs im Ordner
-    python -m app.cli "C:\pfad\zum\ordner" --rekursiv         # inkl. Unterordner (ohne _... und .…)
-    python -m app.cli "C:\pfad\zum\ordner" --kurz             # eine Zeile pro Dokument
-    python -m app.cli "C:\pfad\zum\ordner" --csv C:\temp\uebersicht.csv   # Uebersicht fuer Excel
-    python -m app.cli "C:\pfad\zur\datei.pdf" --text --debug  # mit erkanntem Text und Merkmalen
-    python -m app.cli "C:\pfad\zur\datei.pdf" --no-ocr        # ohne OCR
+Einstellungen und Listen liegen unter `%APPDATA%\rechnungs-sortierer` (settings.json, kategorien.json,
+dokumenttypen.json, lieferanten.json, protokolle\). Fuer Tests kann der Ordner mit der Umgebungsvariablen
+`RS_DATA_DIR` umgelenkt werden.
 
-## Leistungsart (Kategorien)
-Die Kategorien (Internet & TV, Handy, Strom, Auto Service, ...) stehen in
-`%APPDATA%\rechnungs-sortierer\kategorien.json`. Die Datei wird beim ersten Lauf angelegt
-und kann frei bearbeitet werden; Aufbau siehe `_hinweis` in der Datei.
+## Oberflaeche
+Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--profil NAME`, `--no-ocr`,
+`--ohne-start`). Beim Start werden die PDFs im Eingangsordner des aktiven Profils sofort erkannt
+(Eingang einstellen: `python -m app.cli --profil NAME --einstellen eingang="C:\Scans"`). Ohne
+eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
 
-## Leistung (genauer) und KI
-Zusaetzlich zur Leistungsart wird die genauere Leistung vorgeschlagen (z. B. "Halbtax-Abo"):
-1. Woerterbuch `leistungen` je Kategorie in `kategorien.json`
-2. sonst Text der teuersten Rechnungsposition
-3. mit `--ki`: lokales Ollama, wenn die Regeln unsicher sind (`--ki-immer`: bei jedem Dokument)
+1. **Erkennen**: liest alle PDFs im Eingang. Die Liste steht in der Reihenfolge der Verarbeitung:
+   Dateien nach Namen ("Scan 2" vor "Scan 10"), darin nach Seiten. Dokumente einer Datei haben die
+   gleiche Hintergrundfarbe, so sieht man Blaetter, die in mehreren Scans erfasst wurden.
+2. Dokument anklicken: Vorschau in der Mitte (◀ ▶ / Bild auf/ab blaettern, Strg+Mausrad zoomen),
+   Angaben rechts. **Gelb** = bitte pruefen. Aenderungen berechnen Ordner und Dateinamen sofort neu.
+   - Werte aendern: rechts im Feld eintippen (bei Lieferant und Leistungsart auch neue Werte - ein neuer
+     Lieferant ergibt einen neuen Ordner) oder direkt in der Liste links: Doppelklick (oder F2) auf
+     Empfaenger, Typ, Lieferant, Datum, Leistung oder Betrag.
+   - **aus PDF**: Knopf neben dem Feld druecken, dann in der Vorschau einen Bereich aufziehen - der Text
+     darin wird uebernommen (Datum als jjjj.mm.tt, Betrag als 1234.50, bei der Nummer ohne "Rechnung Nr.").
+     Esc bricht ab. Bei Scans braucht es die Texterkennung (nicht mit `--no-ocr` starten).
+3. **Mit vorherigem zusammenfuehren** (auch aus einer anderen Scan-Datei) und **Ab angezeigter Seite
+   trennen** (hinterer Teil wird neu erkannt).
+4. **✓ Geprueft – naechstes** (Strg+Enter) hakt ab; **Abgehakte ablegen** legt ab und archiviert
+   Originale, deren Dokumente alle abgelegt sind. **Rueckgaengig** nimmt das letzte Ablegen zurueck.
+5. Schalter **XML neben PDF speichern**: beim Ablegen eine .xml-Datei mit gleichem Namen neben das PDF
+   (siehe "Angaben als XML").
+6. Lernen: Wird ein Lieferant auf einen bestehenden Ordner korrigiert, merkt sich das Programm den
+   erkannten Namen als weiteren Namen dieses Ordners (`lieferanten.json`).
 
-    python -m app.cli "C:\Eingang" --kurz --ki --csv C:\temp\uebersicht.csv
+**Positionen** (Reiter rechts): Tabelle der angezeigten Seite wird automatisch gesucht (blauer Rahmen,
+rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen; *Spalten setzen* = Klick setzt
+eine Grenze, Linie ziehen verschiebt, Rechtsklick entfernt. In der ersten Rasterzeile jeder Spalte eine
+Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
+*Kopieren* legt die Tabelle tabulator-getrennt in die Zwischenablage (in Excel mit Strg+V einfuegen).
+*Fuer <Lieferant> merken* speichert Spaltenaufteilung und Rollen (`tabellen_vorlagen.json`); die naechste
+Rechnung dieses Lieferanten wird damit automatisch gleich aufgeteilt.
 
-Voraussetzung: Ollama-App laeuft, Modell installiert (`ollama pull qwen2.5:7b`).
-Modell, Adresse und Zeitlimit stehen in `settings.json` (`ollama_model`, `ollama_url`, `ollama_timeout`).
+Profile und Empfaenger werden (noch) in der Kommandozeile eingerichtet, siehe unten.
+Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
-## Dokumenttyp, Ablage und Dateinamen (Trockenlauf)
-Der Dokumenttyp (Rechnung, Mahnung, Vertrag, Police, Anleitung, Infoschreiben, ...) wird ueber
-`%APPDATA%\rechnungs-sortierer\dokumenttypen.json` erkannt (frei erweiterbar, je Typ eigener
-Ordnername und eigene Namensvorlagen moeglich).
+## Kurzanleitung Kommandozeile (mit eingerichtetem Profil)
+    cd C:\Users\<Name>\Documents\rechnungs-sortierer
+    .venv\Scripts\activate
+    python -m app.cli --profile                                   # Profil "(aktiv)"?
+    python -m app.cli --kurz --csv C:\Temp\vorschau.csv           # Probelauf, nichts wird veraendert
+    python -m app.cli --kurz --ablegen --csv C:\Temp\ablage.csv   # wirklich ablegen + archivieren
+    python -m app.cli --rueckgaengig letzte                       # letzten Lauf zuruecknehmen
 
+Ohne Pfad wird der Eingangsordner des Profils verarbeitet. Mit Pfad nur dieser Ordner bzw. diese Datei:
+
+    python -m app.cli "C:\Scans\Spezial" --kurz
+    python -m app.cli "C:\pfad\zur\datei.pdf" --text --debug      # mit Text, Merkmalen, Trennbewertung
+
+Weitere Schalter: `--rekursiv` (Unterordner, ohne `_...`), `--no-ocr` (ohne Texterkennung),
+`--ablage PFAD` (andere Ablage nur fuer diesen Lauf, gilt fuer alle Empfaenger), `--kein-archiv`,
+`--archiv PFAD`, `--profil NAME` (anderes Profil nur fuer diesen Lauf), `--positionen`, `--ki`.
+
+## Profile, Empfaenger und Adressen
+Ein Profil hat einen Eingangsordner, ein Archiv, einen Ordner fuer unbekannte Dokumente und einen oder
+mehrere Empfaenger. Jeder Empfaenger hat seine eigene Ablage und beliebig viele Adressen (z. B. alle
+frueheren Wohnorte).
+
+    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" ablage="C:\Temp\Test KI" adresse="Baumgartenweg 1, 5300 Turgi;Brühlstrasse 17, 5412 Gebenstorf"
+    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" adresse+="Dorfstrasse 5, 5400 Baden"
+    python -m app.cli --profil Familie --empfaenger "Anna Zürcher" ablage="D:\Ablage Anna" namen="A. Zürcher"
+    python -m app.cli --profil Familie --einstellen eingang="C:\Scans" archiv="C:\Scans\Archiv" unbekannt="C:\Scans\Unbekannt"
+    python -m app.cli --profil Familie --empfaenger-entfernen "Anna Zürcher"
+    python -m app.cli --profile                      # alles anzeigen
+    python -m app.cli --einstellen profil=Familie    # aktives Profil wechseln
+
+Empfaenger-Angaben: `ablage=` (Ordner muss existieren), `unbekannt=` (eigener Unbekannt-Ordner),
+`namen=` (weitere Schreibweisen, mit `;` getrennt, `namen+=` ergaenzt), `adresse=` (Liste mit `;`),
+`adresse+=` (ergaenzen), `adresse-=` (entfernen). Wird ein Empfaenger erneut angegeben, bleiben die
+nicht genannten Angaben erhalten. Die Ablage gehoert immer zum Empfaenger, nicht zum Profil.
+
+Erkennung: Name auf der ersten Seite (auch "ZUERCHER MARKUS", Initialen, leichte Lesefehler); bei
+gleichem Namen entscheidet die Adresse. Eine Adresse allein ohne Namen zaehlt nicht (Mitbewohner).
+Alle Empfaenger-Namen gelten automatisch als "eigene Namen" (nie Lieferant).
+
+Ohne Profil gilt die allgemeine Einstellung:
+
+    python -m app.cli --einstellen ablage="C:\Temp\Test KI" eingang="C:\Temp\Eingang" archiv="C:\Temp\Archiv" name="Vorname Nachname"
+
+## Angaben als XML
+Schalter in der Oberflaeche oder `python -m app.cli --einstellen xml=ja` (aus: `xml=nein`). Beim Ablegen
+entsteht neben jedem PDF eine XML-Datei mit gleichem Namen: Profil, Quelle (Scan-Datei, Seiten,
+Pruefsumme), alle Angaben mit erkanntem Wert, Sicherheit und Kennzeichen `geaendert="ja"`, Herkunft der
+Erkennung (Quelle, Alternativen, IBAN) und - wenn in der Oberflaeche angesehen - die Positionstabellen mit
+Spaltenrollen. Rueckgaengig loescht die XML-Dateien mit.
+
+## Unbekannte Dokumente
+- Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst
+  allgemein `--einstellen unbekannt=...`); ohne Einstellung `<Ablage>\Unbekannt`.
+- Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
+  ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
+
+## Ablegen, Archiv und Rueckgaengig
+Ohne `--ablegen` ist jeder Lauf ein Probelauf. Mit `--ablegen`:
+- Dokumente werden in die Ablage geschrieben; fehlende Unterordner werden angelegt, nie wird etwas
+  ueberschrieben, alles kommt ins Protokoll (`protokolle\`).
+- Danach wird das Original ins Archiv verschoben (`<Archiv>\JJJJ-MM\`; ohne Einstellung
+  `<Eingang>\_Archiv`), aber nur wenn alle Dokumente der Datei abgelegt wurden. Ist das Original noch
+  in einem anderen Programm geoeffnet, bleibt es im Eingang (Hinweis in der Ausgabe).
+- Bereits abgelegte Seiten derselben Datei werden uebersprungen. Liegt dasselbe Dokument aus einer
+  anderen Datei schon da (gleicher Name, gleiche Seitenzahl, fast gleicher Text, z. B. zwei
+  Scan-Versionen), wird es als "Duplikat" nicht nochmals abgelegt.
+
+`--rueckgaengig letzte` (oder `--rueckgaengig <Protokoll.csv>`) holt die Originale aus dem Archiv
+zurueck, loescht die abgelegten Dateien und leere neue Ordner.
+- Ist eine Datei noch geoeffnet (z. B. im PDF-Programm), fragt das Programm: dort schliessen und Enter
+  = nochmals versuchen, `s` = ueberspringen. Hast du im PDF-Programm etwas geaendert, fragt dieses
+  beim Schliessen selbst, ob gespeichert werden soll.
+- Wurde eine abgelegte Datei seither veraendert und gespeichert, fragt das Programm, ob sie trotzdem
+  geloescht werden soll (Standard: behalten).
+- Uebersprungenes kann spaeter mit demselben Befehl nachgeholt werden; Erledigtes wird nicht doppelt
+  gemacht.
+
+## Ordner und Dateinamen
 Vorlagen in `settings.json`:
 
     "ablage_vorlage": "{Lieferant}\\{Typ}"
@@ -45,90 +134,58 @@ Vorlagen in `settings.json`:
     "name_kurz": "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
     "dateiname": "kurz"
 
-Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung} {Leistungsart}
-{Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}. {Leistung} = genauere Leistung (z. B. Internet + Festnetz, Implantat);
-{Inhalt} = Leistung, sonst Leistungsart.
-Die CLI zeigt nur Vorschlaege (Spalten Zielpfad, Dateiname kurz/lang); es wird nichts verschoben.
+Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Leistung} {Leistungsart} {Inhalt} {Leistungsdatum}
+{Jahr} {Monat} {Betrag} {Waehrung}. {Leistung} = genaue Leistung (z. B. Internet + Festnetz),
+{Inhalt} = Leistung, sonst Leistungsart. Datumsformat ueberall `jjjj.mm.tt`.
 
-## Ablegen und Archiv
-Einmal einstellen (wird in settings.json gespeichert):
+- Bestehende Ordner werden auf jeder Ebene erkannt ("Rechnung" -> "Rechnungen", "Vertrag" -> "Verträge",
+  Kontoauszug -> "Auszüge", Steuerdokument -> "Steuern", Infoschreiben -> "Korrespondenz").
+- Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner`):
+  "auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant in
+  `lieferanten.json` ueberschreibbar, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
 
-    python -m app.cli --einstellen ablage="C:\Temp\Test KI" eingang="C:\Temp\Eingang" archiv="C:\Temp\Archiv"
+## Erkennung
+- Dokumenttyp (Rechnung, Mahnung, Gutschrift, Vertrag, Police, Kontoauszug, Anleitung, Infoschreiben,
+  ...): `dokumenttypen.json`, frei erweiterbar.
+- Leistungsart (Internet & TV, Handy, Strom, Auto Service, ...) und genaue Leistung (z. B.
+  "Halbtax-Abo"): `kategorien.json`. Reihenfolge fuer die Leistung: Woerterbuch -> Betreffzeile
+  (z. B. "Wäschetrockner repariert") -> teuerste Position -> mit KI das lokale Sprachmodell.
+- Neue Standardwerte werden bei Programm-Updates in diese Dateien uebernommen; eigene Aenderungen
+  bleiben erhalten.
+- Lieferanten: Briefkopf, Webadresse, Fusszeile, UID/IBAN; bestehende Ordner werden auch erkannt, wenn
+  der Brief sie anders nennt (css.ch -> "CSS Versicherung", "Neue Aargauer Bank" -> "NAB") oder der Scan
+  Lesefehler hat ("Bluewln" -> "Bluewin"). Weitere Namen eines Ordners in `lieferanten.json`:
 
-Danach genuegt `python -m app.cli --kurz --ablegen` (ohne Pfad wird der Eingang verarbeitet).
-Ohne `--ablegen` ist jeder Lauf ein Trockenlauf. Mit `--ablegen` werden die Dokumente in die Ablage
-geschrieben (fehlende Ordner werden angelegt, nie ueberschreiben, Protokoll). Danach wird das Original
-ins Archiv verschoben (`<Archiv>\JJJJ-MM\`; ohne Einstellung `<Eingang>\_Archiv`), aber nur wenn alle
-Dokumente der Datei abgelegt wurden. `--kein-archiv` laesst die Originale liegen.
+      "Bänziger + Zollinger GMBH": {"aliase": ["Elektroberatungscenter", "elektroberatungscenter.ch"]}
 
-    python -m app.cli "C:\Eingang" --ablage "C:\Temp\Test KI" --kurz --csv C:\temp\u.csv            # Vorschau
-    python -m app.cli "C:\Eingang" --ablage "C:\Temp\Test KI" --kurz --csv C:\temp\u.csv --ablegen   # ablegen
-    python -m app.cli --rueckgaengig letzte                                                          # letzten Lauf zuruecknehmen
+- Aufteilung: Beilagen bleiben beim Hauptdokument (Seiten "2 von n", Kopien gemahnter Rechnungen,
+  Seiten mit gemeinsamer Referenz oder ohne eigene Nummer). Kleine Dateien (bis 6 Seiten) werden
+  vorsichtig getrennt; grosse Stapel-Scans (ab 20 Seiten) trennen eher, z. B. bei neuer Anschrift oder
+  neuem Logo-Namen oben auf der Seite. `--debug` zeigt die Bewertung jeder Seitengrenze.
 
-Bestehende Ordner werden auf jeder Ebene erkannt ("Rechnung" -> "Rechnungen", "Vertrag" -> "Verträge").
-Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner` in settings.json):
-"auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant ueberschreibbar in
-`%APPDATA%\rechnungs-sortierer\lieferanten.json`, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
-Bereits abgelegte Seiten derselben Datei werden uebersprungen. Liegt dasselbe Dokument aus einer
-anderen Datei schon da (gleicher Name, gleiche Seitenzahl, fast gleicher Text, z. B. zwei Scan-Versionen),
-wird es als "Duplikat" nicht nochmals abgelegt.
-Typ-Ordner mit anderem Namen werden erkannt: Kontoauszug -> "Auszüge", Steuerdokument -> "Steuern",
-Infoschreiben -> "Korrespondenz".
-Protokolle: `%APPDATA%\rechnungs-sortierer\protokolle`.
+## Positionen (Rechnungszeilen)
+    python -m app.cli "C:\pfad\rechnung.pdf" --kurz --positionen
 
-## Profile, Empfaenger und unbekannte Dokumente
-Ein Profil hat einen oder mehrere Empfaenger, jeder mit eigener Ablage. Das Programm erkennt am Namen
-auf der ersten Seite, an wen ein Dokument geht (auch "ZUERCHER MARKUS", Initialen, leichte Lesefehler);
-bei gleichem Namen entscheidet die Adresse. Jeder Empfaenger kann beliebig viele Adressen haben
-(`adresse="A;B;C"` setzt die Liste, `adresse+=` ergaenzt, `adresse-=` entfernt).
+Sucht eine Tabelle mit Spaltenkoepfen (Pos, Bezeichnung, Menge, Preis, Betrag, Datum, Tarif ...) bis zur
+Total-Zeile, teilt sie anhand der Luecken in Spalten und haengt umgebrochene Beschreibungen an die Zeile
+davor. Ausgabe tabulator-getrennt (laesst sich in Excel einfuegen). Funktioniert bei klaren Tabellen gut,
+bei Steuerrechnungen und mehrzeiligen Koepfen nur teilweise - dafuer ist in der Oberflaeche das
+Auswaehlen des Bereichs und Verschieben der Spaltengrenzen vorgesehen.
 
-    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" ablage="C:\Temp\Test KI" adresse="Baumgartenweg 1, 5300 Turgi"
-    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" adresse+="Brühlstrasse 17, 5412 Gebenstorf"   # weitere (fruehere) Adresse
-    python -m app.cli --profil Familie --empfaenger "Anna Zürcher" ablage="D:\Ablage Anna" namen="A. Zürcher"
-    python -m app.cli --profil Familie --einstellen eingang="C:\Scans" archiv="C:\Scans\Archiv" unbekannt="C:\Scans\Unbekannt"
-    python -m app.cli --profile                      # anzeigen
-    python -m app.cli --einstellen profil=Familie    # aktives Profil wechseln
-    python -m app.cli --profil Firma --kurz          # einmalig mit anderem Profil arbeiten
-
-Unbekannte Dokumente:
-- Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst
-  allgemein `--einstellen unbekannt=...`); ohne Einstellung wie bisher `<Ablage>\Unbekannt`.
-- Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
-  ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
-Die Ablage jedes Empfaengers muss existieren; Unterordner und der Unbekannt-Ordner werden angelegt.
-
-## KI (Ollama)
-Die KI wird nur mit `--ki` (nur bei unsicheren Dokumenten) oder `--ki-immer` gefragt, oder dauerhaft
-mit `--einstellen ki=auto`. Am Ende des Laufs steht, wie viele Anfragen es gab und ob das Modell auf der
-GPU oder der CPU lief (dasselbe zeigt `ollama ps` in einem zweiten Fenster).
-
-## Aufteilung und Beilagen
-Beilagen bleiben beim Hauptdokument: Seiten "2 von n", Kopien der gemahnten Rechnung, Lieferscheine an
-den Absender der Vorseite (z. B. Labor an die Praxis), Seiten mit gemeinsamer Referenznummer und Seiten
-ohne eigene Nummer/eigenes Datum. `--debug` zeigt die Bewertung jeder Seitengrenze.
-Kleine Dateien (bis 6 Seiten) werden vorsichtiger getrennt; grosse Stapel-Scans (ab 20 Seiten) trennen
-eher, z. B. bei neuer Anschrift an den Empfaenger oder einem neuen Logo-Namen oben auf der Seite.
-
-## Leistung aus der Betreffzeile
-Findet das Woerterbuch keine Leistung, wird die Betreffzeile genommen (Zeile vor der Anrede oder erste
-Textzeile nach der Rechnungsnummer), z. B. "Wäschetrockner repariert"; sonst die teuerste Position.
-
-## Eigene Namen und Aliase
-- `settings.json` -> `"eigene_namen": ["Vorname Nachname"]`: der Empfaenger wird nie als Lieferant erkannt.
-- `lieferanten.json` -> weitere Namen/Webadressen eines bestehenden Ordners:
-
-      "Bänziger + Zollinger GMBH": {"aliase": ["Elektroberatungscenter", "elektroberatungscenter.ch"]},
-      "ICH": {"aliase": ["Vorname Nachname"]}
-
-Bestehende Ordner werden auch erkannt, wenn der Brief sie anders nennt: ueber die Webadresse
-(css.ch -> "CSS Versicherung") und ueber das erste Wort im Logo/Absender ("asga" -> "ASGA Pensionskasse").
+## KI (Ollama, optional)
+Die KI wird nur gefragt mit `--ki` (bei unsicheren Dokumenten), `--ki-immer` (bei jedem Dokument) oder
+dauerhaft mit `--einstellen ki=auto` (ausschalten: `ki=aus` oder einmalig `--ohne-ki`).
+Voraussetzung: Ollama laeuft, Modell installiert (`ollama pull qwen2.5:7b`). Modell, Adresse und
+Zeitlimit in `settings.json` (`ollama_model`, `ollama_url`, `ollama_timeout`). Am Ende des Laufs steht,
+wie viele Anfragen es gab und ob das Modell auf der GPU oder der CPU lief (wie `ollama ps`).
 
 ## Erkennung pruefen (Sollwerte)
 1. `python -m app.cli "C:\Testordner" --kurz --csv C:\temp\soll.csv`
 2. `soll.csv` in Excel oeffnen, **nur falsche Werte korrigieren**, speichern
-   (unveraendert = richtig, leere Zelle = soll leer sein, `*` = egal;
+   (unveraendert = richtig, leere Zelle = soll leer sein, `*` = egal, `a|b` = beides richtig;
    falsche Aufteilung: richtige Seiten in 'Seiten' eintragen, Zeilen loeschen/kopieren)
 3. `python -m app.pruefen C:\temp\soll.csv --ablage "C:\Temp\Test KI" --bericht C:\temp\fehler.csv`
+   (`--pdf-ordner` falls die PDFs verschoben wurden, `--nur Lieferant Datum` fuer einzelne Felder)
 
 Zeigt die Trefferquote je Feld (mit Vergleich zum letzten Pruefungslauf) und alle Abweichungen.
 
@@ -136,5 +193,5 @@ Zeigt die Trefferquote je Feld (mit Vergleich zum letzten Pruefungslauf) und all
     python -m pytest
 
 ## Datenschutz
-Echte Rechnungen, `*.db` und `settings.json` sind per `.gitignore` vom Repo ausgeschlossen.
-Daten liegen unter `%APPDATA%\rechnungs-sortierer`.
+Echte Rechnungen (`*.pdf`), `*.csv`, `*.db`, `settings.json` und `kategorien.json` sind per `.gitignore`
+vom Repo ausgeschlossen. Vor jedem Commit `git status` pruefen.

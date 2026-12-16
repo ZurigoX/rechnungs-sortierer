@@ -66,7 +66,7 @@ class Writer:
                 with open(f, encoding="utf-8-sig", newline="") as fh:
                     for row in csv.DictReader(fh, delimiter=";"):
                         key = (row.get("Quelle SHA256", ""), row.get("Seiten", ""))
-                        if row.get("Aktion") == "abgelegt":
+                        if row.get("Aktion") in ("abgelegt", "teil"):
                             done[key] = row.get("Ziel", "")
                         elif row.get("Aktion") == "rueckgaengig":
                             done.pop(key, None)
@@ -121,6 +121,56 @@ class Writer:
         self._done[(src_sha, pages)] = str(target)
         return WriteResult("abgelegt", target)
 
+    def file_parts(self, parts: list[tuple[Path, int, int]], folder: list[str], filename: str,
+                   root: str | Path | None = None) -> WriteResult:
+        """Ein Dokument aus mehreren Teilen (auch aus verschiedenen Scan-Dateien) zusammensetzen.
+
+        parts: [(Datei, von, bis), ...] in der gewuenschten Reihenfolge.
+        Protokoll: erster Teil als "abgelegt", weitere als "teil" mit demselben Ziel.
+        """
+        if len(parts) == 1:
+            src, a, b = parts[0]
+            return self.file(Path(src), a, b, folder, filename, root)
+        base = Path(root) if root else self.root
+        if base is None:
+            return WriteResult("Fehler", None, "keine Ablage fuer dieses Dokument eingestellt")
+        keys = [(self._sha_of(Path(src)), f"{a}-{b}") for src, a, b in parts]
+        prev = {self._done.get(k) for k in keys}
+        if len(prev) == 1 and None not in prev and Path(next(iter(prev))).exists():
+            return WriteResult("bereits abgelegt", Path(next(iter(prev))), "alle Teile schon abgelegt")
+        target_dir = base.joinpath(*folder)
+        first_src, first_sha = Path(parts[0][0]), keys[0][0]
+        chain = [base] + [base.joinpath(*folder[:i + 1]) for i in range(len(folder))]
+        created = [d for d in chain if not d.exists()]
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for d in created:
+                self._log("ordner angelegt", first_src, first_sha, keys[0][1], d, "")
+            target = _free_name(target_dir / filename)
+            out = pymupdf.open()
+            for src, a, b in parts:
+                with pymupdf.open(str(src)) as doc:
+                    out.insert_pdf(doc, from_page=a - 1, to_page=b - 1)
+            out.save(str(target), garbage=3, deflate=True)
+            out.close()
+        except Exception as e:
+            return WriteResult("Fehler", None, f"{type(e).__name__}: {e}")
+        tsha = _sha(target)
+        for i, ((src, a, b), key) in enumerate(zip(parts, keys)):
+            self._log("abgelegt" if i == 0 else "teil", Path(src), key[0], key[1], target, tsha)
+            self._done[key] = str(target)
+        return WriteResult("abgelegt", target)
+
+    def write_metadata(self, pdf: Path, source: Path, pages: str, **kw) -> Path | None:
+        """XML mit den Angaben neben das abgelegte PDF schreiben und protokollieren (Rueckgaengig loescht sie)."""
+        from app.storage.metadata import write_xml
+        try:
+            path = write_xml(pdf, **kw)
+        except OSError:
+            return None
+        self._log("metadaten", source, self._sha_of(source), pages, path, _sha(path))
+        return path
+
     # ------------------------------------------------------------ Original archivieren
     def archive(self, source: Path, archive_root: Path) -> WriteResult:
         """Original nach archive_root/<Jahr-Monat>/ verschieben (nie ueberschreiben)."""
@@ -130,6 +180,11 @@ class Writer:
             target_dir.mkdir(parents=True, exist_ok=True)
             target = _free_name(target_dir / source.name)
             shutil.move(str(source), str(target))
+        except OSError as e:
+            if _is_locked(e):
+                return WriteResult("Fehler", None, "Original ist in einem anderen Programm geoeffnet - "
+                                                   "bleibt im Eingang (schliessen und spaeter nochmals ablegen)")
+            return WriteResult("Fehler", None, f"Archivieren: {type(e).__name__}: {e}")
         except Exception as e:
             return WriteResult("Fehler", None, f"Archivieren: {type(e).__name__}: {e}")
         self._log("archiviert", source, src_sha, "", target, src_sha)
@@ -191,15 +246,54 @@ def _free_name(path: Path) -> Path:
         n += 1
 
 
-def undo(protocol: Path) -> list[str]:
-    """Einen Ablage-Lauf rueckgaengig machen. Liefert Meldungen."""
+def _is_locked(e: OSError) -> bool:
+    """Datei in einem anderen Programm geoeffnet (Windows: WinError 32/33)."""
+    return isinstance(e, PermissionError) or getattr(e, "winerror", None) in (32, 33)
+
+
+def _attempt(op, path: Path, ask, msgs: list[str]) -> bool:
+    """op() ausfuehren; ist die Datei geoeffnet, fragen: nochmals versuchen oder ueberspringen."""
+    while True:
+        try:
+            op()
+            return True
+        except OSError as e:
+            if not _is_locked(e):
+                msgs.append(f"FEHLER bei {path}: {type(e).__name__}: {e}")
+                return False
+            if ask and ask("gesperrt", path) == "w":
+                continue
+            msgs.append(f"UEBERSPRUNGEN (in einem anderen Programm geoeffnet): {path}")
+            return False
+
+
+def undo(protocol: Path, ask=None) -> list[str]:
+    """Einen Ablage-Lauf rueckgaengig machen. Liefert Meldungen.
+
+    ask(art, pfad) -> Antwort, fuer Rueckfragen:
+      art "gesperrt":   Datei ist geoeffnet -> "w" = nochmals versuchen, sonst ueberspringen
+      art "veraendert": Datei seit dem Ablegen geaendert -> "j" = trotzdem loeschen, sonst behalten
+    Ohne ask: geoeffnete Dateien ueberspringen, veraenderte behalten.
+    Jeder erledigte Schritt wird sofort ins Protokoll geschrieben; ein zweiter Aufruf macht den Rest.
+    """
     msgs: list[str] = []
     with open(protocol, encoding="utf-8-sig", newline="") as fh:
         rows = list(csv.DictReader(fh, delimiter=";"))
-    folders = []
-    undone = []
+    done = {(r["Quelle"], r["Ziel"], r["Seiten"]) for r in rows if r["Aktion"] == "rueckgaengig"}
+    rows = [r for r in rows if r["Aktion"] != "rueckgaengig"]
+
+    def mark(row: dict) -> None:
+        with open(protocol, "a", encoding="utf-8", newline="") as fh:
+            csv.DictWriter(fh, fieldnames=PROTOCOL_COLUMNS, delimiter=";").writerow(
+                {**row, "Zeit": datetime.now().isoformat(timespec="seconds"), "Aktion": "rueckgaengig"})
+        done.add((row["Quelle"], row["Ziel"], row["Seiten"]))
+
+    def pending(row: dict) -> bool:
+        return (row["Quelle"], row["Ziel"], row["Seiten"]) not in done
+
+    skipped = 0
     for row in reversed(rows):                       # Originale zuerst zurueckholen
-        if row["Aktion"] != "archiviert":
+        if row["Aktion"] != "archiviert" or not pending(row):
             continue
         arch, orig = Path(row["Ziel"]), Path(row["Quelle"])
         if orig.exists():
@@ -208,33 +302,46 @@ def undo(protocol: Path) -> list[str]:
             msgs.append(f"archiviertes Original fehlt: {arch}")
         else:
             orig.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(arch), str(orig))
-            msgs.append(f"Original zurueck: {orig}")
-            undone.append(row)
+            if _attempt(lambda: shutil.move(str(arch), str(orig)), arch, ask, msgs):
+                msgs.append(f"Original zurueck: {orig}")
+                mark(row)
+            else:
+                skipped += 1
+    folders = []
     for row in rows:
         if row["Aktion"] == "ordner angelegt":
             folders.append(Path(row["Ziel"]))
-        elif row["Aktion"] == "abgelegt":
+        elif row["Aktion"] in ("abgelegt", "metadaten") and pending(row):
             t = Path(row["Ziel"])
             if not t.exists():
                 msgs.append(f"fehlt bereits: {t}")
-            elif _sha(t) != row["Ziel SHA256"]:
+                continue
+            try:
+                changed = _sha(t) != row["Ziel SHA256"]
+            except OSError as e:
+                if not _is_locked(e):
+                    raise
+                changed = False                      # Lesen gesperrt: beim Loeschen nochmals fragen
+            if changed and not (ask and ask("veraendert", t) == "j"):
                 msgs.append(f"NICHT geloescht (seither veraendert): {t}")
-            else:
-                t.unlink()
+                continue
+            if _attempt(t.unlink, t, ask, msgs):
                 msgs.append(f"geloescht: {t}")
-                undone.append(row)
+                mark(row)
+                for part in rows:            # weitere Teile desselben zusammengesetzten Dokuments
+                    if part["Aktion"] == "teil" and part["Ziel"] == row["Ziel"] and pending(part):
+                        mark(part)
+            else:
+                skipped += 1
     for d in sorted(folders, key=lambda p: len(p.parts), reverse=True):
         try:
             d.rmdir()                  # nur, wenn leer
             msgs.append(f"Ordner entfernt: {d}")
         except OSError:
             pass
-    if undone:
-        with open(protocol, "a", encoding="utf-8", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=PROTOCOL_COLUMNS, delimiter=";")
-            for row in undone:
-                w.writerow({**row, "Zeit": datetime.now().isoformat(timespec="seconds"), "Aktion": "rueckgaengig"})
+    if skipped:
+        msgs.append(f"UNVOLLSTAENDIG: {skipped} Datei(en) uebersprungen. Programme schliessen und denselben "
+                    f"Befehl nochmals ausfuehren - der Rest wird dann nachgeholt.")
     return msgs
 
 

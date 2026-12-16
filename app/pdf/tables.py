@@ -46,9 +46,31 @@ class Table:
     bounds: list[float]                          # innere Spaltengrenzen (x), aufsteigend
     header: list[str]                            # Spaltenkoepfe (leer, wenn keine Kopfzeile)
     rows: list[list[str]] = field(default_factory=list)
+    roles: list[str] = field(default_factory=list)  # Bedeutung je Spalte (ROLES), "" = Spaltenkopf behalten
+    source: str = "automatisch"                     # "automatisch", "Vorlage <Lieferant>", "von Hand"
+
+    def columns(self) -> list[int]:
+        """Spalten, die ausgegeben werden (ohne 'ignorieren')."""
+        roles = self.roles + [""] * (len(self.header) - len(self.roles))
+        return [k for k in range(len(self.header)) if roles[k] != IGNORE]
+
+    def output_header(self) -> list[str]:
+        roles = self.roles + [""] * (len(self.header) - len(self.roles))
+        return [roles[k] or self.header[k] for k in self.columns()]
+
+    def output_rows(self, with_header: bool = True) -> list[list[str]]:
+        cols = self.columns()
+        body = [[r[k] if k < len(r) else "" for k in cols] for r in self.rows]
+        head = self.output_header()
+        return ([head] if with_header and any(head) else []) + body
 
     def to_tsv(self, with_header: bool = True) -> str:
-        return to_tsv(([self.header] if with_header and any(self.header) else []) + self.rows)
+        return to_tsv(self.output_rows(with_header))
+
+
+IGNORE = "ignorieren"
+ROLES = ["", "Pos", "Datum", "Artikel-Nr.", "Beschreibung", "Menge", "Einheit", "Einzelpreis", "Rabatt",
+         "MwSt", "Betrag", IGNORE]
 
 
 # Woerter, die in Kopfzeilen von Positionstabellen stehen
@@ -223,3 +245,85 @@ def auto_table(words: list[Word]) -> Table | None:
 def to_tsv(rows: list[list[str]]) -> str:
     """Tabulator-getrennt (Excel: Einfuegen). Tabs/Zeilenumbrueche in Zellen werden zu Leerzeichen."""
     return "\n".join("\t".join(re.sub(r"[\t\r\n]+", " ", c) for c in r) for r in rows)
+
+
+# ---------------------------------------------------------------- Vorlagen je Lieferant
+def templates_path() -> Path:
+    from app.settings import data_dir
+    return data_dir() / "tabellen_vorlagen.json"
+
+
+def load_templates() -> dict:
+    import json
+    try:
+        return json.loads(templates_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_template(supplier: str, table: Table, words: list[Word], header: bool = True) -> None:
+    """Spaltenaufteilung fuer einen Lieferanten merken (Kopfzeilen-Text, x-Bereich, Grenzen, Bedeutungen)."""
+    import json
+    inside = [w for w in words if _in(w, table.area)]
+    lines = group_lines(inside)
+    head_text = _line_text(lines[0]) if header and lines else ""
+    data = load_templates()
+    data[supplier] = {"kopf": head_text, "kopfzeile": header, "x0": round(table.area[0], 1),
+                      "x1": round(table.area[2], 1), "grenzen": [round(b, 1) for b in table.bounds],
+                      "rollen": list(table.roles)}
+    p = templates_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def delete_template(supplier: str) -> None:
+    import json
+    data = load_templates()
+    if data.pop(supplier, None) is not None:
+        templates_path().write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def apply_template(words: list[Word], tpl: dict) -> Table | None:
+    """Gemerkte Aufteilung auf eine neue Seite anwenden: Kopfzeile suchen, bis zur Total-Zeile lesen."""
+    from rapidfuzz import fuzz
+    lines = group_lines(words)
+    x0, x1 = tpl["x0"], tpl["x1"]
+    start = None
+    if tpl.get("kopf"):
+        best = (0.0, None)
+        for i, ln in enumerate(lines):
+            part = [w for w in ln if w.x0 >= x0 - 5 and w.x1 <= x1 + 5]
+            if part:
+                sc = fuzz.token_set_ratio(_line_text(part), tpl["kopf"])
+                if sc > best[0]:
+                    best = (sc, i)
+        if best[0] >= 80:
+            start = best[1]
+    if start is None:
+        area = find_table_area(words)
+        if not area:
+            return None
+        start = next(i for i, ln in enumerate(lines) if abs(min(w.y0 for w in ln) - area[1]) < 1)
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if _END.match(_line_text(lines[j])):
+            end = j
+            break
+    body = lines[start:end]
+    if len(body) < (2 if tpl.get("kopfzeile", True) else 1):
+        return None
+    area = (x0, min(w.y0 for w in body[0]), x1, max(w.y1 for w in body[-1]))
+    t = extract_table(words, area, tpl["grenzen"], header=tpl.get("kopfzeile", True))
+    t.roles = list(tpl.get("rollen", []))
+    return t
+
+
+def table_for(words: list[Word], supplier: str = "") -> Table | None:
+    """Vorlage des Lieferanten, sonst automatisch."""
+    tpl = load_templates().get(supplier) if supplier else None
+    if tpl:
+        t = apply_template(words, tpl)
+        if t and t.rows:
+            t.source = f"Vorlage {supplier}"
+            return t
+    return auto_table(words)

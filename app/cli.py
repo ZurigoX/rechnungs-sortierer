@@ -183,6 +183,17 @@ class Router:
 
     def route(self, first_page: str) -> Route:
         rec, note = find_recipient(first_page, self.profile.empfaenger)
+        return self._route(rec, note)
+
+    def route_for(self, name: str) -> Route:
+        """Route fuer einen von Hand gewaehlten Empfaenger ('?' oder unbekannt = Unbekannt-Weg)."""
+        rec = next((r for r in self.profile.empfaenger if r.name == name), None)
+        return self._route(rec, "von Hand" if rec else "")
+
+    def reset_planners(self) -> None:
+        self._planners.clear()
+
+    def _route(self, rec, note: str) -> Route:
         if rec is not None:
             root = Path(rec.ablage) if rec.ablage else None
             unk = rec.unbekannt or self.profile.unbekannt
@@ -200,7 +211,8 @@ class Router:
                      note + f" -> Ablage von {first.name or 'Standard'}")
 
 
-def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Route | None = None):
+def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Route | None = None,
+            reserve: bool = True):
     sup, f, svc, cat, dt = r["supplier"], r["fields"], r["service"], r["category"], r["doctype"]
     if sup:
         supplier = sup.folder or supplier_folder_name(sup.name, settings.rechtsform_entfernen)
@@ -219,8 +231,8 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
         # eigener Ordner fuer unbekannte Dokumente: direkt hinein, ohne Lieferant/Typ-Unterordner
         t.folder, t.type_part = [], None
         r["root"] = route.unknown_root
-        return route.unknown_planner.reserve(t)
-    return planner.reserve(t) if planner else t
+        return route.unknown_planner.reserve(t) if reserve else t
+    return planner.reserve(t) if planner and reserve else t
 
 
 def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: dict,
@@ -235,47 +247,56 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
     aliases = aliases if aliases is not None else supplier_aliases(load_supplier_settings())
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
     rows = []
-    by_no = {p.number: p for p in pages}
     for i, seg in enumerate(propose_segments(pages, settings.eigene_namen), 1):
-        seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
-        texts = [p.text for p in seg_pages]
-        text = "\n".join(texts)
-        main_text = "\n".join(strip_payment_slip(t) for t in texts)
-        first = strip_payment_slip(texts[0])
-        route = router.route(texts[0]) if router else None
-        if route:
-            known, planner = route.known, route.planner
-        fields = extract_all(text, date_text=main_text, first_page=first)
-        dt = find_doctype(main_text, doctypes, first_page=first)
-        sup = find_supplier(texts, known, aliases, settings.eigene_namen)
-        if dt.spec.get("ersteller") == "person":
-            person = find_person(texts[0])
-            if person:
-                folder = aliases.get(person) or match_known(person, known)
-                new = SupplierGuess(folder or person, 0.75, "Absender (Person)", folder=folder, detected=person)
-                if sup:
-                    new.alternatives = [sup.name] + [a for a in sup.alternatives if a != person]
-                sup = new
-        if dt.wants_service:
-            cat = find_category(main_text, sup.detected if sup else "", categories, first_page=first)
-            sd, d = fields.get("Leistungsdatum"), fields.get("Datum")
-            year = (sd.value[:4] if sd else None) or (d.value[:4] if d else None)
-            svc = find_service(main_text, cat, categories, year, first_page=first,
-                               doc_number=fields["Dokumentnummer"].value if "Dokumentnummer" in fields else "")
-        else:
-            cat = svc = None                    # z. B. Lebenslauf: keine Leistung
-        r = {
-            "seg": seg, "pages": seg_pages, "text": text, "fields": fields, "supplier": sup,
-            "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text), "doctype": dt,
-            "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": i,
-            "positions": find_positions(main_text), "service": svc,
-            "recipient": route.recipient if route else "", "route_note": route.note if route else "",
-        }
-        if ki:
-            _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
-        r["target"] = _target(r, settings, planner, route)
-        rows.append(r)
+        rows.append(analyze_segment(pages, seg, i, settings, known, categories, ki, doctypes, planner,
+                                    aliases, router))
     return pages, rows
+
+
+def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[str], categories: dict,
+                    ki: KiState | None, doctypes: dict, planner: NamePlanner | None, aliases: dict,
+                    router: Router | None = None, planned: bool = True) -> dict:
+    """Ein Dokument (Seitenbereich seg) erkennen. planned=False: noch keinen Dateinamen reservieren."""
+    by_no = {p.number: p for p in pages}
+    seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
+    texts = [p.text for p in seg_pages]
+    text = "\n".join(texts)
+    main_text = "\n".join(strip_payment_slip(t) for t in texts)
+    first = strip_payment_slip(texts[0])
+    route = router.route(texts[0]) if router else None
+    if route:
+        known, planner = route.known, route.planner
+    fields = extract_all(text, date_text=main_text, first_page=first)
+    dt = find_doctype(main_text, doctypes, first_page=first)
+    sup = find_supplier(texts, known, aliases, settings.eigene_namen)
+    if dt.spec.get("ersteller") == "person":
+        person = find_person(texts[0])
+        if person:
+            folder = aliases.get(person) or match_known(person, known)
+            new = SupplierGuess(folder or person, 0.75, "Absender (Person)", folder=folder, detected=person)
+            if sup:
+                new.alternatives = [sup.name] + [a for a in sup.alternatives if a != person]
+            sup = new
+    if dt.wants_service:
+        cat = find_category(main_text, sup.detected if sup else "", categories, first_page=first)
+        sd, d = fields.get("Leistungsdatum"), fields.get("Datum")
+        year = (sd.value[:4] if sd else None) or (d.value[:4] if d else None)
+        svc = find_service(main_text, cat, categories, year, first_page=first,
+                           doc_number=fields["Dokumentnummer"].value if "Dokumentnummer" in fields else "")
+    else:
+        cat = svc = None                    # z. B. Lebenslauf: keine Leistung
+    r = {
+        "seg": seg, "pages": seg_pages, "text": text, "fields": fields, "supplier": sup,
+        "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text), "doctype": dt,
+        "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": nr,
+        "positions": find_positions(main_text), "service": svc,
+        "recipient": route.recipient if route else "", "route_note": route.note if route else "",
+    }
+    if ki:
+        _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
+    r["route"] = route
+    r["target"] = _target(r, settings, planner if planned else None, route, reserve=planned)
+    return r
 
 
 def _csv_row(pdf: Path, r: dict) -> dict:
@@ -314,6 +335,20 @@ def _csv_row(pdf: Path, r: dict) -> dict:
     return row
 
 
+def _print_positions(pdf: Path, r: dict, settings: Settings, use_ocr: bool) -> None:
+    """Positionstabellen eines Dokuments (alle Seiten) tabulator-getrennt ausgeben."""
+    from app.pdf.tables import auto_table, page_words
+    seg, found = r["seg"], False
+    for no in range(seg.page_from, seg.page_to + 1):
+        t = auto_table(page_words(pdf, no, settings, use_ocr))
+        if t and t.rows:
+            found = True
+            print(f"  Positionen Dok {r['nr']} Seite {no} ({len(t.rows)} Zeilen, {len(t.header)} Spalten):")
+            print("\n".join("    " + l for l in t.to_tsv().splitlines()))
+    if not found:
+        print(f"  Positionen Dok {r['nr']}: keine Tabelle erkannt")
+
+
 def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: list[str], args) -> None:
     print(f"\n{'=' * 78}\nDatei: {pdf.name}  |  Seiten: {len(pages)}  |  Dokumente: {len(rows)}")
     if not args.kurz:
@@ -340,6 +375,8 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
 
     for r in rows:
         seg, sup, cat, fields = r["seg"], r["supplier"], r["category"], r["fields"]
+        if getattr(args, "positionen", False):
+            _print_positions(pdf, r, settings, not args.no_ocr)
         if args.kurz:
             vals = [r["doctype"].name, sup.name if sup else "?", cat.name if cat else "?",
                     r["service"].name if r["service"] else "?"]
@@ -412,6 +449,7 @@ def _ablage_note(r: dict) -> str:
 
 _SETTING_KEYS = {"ablage": "target_dir", "archiv": "archive_dir", "eingang": "input_dir",
                  "unbekannt": "unbekannt_dir", "profil": "aktives_profil", "ki": "ki_modus",
+                 "xml": "metadaten_xml",
                  "name": "eigene_namen", "eigene_namen": "eigene_namen", "dateiname": "dateiname",
                  "typ_unterordner": "typ_unterordner", "modell": "ollama_model"}
 _PROFILE_KEYS = {"eingang", "archiv", "unbekannt"}
@@ -534,6 +572,12 @@ def _settings_cmd(pairs: list[str], profile_name: str | None = None) -> int:
         if attr == "aktives_profil" and val and val not in load_profiles(st):
             print(f"FEHLER: Profil '{val}' gibt es nicht. Vorhanden: {', '.join(load_profiles(st)) or '-'}")
             return 2
+        if attr == "metadaten_xml":
+            if val.lower() not in ("ja", "nein", "an", "aus", "1", "0", "true", "false"):
+                print("FEHLER: xml=ja oder xml=nein")
+                return 2
+            setattr(st, attr, val.lower() in ("ja", "an", "1", "true"))
+            continue
         if attr == "ki_modus" and val not in ("aus", "auto", "immer"):
             print("FEHLER: ki=aus, ki=auto (nur wenn unsicher) oder ki=immer")
             return 2
@@ -542,8 +586,9 @@ def _settings_cmd(pairs: list[str], profile_name: str | None = None) -> int:
     print(f"Gespeichert in {Settings.path()}:")
     for k, attr in [("eingang", "input_dir"), ("ablage", "target_dir"), ("archiv", "archive_dir"),
                     ("unbekannt", "unbekannt_dir"), ("name", "eigene_namen"), ("profil", "aktives_profil"),
-                    ("ki", "ki_modus")]:
-        print(f"  {k:9s}: {getattr(st, attr) or '(leer)'}")
+                    ("ki", "ki_modus"), ("xml", "metadaten_xml")]:
+        v = getattr(st, attr)
+        print(f"  {k:9s}: {('ja' if v else 'nein') if isinstance(v, bool) else (v or '(leer)')}")
     return 0
 
 
@@ -560,9 +605,25 @@ def _undo_cmd(which: str) -> int:
         print(f"FEHLER: Protokoll nicht gefunden: {prot}")
         return 2
     print(f"Rueckgaengig: {prot}")
-    for m in undo(prot):
+    msgs = undo(prot, ask=_ask_undo if sys.stdin and sys.stdin.isatty() else None)
+    for m in msgs:
         print("  " + m)
-    return 0
+    return 1 if any(m.startswith("UNVOLLSTAENDIG") for m in msgs) else 0
+
+
+def _ask_undo(kind: str, path: Path) -> str:
+    """Rueckfragen beim Rueckgaengig-Machen (nur wenn jemand am Bildschirm sitzt)."""
+    if kind == "gesperrt":
+        print(f"\n  Die Datei ist in einem anderen Programm geoeffnet:\n    {path}")
+        print("  Bitte dort schliessen. Hast du darin etwas geaendert, fragt das Programm beim Schliessen,")
+        print("  ob gespeichert werden soll.")
+        a = input("  [Enter] = nochmals versuchen, s = diese Datei ueberspringen: ").strip().lower()
+        return "s" if a.startswith("s") else "w"
+    if kind == "veraendert":
+        print(f"\n  Die Datei wurde seit dem Ablegen veraendert (z. B. Notizen gespeichert):\n    {path}")
+        a = input("  Trotzdem loeschen? Die Aenderungen gehen verloren. j = loeschen, [Enter] = behalten: ")
+        return "j" if a.strip().lower().startswith("j") else "n"
+    return ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -576,6 +637,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kein-archiv", action="store_true", help="Originale nach dem Ablegen nicht verschieben")
     ap.add_argument("--einstellen", nargs="+", metavar="SCHLUESSEL=WERT",
                     help="Einstellungen speichern: ablage=..., archiv=..., eingang=..., name=...")
+    ap.add_argument("--positionen", action="store_true",
+                    help="Positionstabellen erkennen und tabulator-getrennt ausgeben (zum Einfuegen in Excel)")
     ap.add_argument("--profil", help="Profil fuer diesen Lauf (sonst das aktive); mit --einstellen/--empfaenger: "
                                      "Profil, das geaendert wird")
     ap.add_argument("--profile", action="store_true", help="Profile und Empfaenger anzeigen")
@@ -723,6 +786,14 @@ def main(argv: list[str] | None = None) -> int:
                                           root=r["root"])
                 if r["ablage"].status == "Fehler":
                     n_err += 1
+                elif r["ablage"].status == "abgelegt" and settings.metadaten_xml:
+                    from app.storage.metadata import row_values
+                    single = profile.empfaenger[0].name if len(profile.empfaenger) == 1 else ""
+                    vals, conf = row_values(r, settings, single)
+                    pg = f"{r['seg'].page_from}-{r['seg'].page_to}"
+                    writer.write_metadata(r["ablage"].path, pdf, pg, values=vals, confidence=conf, row=r,
+                                          parts=[(pdf, r["seg"].page_from, r["seg"].page_to, writer._sha_of(pdf))],
+                                          profile=profile.name)
             if archive_root and rows and all(r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat") for r in rows):
                 arch = writer.archive(pdf, archive_root)
                 for r in rows:
