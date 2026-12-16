@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from app.gui.pageview import PageView
+from app.gui.preload import DocCache, ImageCache, Preloader, render_image
 from app.gui.positions import PositionsPanel
 from app.pdf.reader import PdfProblem
 from app.profiles import load_profiles
@@ -59,6 +60,7 @@ class DocModel(QAbstractTableModel):
     def __init__(self, session: Session):
         super().__init__()
         self.s = session
+        self._groups: list[int] | None = None
 
     def rowCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.s.docs)
@@ -82,13 +84,17 @@ class DocModel(QAbstractTableModel):
 
     def _group(self, row: int) -> int:
         """Wechselnde Hintergrundfarbe je Datei: Dokumente einer Datei stehen erkennbar zusammen."""
-        g, prev = 0, None
-        for d in self.s.docs[:row + 1]:
-            pdf = d.parts[0].pdf
-            if prev is not None and pdf != prev:
-                g += 1
-            prev = pdf
-        return g % 2
+        docs = self.s.docs
+        if self._groups is None or len(self._groups) != len(docs):
+            g, prev, out = 0, None, []
+            for d in docs:
+                pdf = d.parts[0].pdf
+                if prev is not None and pdf != prev:
+                    g += 1
+                prev = pdf
+                out.append(g % 2)
+            self._groups = out
+        return self._groups[row]
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         d: Doc = self.s.docs[index.row()]
@@ -147,12 +153,14 @@ class DocModel(QAbstractTableModel):
         return False
 
     def refresh(self) -> None:
+        self._groups = None
         self.beginResetModel()
         self.endResetModel()
 
     def append(self, docs: list) -> None:
         """Neue Dokumente anhaengen, ohne die Auswahl zu verlieren (waehrend des Erkennens)."""
         old = len(self.s.docs)
+        self._groups = None
         if docs:
             self.beginInsertRows(QModelIndex(), old, old + len(docs) - 1)
             self.s.add(docs)
@@ -171,12 +179,12 @@ class ListDelegate(QStyledItemDelegate):
     def createEditor(self, parent, option, index):
         key = EDIT_COLS.get(index.column())
         s = self.w.session
-        items = {"Empfaenger": s.recipients(), "Typ": list(s.doctypes), "Lieferant": s.known_folders()}.get(key)
+        items = {"Empfaenger": s.recipients(), "Typ": s.doctype_names(), "Lieferant": s.known_folders()}.get(key)
         if items is None:
             return super().createEditor(parent, option, index)
         cb = QComboBox(parent)
         cb.addItems(items)
-        cb.setEditable(key == "Lieferant")              # neuer Lieferant = neuer Ordner
+        cb.setEditable(key in ("Lieferant", "Typ"))     # neuer Lieferant = neuer Ordner, neuer Typ wird gemerkt
         return cb
 
     def setEditorData(self, editor, index):
@@ -228,6 +236,10 @@ class MainWindow(QMainWindow):
         self.page_index = 0                     # Seite innerhalb des aktuellen Dokuments
         self.session = Session(profile=profile, use_ocr=use_ocr, ablage=ablage)
         self.model = DocModel(self.session)
+        self.images = ImageCache(60)
+        self._docs = DocCache()
+        self.preloader = Preloader(self.images, lambda pdf, no: self.session.words_for(pdf, no))
+        self.preloader.start()
         self._build()
         self._load_profile_combo()
         self._update_title()
@@ -275,6 +287,7 @@ class MainWindow(QMainWindow):
 
         # Vorschau
         self.view = PageView()
+        self.view.image_provider = self._image
         self.lbl_page = QLabel()
         self.btn_prev = QPushButton("◀")
         self.btn_next = QPushButton("▶")
@@ -303,7 +316,7 @@ class MainWindow(QMainWindow):
         for key in FIELDS:
             if key in ("Empfaenger", "Lieferant", "Typ", "Leistungsart"):
                 w = QComboBox()
-                w.setEditable(key in ("Lieferant", "Leistungsart"))
+                w.setEditable(key in ("Lieferant", "Leistungsart", "Typ"))
                 w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
                 if w.isEditable():
                     w.lineEdit().editingFinished.connect(lambda k=key: self._edited(k))
@@ -340,10 +353,40 @@ class MainWindow(QMainWindow):
         for b in (self.btn_ok, self.btn_merge, self.btn_split, self.btn_again):
             form.addRow(b)
 
-        self.positions = PositionsPanel(self.session.settings, self.use_ocr)
+        self.positions = PositionsPanel(self.session.settings, self.use_ocr,
+                                        words_provider=lambda pdf, no: self.session.words_for(pdf, no))
+        pos_w = QWidget()
+        pl = QVBoxLayout(pos_w)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.positions, 3)
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(6, 0, 6, 6)
+        head = QHBoxLayout()
+        head.addWidget(QLabel("<b>Alle Positionen des Dokuments</b> (gehen so in die XML)"))
+        head.addStretch(1)
+        self.btn_no_table = QPushButton("Diese Seite: keine Tabelle")
+        self.btn_no_table.setToolTip("Falsch erkannte Tabelle dieser Seite verwerfen (nicht kopieren, nicht in die XML)")
+        self.btn_copy_all = QPushButton("Alle kopieren")
+        head.addWidget(self.btn_no_table)
+        head.addWidget(self.btn_copy_all)
+        bl.addLayout(head)
+        self.lbl_pages = QLabel()
+        self.lbl_pages.setWordWrap(True)
+        self.lbl_sum = QLabel()
+        self.lbl_sum.setWordWrap(True)
+        bl.addWidget(self.lbl_pages)
+        bl.addWidget(self.lbl_sum)
+        from PySide6.QtWidgets import QTableWidget
+        self.all_grid = QTableWidget()
+        self.all_grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.all_grid.setAlternatingRowColors(True)
+        bl.addWidget(self.all_grid, 1)
+        pl.addWidget(box, 2)
         self.tabs = QTabWidget()
         self.tabs.addTab(form_w, "Angaben")
-        self.tabs.addTab(self.positions, "Positionen")
+        self.tabs.addTab(pos_w, "Positionen")
+        self.pos_tab = pos_w
 
         split = QSplitter()
         split.addWidget(self.table)
@@ -376,7 +419,10 @@ class MainWindow(QMainWindow):
         self.btn_split.clicked.connect(self.split_here)
         self.btn_again.clicked.connect(self.reanalyze)
         self.model.checkedChanged.connect(self._update_title)
-        self.tabs.currentChanged.connect(lambda _: self._sync_table_overlay())
+        self.tabs.currentChanged.connect(lambda _: self._tab_changed())
+        self.btn_no_table.clicked.connect(self.no_table_here)
+        self.btn_copy_all.clicked.connect(self.copy_all_positions)
+        self.preloader.done.connect(self._preloaded)
         self.positions.tableChanged.connect(self._sync_table_overlay)
         self.positions.modeChanged.connect(self.view.set_mode)
         self.positions.message.connect(self.say)
@@ -440,10 +486,122 @@ class MainWindow(QMainWindow):
         self.say(f"{LABELS.get(key, key)} aus dem PDF übernommen: {value}"
                  + (f"  (markiert: {text})" if text != value else ""))
 
+    # ------------------------------------------------------------ Vorladen
+    def _image(self, pdf: Path, no: int):
+        img = self.images.get((pdf, no))
+        if img is None:
+            img = render_image(self._docs.get(pdf), no)
+            self.images.put((pdf, no), img)
+        return img
+
+    def _schedule_preload(self, row: int) -> None:
+        """Aktuelles Dokument zuerst, dann die naechsten drei, dann das vorherige."""
+        docs = self.session.docs
+        if not (0 <= row < len(docs)):
+            return
+        tasks = []
+        cur = docs[row].pages
+        tasks += [("bild", p, n) for p, n in cur]
+        tasks += [("woerter", p, n) for p, n in cur]
+        for k in (row + 1, row + 2, row + 3, row - 1):
+            if 0 <= k < len(docs):
+                tasks += [("bild", p, n) for p, n in docs[k].pages[:10]]
+        if row + 1 < len(docs):
+            tasks += [("woerter", p, n) for p, n in docs[row + 1].pages[:5]]
+        self.preloader.schedule(tasks)
+
+    def _preloaded(self, kind: str, pdf, no: int) -> None:
+        row = self.current()
+        if kind == "woerter" and row >= 0 and (pdf, no) in self.session.docs[row].pages and self._pos_visible():
+            self._refresh_summary()
+
+    # ------------------------------------------------------------ Positionen des Dokuments
+    def _pos_visible(self) -> bool:
+        return self.tabs.currentWidget() is self.pos_tab
+
+    def _tab_changed(self) -> None:
+        if self._pos_visible():
+            row = self.current()
+            if row >= 0:
+                d = self.session.docs[row]
+                self.positions.load(*d.pages[self.page_index], d.values.get("Lieferant", ""))
+                self._refresh_summary()
+        self._sync_table_overlay()
+
+    def _refresh_summary(self) -> None:
+        row = self.current()
+        from PySide6.QtWidgets import QTableWidgetItem
+        if row < 0:
+            self.all_grid.setRowCount(0)
+            self.lbl_pages.setText("")
+            self.lbl_sum.setText("")
+            return
+        d = self.session.docs[row]
+        cols, rows, notes = self.session.all_positions(d, only_loaded=True)
+        self.lbl_pages.setText(" · ".join(notes))
+        total = self.session.positions_sum(cols, rows)
+        amount = d.values.get("Betrag", "")
+        if total is None:
+            self.lbl_sum.setText("Keine Betrag-Spalte (Rolle 'Betrag' setzen) - keine Summenkontrolle.")
+        else:
+            try:
+                diff = float(amount) - total if amount else None
+            except ValueError:
+                diff = None
+            if diff is None:
+                self.lbl_sum.setText(f"Summe Positionen: {total:.2f}")
+            elif abs(diff) < 0.01:
+                self.lbl_sum.setText(f"<span style='color:#1a7a1a'>Summe Positionen {total:.2f} = Betrag {amount} ✓</span>")
+            else:
+                self.lbl_sum.setText(f"<span style='color:#b36b00'>Summe Positionen {total:.2f} · Betrag {amount} · "
+                                     f"Differenz {diff:+.2f} (z. B. MwSt, Rabatt, Rundung)</span>")
+        self.all_grid.clear()
+        self.all_grid.setColumnCount(len(cols))
+        self.all_grid.setRowCount(len(rows))
+        self.all_grid.setHorizontalHeaderLabels(cols)
+        for i, r in enumerate(rows):
+            for k, v in enumerate(r):
+                self.all_grid.setItem(i, k, QTableWidgetItem(v))
+        self.all_grid.resizeColumnsToContents()
+        for k in range(len(cols)):
+            self.all_grid.setColumnWidth(k, min(self.all_grid.columnWidth(k), 260))
+
+    def no_table_here(self) -> None:
+        row, key = self.current(), self.positions._loaded
+        if row < 0 or not key:
+            return
+        self.session.docs[row].tables[key] = None
+        self.positions.table = None
+        self.positions._show()
+        self._refresh_summary()
+        self.say("Tabelle dieser Seite verworfen ('Automatisch erkennen' holt sie zurück).")
+
+    def copy_all_positions(self) -> None:
+        row = self.current()
+        if row < 0:
+            return
+        from app.pdf.tables import to_tsv
+        cols, rows, _ = self.session.all_positions(self.session.docs[row])
+        if not rows:
+            self.say("Keine Positionen in diesem Dokument.")
+            return
+        QApplication.clipboard().setText(to_tsv([cols] + rows))
+        self._refresh_summary()
+        self.say(f"{len(rows)} Positionen aller Seiten kopiert - in Excel mit Strg+V einfügen.")
+
     def _remember_table(self) -> None:
-        row, t = self.current(), self.positions.table
-        if row >= 0 and t is not None and self.positions._loaded:
-            self.session.docs[row].tables[self.positions._loaded] = t
+        """Von Hand angepasste Tabelle beim Dokument merken (gilt fuer XML); sonst wird beim Ablegen
+        mit dem dann gewaehlten Lieferanten (Vorlage) bzw. automatisch neu erkannt."""
+        row, t, key = self.current(), self.positions.table, self.positions._loaded
+        if row < 0 or not key:
+            return
+        tables = self.session.docs[row].tables
+        if t is not None and t.source == "von Hand":
+            tables[key] = t
+        elif t is not None or tables.get(key, 0) is not None:
+            tables.pop(key, None)                  # 'Automatisch erkennen' hebt auch 'keine Tabelle' auf
+        if self._pos_visible():
+            self._refresh_summary()
 
     def _list_edited(self, row: int) -> None:
         self._update_title()
@@ -470,7 +628,7 @@ class MainWindow(QMainWindow):
     def _fill_choices(self) -> None:
         s = self.session
         for key, items in (("Empfaenger", s.recipients()), ("Lieferant", s.known_folders()),
-                           ("Typ", list(s.doctypes)), ("Leistungsart", [""] + list(s.categories))):
+                           ("Typ", s.doctype_names()), ("Leistungsart", [""] + s.category_names())):
             cb: QComboBox = self.inputs[key]
             cb.clear()
             cb.addItems(items)
@@ -609,6 +767,7 @@ class MainWindow(QMainWindow):
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
         self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed)
+        self._schedule_preload(row)
         self.goto_page(0)
 
     @staticmethod
@@ -656,11 +815,19 @@ class MainWindow(QMainWindow):
         self.btn_prev.setEnabled(k > 0)
         self.btn_next.setEnabled(k < len(pages) - 1)
         self.btn_split.setEnabled(not d.filed and k > 0)
-        self.positions.load(pdf, no, d.values.get("Lieferant", ""))
+        if self._pos_visible():                 # Positionen nur lesen, wenn der Reiter offen ist
+            excluded = (pdf, no) in d.tables and d.tables[(pdf, no)] is None
+            self.positions.load(pdf, no, d.values.get("Lieferant", ""))
+            if excluded:
+                self.positions.table = None
+                self.positions._show()
+            self._refresh_summary()
+        else:
+            self.positions.set_supplier(d.values.get("Lieferant", ""))
 
     def _sync_table_overlay(self) -> None:
         t = self.positions.table
-        on = self.tabs.currentWidget() is self.positions
+        on = self._pos_visible()
         self.view.set_table(t.area if t else None, t.bounds if t else [], visible=on)
         if not on:
             self.positions.btn_area.setChecked(False)
@@ -776,6 +943,9 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
             self.thread.wait(5000)
+        self.preloader.stop()
+        self.preloader.wait(5000)
+        self._docs.close()
         super().closeEvent(e)
 
 

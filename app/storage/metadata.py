@@ -66,13 +66,20 @@ def xml_path(pdf: Path) -> Path:
 
 def build_xml(pdf: Path, values: dict, detected: dict | None = None, confidence: dict | None = None,
               row: dict | None = None, parts: list[tuple[Path, int, int, str]] | None = None,
-              tables: list | None = None, profile: str = "") -> ET.ElementTree:
+              tables: list | None = None, profile: str = "", target_root: Path | None = None,
+              target_folder: list[str] | None = None) -> ET.ElementTree:
     detected, confidence = detected or values, confidence or {}
     root = ET.Element("dokument", version="1")
     ET.SubElement(root, "pdf").text = Path(pdf).name
     ET.SubElement(root, "abgelegt").text = datetime.now().isoformat(timespec="seconds")
     if profile:
         ET.SubElement(root, "profil").text = profile
+    ab = ET.SubElement(root, "ablage")
+    ET.SubElement(ab, "pfad").text = str(pdf)
+    if target_root is not None:
+        ET.SubElement(ab, "wurzel").text = str(target_root)
+    if target_folder is not None:
+        ET.SubElement(ab, "ordner").text = "\\".join(target_folder)
     if parts:
         q = ET.SubElement(root, "quelle")
         for src, a, b, sha in parts:
@@ -82,12 +89,12 @@ def build_xml(pdf: Path, values: dict, detected: dict | None = None, confidence:
         el = ET.SubElement(ang, k)
         el.text = values.get(k, "")
         if detected.get(k, "") != values.get(k, ""):
+            el.set("geaendert", "ja")                       # von Hand korrigiert: gilt als sicher
             el.set("erkannt", detected.get(k, ""))
-            el.set("geaendert", "ja")
-        if k in confidence:
+        elif k in confidence:
             el.set("sicherheit", f"{confidence[k]:.2f}")
     if row:
-        er = ET.SubElement(root, "erkennung")
+        er = ET.SubElement(root, "erkennung", hinweis="urspruengliche automatische Erkennung, vor Korrekturen")
         sup, dt, svc = row.get("supplier"), row.get("doctype"), row.get("service")
         if sup:
             ET.SubElement(er, "lieferant", quelle=sup.source, name=sup.detected or sup.name,

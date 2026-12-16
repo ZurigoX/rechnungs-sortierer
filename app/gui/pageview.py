@@ -42,6 +42,7 @@ class PageView(QGraphicsView):
         self._drag_start: QPointF | None = None
         self._drag_line: int | None = None
         self._pick_item = None
+        self.image_provider = None       # (pdf, seite) -> QImage, z. B. aus dem Vorlade-Speicher
 
     # ------------------------------------------------------------ Seite
     def set_page(self, pdf: Path | None, page_no: int = 1) -> None:
@@ -51,7 +52,9 @@ class PageView(QGraphicsView):
         self._pix = None
         if pdf is None:
             return
-        self._pix = self.scene().addPixmap(render_page(pdf, page_no))
+        img = self.image_provider(pdf, page_no) if self.image_provider else None
+        pix = QPixmap.fromImage(img) if img is not None else render_page(pdf, page_no)
+        self._pix = self.scene().addPixmap(pix)
         self.scene().setSceneRect(self._pix.boundingRect())
         if self._fit:
             self.fit_width()

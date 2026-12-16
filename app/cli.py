@@ -791,9 +791,16 @@ def main(argv: list[str] | None = None) -> int:
                     single = profile.empfaenger[0].name if len(profile.empfaenger) == 1 else ""
                     vals, conf = row_values(r, settings, single)
                     pg = f"{r['seg'].page_from}-{r['seg'].page_to}"
+                    from app.pdf.tables import page_words, table_for
+                    tables = []
+                    for no in range(r["seg"].page_from, r["seg"].page_to + 1):
+                        tb = table_for(page_words(pdf, no, settings, not args.no_ocr), vals["Lieferant"])
+                        if tb and tb.rows:
+                            tables.append((pdf, no, tb))
                     writer.write_metadata(r["ablage"].path, pdf, pg, values=vals, confidence=conf, row=r,
                                           parts=[(pdf, r["seg"].page_from, r["seg"].page_to, writer._sha_of(pdf))],
-                                          profile=profile.name)
+                                          tables=tables, profile=profile.name, target_root=r.get("root"),
+                                          target_folder=r["target"].folder)
             if archive_root and rows and all(r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat") for r in rows):
                 arch = writer.archive(pdf, archive_root)
                 for r in rows:

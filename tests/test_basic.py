@@ -1795,7 +1795,7 @@ def test_gui_flow(tmp_path, monkeypatch):
     # Positionen der Tabellen-Rechnung: automatisch erkannt, Rolle setzen, kopieren, Vorlage merken
     w.table.selectRow(2)
     app.processEvents()
-    w.tabs.setCurrentWidget(w.positions)
+    w.tabs.setCurrentWidget(w.pos_tab)
     p = w.positions
     assert p.table and len(p.table.rows) == 3 and w.view.show_table
     p._set_role(0, p_roles_index("ignorieren"))
@@ -1931,11 +1931,17 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     w.start_pick("Betrag")
     w._picked((290, 205, 490, 220))
     assert s.docs[2].values["Betrag"] == "262.50"
-    # XML einschalten, Positionen ansehen (wird mitgespeichert), ablegen
+    # XML einschalten, Positionen anpassen: Rolle, Zelle korrigieren - alles muss in die XML
     w.chk_xml.setChecked(True)
     assert Settings.load().metadaten_xml is True
-    w.tabs.setCurrentWidget(w.positions)
+    w.tabs.setCurrentWidget(w.pos_tab)
     app.processEvents()
+    p = w.positions
+    p._set_role(4, p_roles_index("Betrag"))
+    p._set_role(0, p_roles_index("ignorieren"))
+    p.grid.item(2, 1).setText("Kleinmaterial (korrigiert)")
+    assert p.table.rows[1][1] == "Kleinmaterial (korrigiert)"
+    assert s.docs[2].tables and next(iter(s.docs[2].tables.values())) is p.table
     s.docs[2].checked = True
     w.file_checked()
     d = s.docs[2]
@@ -1947,6 +1953,11 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     assert root.find("angaben/Leistung").get("geaendert") == "ja"
     assert root.find("angaben/Leistung").text == "Heizungsservice 2026"
     assert len(root.findall("positionen/tabelle/zeile")) == 3
+    tab = root.find("positionen/tabelle")
+    assert [sp.get("rolle") for sp in tab.findall("spalte")] == [None, None, None, "Betrag"]   # Pos ignoriert
+    assert tab.findall("zeile")[1].find("zelle").text == "Kleinmaterial (korrigiert)"
+    assert root.find("ablage/pfad").text == str(d.path)
+    assert root.find("angaben/Leistung").get("sicherheit") is None     # korrigiert: keine Sicherheit mehr
     # Rueckgaengig loescht auch die XML-Datei
     w.undo()
     assert not d.xml.exists() if d.xml else True
@@ -1963,6 +1974,90 @@ def test_cli_writes_xml_when_switched_on(tmp_path, monkeypatch):
     xmls = sorted(abl.rglob("*.xml"))
     assert len(xmls) == 3 and all(x.with_suffix(".pdf").exists() for x in xmls)
     assert read_xml(xmls[0])["Lieferant"] == "SBB"
+    import xml.etree.ElementTree as ET
+    assert ET.parse(xmls[0]).getroot().find("ablage/ordner").text == "SBB"
     assert main(["--rueckgaengig", "letzte"]) == 0
     assert not list(abl.rglob("*.xml"))
     assert main(["--einstellen", "xml=vielleicht"]) == 2
+
+
+def test_xml_positions_follow_current_supplier_and_template(tmp_path, monkeypatch):
+    """Ohne Oberflaeche: Positionen kommen immer in die XML - mit der Vorlage des zuletzt gewaehlten Lieferanten."""
+    import xml.etree.ElementTree as ET
+    from app.pdf.tables import auto_table, save_template
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _table_pdf(src / "t.pdf")
+    st = Settings.load()
+    st.metadaten_xml = True
+    st.save()
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    words = s.words_for(src / "t.pdf", 1)
+    t = auto_table(words)
+    t.roles = ["ignorieren", "Beschreibung", "Menge", "Einzelpreis", "Betrag"]
+    save_template("Heizung Muster", t, words)
+    s.set_value(0, "Lieferant", "Heizung Muster")          # erst jetzt gewaehlt -> dessen Vorlage gilt
+    s.file([0])
+    tab = ET.parse(s.docs[0].xml).getroot().find("positionen/tabelle")
+    assert tab.get("quelle") == "Vorlage Heizung Muster"
+    assert [sp.get("rolle") for sp in tab.findall("spalte")] == ["Beschreibung", "Menge", "Einzelpreis", "Betrag"]
+    assert ET.parse(s.docs[0].xml).getroot().find("angaben/Lieferant").text == "Heizung Muster"
+
+
+def test_gui_types_preload_and_document_positions(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    from app.recognition.doctype import load_doctypes
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    _table_pdf(src / "Scan 3.pdf")
+    w = MainWindow(use_ocr=False)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    # Typen alphabetisch, neuer Typ wird dauerhaft angelegt
+    cb = w.inputs["Typ"]
+    names = [cb.itemText(i) for i in range(cb.count())]
+    assert names == sorted(names, key=str.casefold) and cb.isEditable()
+    w.table.selectRow(1)
+    app.processEvents()
+    cb.setCurrentText("Arztzeugnis")
+    w._edited("Typ")
+    assert s.docs[1].values["Typ"] == "Arztzeugnis" and "Arztzeugnis" in load_doctypes()
+    assert load_doctypes()["Arztzeugnis"]["stark"] == ["arztzeugnis"]
+    w._fill_choices()
+    assert "Arztzeugnis" in [cb.itemText(i) for i in range(cb.count())]
+    # Vorladen: Seiten des naechsten Dokuments liegen bald im Zwischenspeicher
+    nxt = s.docs[2].pages[0]
+    end = time.time() + 10
+    while time.time() < end and nxt not in w.images:
+        app.processEvents()
+        time.sleep(0.02)
+    assert nxt in w.images
+    # Positionen werden nur gelesen, wenn der Reiter offen ist
+    w.table.selectRow(2)
+    app.processEvents()
+    assert w.positions._loaded is None or w.positions._loaded != s.docs[2].pages[0]
+    w.tabs.setCurrentWidget(w.pos_tab)
+    app.processEvents()
+    assert w.positions.table and w.all_grid.rowCount() == 3
+    assert w.all_grid.horizontalHeaderItem(0).text() == "Seite"
+    w.inputs["Betrag"].setText("262.50")
+    w._edited("Betrag")
+    w.positions._set_role(4, p_roles_index("Betrag"))
+    assert "= Betrag 262.50" in w.lbl_sum.text()
+    w.copy_all_positions()
+    assert app.clipboard().text().splitlines()[0].startswith("Seite\t")
+    # falsche Tabelle verwerfen -> nicht mehr in den Positionen des Dokuments
+    w.no_table_here()
+    assert w.all_grid.rowCount() == 0 and "ausgeschlossen" in w.lbl_pages.text()
+    assert s.positions_for(s.docs[2]) == []
+    w.positions.auto()                                  # zurueckholen
+    assert s.positions_for(s.docs[2])
+    w.close()

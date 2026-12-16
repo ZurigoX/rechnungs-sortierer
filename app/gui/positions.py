@@ -19,9 +19,10 @@ class PositionsPanel(QWidget):
     modeChanged = Signal(str)         # 'none' | 'area' | 'columns'
     message = Signal(str)
 
-    def __init__(self, settings, use_ocr: bool = True, parent=None):
+    def __init__(self, settings, use_ocr: bool = True, parent=None, words_provider=None):
         super().__init__(parent)
         self.settings, self.use_ocr = settings, use_ocr
+        self.words_provider = words_provider          # Session.words_for (gemeinsamer Zwischenspeicher)
         self.words: list = []
         self.table: Table | None = None
         self.supplier = ""
@@ -46,6 +47,8 @@ class PositionsPanel(QWidget):
         self.btn_del = QPushButton("Vorlage löschen")
         self.grid = QTableWidget()
         self.grid.setAlternatingRowColors(True)
+        self.grid.itemChanged.connect(self._cell_edited)
+        self._filling = False
 
         top = QHBoxLayout()
         for w in (self.btn_auto, self.btn_area, self.btn_cols):
@@ -80,6 +83,8 @@ class PositionsPanel(QWidget):
 
     # ------------------------------------------------------------ Laden
     def words_for(self, pdf: Path, page_no: int) -> list:
+        if self.words_provider:
+            return self.words_provider(pdf, page_no)
         key = (pdf, page_no)
         if key not in self._cache:
             self._cache[key] = page_words(pdf, page_no, self.settings, self.use_ocr)
@@ -140,13 +145,20 @@ class PositionsPanel(QWidget):
 
     # ------------------------------------------------------------ Anzeige
     def _show(self) -> None:
+        self._filling = True
+        try:
+            self._fill()
+        finally:
+            self._filling = False
+        self.tableChanged.emit()
+
+    def _fill(self) -> None:
         t = self.table
         self.grid.clear()
         if not t:
             self.grid.setRowCount(0)
             self.grid.setColumnCount(0)
             self.source.setText("Keine Tabelle erkannt - 'Bereich aufziehen' und Spalten setzen.")
-            self.tableChanged.emit()
             return
         n = len(t.header)
         t.roles = (t.roles + [""] * n)[:n]
@@ -172,11 +184,22 @@ class PositionsPanel(QWidget):
         self.grid.resizeColumnsToContents()
         for k in range(n):
             self.grid.setColumnWidth(k, min(max(self.grid.columnWidth(k), 90), 260))
+
+    def _cell_edited(self, it) -> None:
+        """Korrektur im Raster sofort in die Tabelle uebernehmen (gilt fuer Kopieren und XML)."""
+        if self._filling or not self.table or it.row() < 1:
+            return
+        r = self.table.rows[it.row() - 1]
+        while len(r) <= it.column():
+            r.append("")
+        r[it.column()] = it.text()
+        self.table.source = "von Hand"
         self.tableChanged.emit()
 
     def _set_role(self, k: int, idx: int) -> None:
         if self.table:
             self.table.roles[k] = ROLES[idx]
+            self.table.source = "von Hand"
             self._show()
 
     # ------------------------------------------------------------ Kopieren / Vorlage

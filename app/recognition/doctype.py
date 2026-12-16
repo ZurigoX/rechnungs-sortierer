@@ -247,6 +247,25 @@ def load_doctypes(path: Path | None = None) -> dict[str, dict]:
     return dict(DEFAULT_DOCTYPES)
 
 
+def add_doctype(name: str, path: Path | None = None) -> bool:
+    """Neuen Dokumenttyp (von Hand in der Pruefmaske eingetragen) in dokumenttypen.json aufnehmen.
+
+    Der Name selbst wird starkes Stichwort; weitere Stichwoerter koennen in der Datei ergaenzt werden.
+    Liefert True, wenn neu angelegt.
+    """
+    name = name.strip()
+    if not name:
+        return False
+    path = path or doctypes_path()
+    load_doctypes(path)                                   # sorgt fuer eine aktuelle Datei
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if any(k.lower() == name.lower() for k in raw if not k.startswith("_")):
+        return False
+    raw[name] = {"stark": [name.lower()], "schwach": [], "gegen": [], "_angelegt": "von Hand in der Pruefmaske"}
+    path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
 def _has_invoice_signal(text: str) -> bool:
     from app.recognition.fields import find_amount, find_invoice_number
     return bool(find_amount(text) or find_invoice_number(text))

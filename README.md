@@ -23,9 +23,11 @@ eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
    gleiche Hintergrundfarbe, so sieht man Blaetter, die in mehreren Scans erfasst wurden.
 2. Dokument anklicken: Vorschau in der Mitte (◀ ▶ / Bild auf/ab blaettern, Strg+Mausrad zoomen),
    Angaben rechts. **Gelb** = bitte pruefen. Aenderungen berechnen Ordner und Dateinamen sofort neu.
-   - Werte aendern: rechts im Feld eintippen (bei Lieferant und Leistungsart auch neue Werte - ein neuer
-     Lieferant ergibt einen neuen Ordner) oder direkt in der Liste links: Doppelklick (oder F2) auf
-     Empfaenger, Typ, Lieferant, Datum, Leistung oder Betrag.
+   - Werte aendern: rechts im Feld eintippen oder direkt in der Liste links: Doppelklick (oder F2) auf
+     Empfaenger, Typ, Lieferant, Datum, Leistung oder Betrag. Auswahllisten sind alphabetisch.
+     Neue Werte: Lieferant (ergibt einen neuen Ordner), Leistungsart und Typ einfach eintippen. Ein neuer
+     Typ wird in `dokumenttypen.json` aufgenommen (sein Name gilt als Stichwort; weitere Stichwoerter
+     dort ergaenzen) und steht ab dann in der Liste.
    - **aus PDF**: Knopf neben dem Feld druecken, dann in der Vorschau einen Bereich aufziehen - der Text
      darin wird uebernommen (Datum als jjjj.mm.tt, Betrag als 1234.50, bei der Nummer ohne "Rechnung Nr.").
      Esc bricht ab. Bei Scans braucht es die Texterkennung (nicht mit `--no-ocr` starten).
@@ -45,6 +47,15 @@ Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen s
 *Kopieren* legt die Tabelle tabulator-getrennt in die Zwischenablage (in Excel mit Strg+V einfuegen).
 *Fuer <Lieferant> merken* speichert Spaltenaufteilung und Rollen (`tabellen_vorlagen.json`); die naechste
 Rechnung dieses Lieferanten wird damit automatisch gleich aufgeteilt.
+
+Unten im Reiter: **Alle Positionen des Dokuments** - alle Seiten zusammen, so wie sie in die XML gehen,
+mit Seitennummer. Je Seite steht, woher die Tabelle kommt (von Hand, Vorlage, automatisch, keine,
+Zahlschein). *Diese Seite: keine Tabelle* verwirft eine falsch erkannte Tabelle (*Automatisch erkennen*
+holt sie zurueck). *Alle kopieren* legt alle Positionen in die Zwischenablage. Summenkontrolle: die Summe
+der Spalte mit Rolle *Betrag* wird mit dem Betrag des Dokuments verglichen (Differenz z. B. MwSt).
+
+Geschwindigkeit: Seitenbilder des aktuellen und der naechsten Dokumente werden im Hintergrund vorgeladen
+(auch die Woerter fuer Positionen und *aus PDF*); Positionen werden nur gelesen, wenn der Reiter offen ist.
 
 Profile und Empfaenger werden (noch) in der Kommandozeile eingerichtet, siehe unten.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
@@ -94,10 +105,18 @@ Ohne Profil gilt die allgemeine Einstellung:
 
 ## Angaben als XML
 Schalter in der Oberflaeche oder `python -m app.cli --einstellen xml=ja` (aus: `xml=nein`). Beim Ablegen
-entsteht neben jedem PDF eine XML-Datei mit gleichem Namen: Profil, Quelle (Scan-Datei, Seiten,
-Pruefsumme), alle Angaben mit erkanntem Wert, Sicherheit und Kennzeichen `geaendert="ja"`, Herkunft der
-Erkennung (Quelle, Alternativen, IBAN) und - wenn in der Oberflaeche angesehen - die Positionstabellen mit
-Spaltenrollen. Rueckgaengig loescht die XML-Dateien mit.
+entsteht neben jedem PDF eine XML-Datei mit gleichem Namen. Sie wird erst beim Ablegen geschrieben und
+enthaelt deshalb immer den Stand der Maske:
+- `angaben`: alle Felder mit dem aktuellen Wert; korrigierte Felder mit `geaendert="ja"` und dem
+  urspruenglich erkannten Wert (`erkannt=`), nicht korrigierte mit der Sicherheit der Erkennung
+- `ablage`: endgueltiger Pfad, Ablage-Wurzel und Ordner
+- `quelle`: Scan-Datei(en), Seiten und Pruefsumme - nach Zusammenfuehren/Trennen der aktuelle Stand
+- `positionen`: Tabellen aller Seiten mit Spaltenrollen; von Hand angepasste Tabellen (Bereich, Spalten,
+  Rollen, Zellen im Raster) so wie bearbeitet, sonst die Vorlage des gewaehlten Lieferanten bzw. die
+  automatische Erkennung
+- `erkennung`: urspruengliche automatische Erkennung (Quelle, Alternativen, IBAN) - nur zur Nachverfolgung
+Rueckgaengig loescht die XML-Dateien mit. Abgelegte Dokumente sind gesperrt; fuer Aenderungen:
+Rueckgaengig, korrigieren, erneut ablegen.
 
 ## Unbekannte Dokumente
 - Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst

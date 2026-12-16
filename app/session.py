@@ -125,6 +125,7 @@ class Session:
         self.input_dir: Path | None = Path(self.profile.eingang) if self.profile.eingang else None
         self.last_protocol: Path | None = None
         self.learned: list[str] = []
+        self._words: dict[tuple[Path, int], list] = {}
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -224,10 +225,21 @@ class Session:
         return str(Path(d.root).joinpath(*d.target.folder, d.target.filename))
 
     # ------------------------------------------------------------ Bearbeiten
+    def doctype_names(self) -> list[str]:
+        return sorted(self.doctypes, key=str.casefold)
+
+    def category_names(self) -> list[str]:
+        return sorted(self.categories, key=str.casefold)
+
     def set_value(self, i: int, key: str, value: str) -> None:
         d = self.docs[i]
         if d.filed or d.values.get(key, "") == value:
             return
+        if key == "Typ" and value.strip() and value.strip() not in self.doctypes:
+            from app.recognition.doctype import add_doctype
+            if add_doctype(value):                     # neuer Typ: dauerhaft in dokumenttypen.json
+                self.learned.append(f"neuer Dokumenttyp '{value.strip()}' angelegt (dokumenttypen.json)")
+            self.doctypes = load_doctypes()
         d.values[key] = value.strip()
         self.replan()
 
@@ -245,6 +257,7 @@ class Session:
             else:
                 prev.parts.append(Part(p.pdf, p.page_from, p.page_to))
         prev.checked = False
+        prev.tables.update(cur.tables)
         del self.docs[i]
         self.replan()
 
@@ -261,6 +274,9 @@ class Session:
         d.parts = front
         d.checked = False
         new = self._doc_from_row(back, self._analyze_parts(back))
+        for key in pages[at:]:
+            if key in d.tables:
+                new.tables[key] = d.tables.pop(key)
         self.docs.insert(i + 1, new)
         self.replan()
 
@@ -278,8 +294,94 @@ class Session:
         """Werte des Dokuments aus dem Text neu erkennen (verwirft Korrekturen)."""
         d = self.docs[i]
         new = self._doc_from_row(d.parts, self._analyze_parts(d.parts))
+        new.tables = d.tables
         self.docs[i] = new
         self.replan()
+
+    # ------------------------------------------------------------ Positionen
+    def words_for(self, pdf: Path, page_no: int) -> list:
+        """Woerter mit Lage einer Seite (zwischengespeichert; bei Scans per Texterkennung)."""
+        from app.pdf.tables import page_words
+        key = (pdf, page_no)
+        if key not in self._words:
+            self._words[key] = page_words(pdf, page_no, self.settings, self.use_ocr)
+        return self._words[key]
+
+    def _slip_only(self, pdf: Path, no: int) -> bool:
+        """Reine Zahlschein-Seite: dort gibt es keine Positionen (Betragsfelder sind keine Tabelle)."""
+        from app.recognition.pagetypes import is_payment_slip_only
+        pages = self.pages.get(pdf)
+        return bool(pages) and len(pages) >= no and is_payment_slip_only(pages[no - 1].text)
+
+    def positions_for(self, d: Doc) -> list[tuple[Path, int, object]]:
+        """Positionstabellen aller Seiten des Dokuments in der aktuellen Fassung.
+
+        In der Oberflaeche bearbeitete Tabellen (Bereich, Spalten, Rollen, Zellen) gehen vor; sonst die
+        Vorlage des aktuell gewaehlten Lieferanten, sonst die automatische Erkennung.
+        """
+        from app.pdf.tables import table_for
+        out = []
+        for pdf, no in d.pages:
+            if (pdf, no) in d.tables and d.tables[(pdf, no)] is None:
+                continue                                   # "keine Tabelle auf dieser Seite"
+            t = d.tables.get((pdf, no))
+            if t is None:
+                if self._slip_only(pdf, no):
+                    continue
+                t = table_for(self.words_for(pdf, no), d.values.get("Lieferant", ""))
+            if t is not None and t.rows:
+                out.append((pdf, no, t))
+        return out
+
+    def all_positions(self, d: Doc, only_loaded: bool = False) -> tuple[list[str], list[list[str]], list[str]]:
+        """Alle Positionen des Dokuments als eine Tabelle: (Spalten, Zeilen, Hinweise je Seite).
+
+        Spalten werden ueber die Rolle bzw. den Spaltenkopf zusammengefuehrt; vorne steht die Seite.
+        only_loaded: Seiten, deren Woerter noch nicht gelesen sind, auslassen (Oberflaeche, Scans).
+        """
+        from app.pdf.tables import table_for
+        cols: list[str] = []
+        rows: list[dict] = []
+        notes: list[str] = []
+        for k, (pdf, no) in enumerate(d.pages, 1):
+            if (pdf, no) in d.tables and d.tables[(pdf, no)] is None:
+                notes.append(f"S.{k}: ausgeschlossen")
+                continue
+            t = d.tables.get((pdf, no))
+            if t is None and self._slip_only(pdf, no):
+                notes.append(f"S.{k}: Zahlschein")
+                continue
+            if t is None:
+                if only_loaded and (pdf, no) not in self._words:
+                    notes.append(f"S.{k}: wird gelesen …")
+                    continue
+                t = table_for(self.words_for(pdf, no), d.values.get("Lieferant", ""))
+            if not t or not t.rows:
+                notes.append(f"S.{k}: keine Tabelle")
+                continue
+            notes.append(f"S.{k}: {len(t.rows)} Zeilen ({t.source})")
+            head = t.output_header()
+            head = [h or f"Spalte {i + 1}" for i, h in enumerate(head)]
+            for h in head:
+                if h not in cols:
+                    cols.append(h)
+            for r in t.output_rows(with_header=False):
+                rows.append({"Seite": str(k), **dict(zip(head, r))})
+        out_cols = ["Seite"] + cols
+        return out_cols, [[r.get(c, "") for c in out_cols] for r in rows], notes
+
+    @staticmethod
+    def positions_sum(cols: list[str], rows: list[list[str]]) -> float | None:
+        """Summe der Betrag-Spalte (Rolle 'Betrag', sonst Kopf mit Betrag/Total/Preis in)."""
+        from app.recognition.fields import parse_amount
+        idx = next((i for i, c in enumerate(cols) if c == "Betrag"), None)
+        if idx is None:
+            idx = next((i for i, c in enumerate(cols) if re.search(r"betrag|total|preis in", c, re.I)), None)
+        if idx is None:
+            return None
+        vals = [parse_amount(re.sub(r"[^\d.,'’-]", "", r[idx])) for r in rows if r[idx].strip()]
+        vals = [v for v in vals if v is not None]
+        return float(sum(vals)) if vals else None
 
     # ------------------------------------------------------------ Ablegen
     def file(self, indices: list[int] | None = None, archive: bool = True) -> list[str]:
@@ -309,8 +411,8 @@ class Session:
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
                         values=d.values, detected=d.detected, confidence=d.confidence, row=d.row,
                         parts=[(p.pdf, p.page_from, p.page_to, writer._sha_of(p.pdf)) for p in d.parts],
-                        tables=[(pdf, no, t) for (pdf, no), t in d.tables.items() if t and t.rows],
-                        profile=self.profile.name)
+                        tables=self.positions_for(d), profile=self.profile.name,
+                        target_root=d.root, target_folder=d.target.folder)
         for i in todo:
             d = self.docs[i]
             msgs.append(f"{d.label}: {d.status}" + (f" ({d.message})" if d.message else "")
