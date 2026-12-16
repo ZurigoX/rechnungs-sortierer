@@ -1,0 +1,225 @@
+"""Positionstabellen aus Rechnungen auslesen.
+
+Grundlage sind die Woerter mit ihrer Lage auf der Seite (bei Scans aus der Texterkennung).
+Ablauf, so wie ihn spaeter auch die Oberflaeche nutzt:
+
+1. find_table_area()  : Tabellenbereich vorschlagen (Kopfzeile mit Spaltenkoepfen bis zum Total)
+                        - in der Oberflaeche kann man den Bereich selbst aufziehen.
+2. propose_columns()  : Spaltengrenzen vorschlagen (Luecken, die durch alle Zeilen gehen, und
+                        die Lage der Spaltenkoepfe) - in der Oberflaeche verschiebbar.
+3. extract_table()    : Zellen fuellen; umgebrochene Beschreibungen werden an die Zeile davor gehaengt.
+4. to_tsv()           : Tabulator-getrennt -> laesst sich direkt in Excel einfuegen.
+
+Alle Koordinaten in PDF-Punkten (1/72 Zoll), Ursprung oben links.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pymupdf as fitz
+
+from app.settings import Settings
+
+
+@dataclass
+class Word:
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    text: str
+
+    @property
+    def yc(self) -> float:
+        return (self.y0 + self.y1) / 2
+
+    @property
+    def h(self) -> float:
+        return max(self.y1 - self.y0, 1.0)
+
+
+@dataclass
+class Table:
+    area: tuple[float, float, float, float]     # x0, y0, x1, y1
+    bounds: list[float]                          # innere Spaltengrenzen (x), aufsteigend
+    header: list[str]                            # Spaltenkoepfe (leer, wenn keine Kopfzeile)
+    rows: list[list[str]] = field(default_factory=list)
+
+    def to_tsv(self, with_header: bool = True) -> str:
+        return to_tsv(([self.header] if with_header and any(self.header) else []) + self.rows)
+
+
+# Woerter, die in Kopfzeilen von Positionstabellen stehen
+_HEAD_WORDS = re.compile(
+    r"^(pos\.?|position|nr\.?|art\.?-?nr\.?|artikel(nr\.?)?|bezeichnung|beschreibung|leistung|text|"
+    r"menge|anzahl|anz\.?|stk\.?|stück|einheit|eh|me|preis|einzelpreis|e-preis|ansatz|tarif|"
+    r"betrag|total|summe|chf|eur|mwst\.?|mwst-?%|ust\.?|%|rabatt|datum|zeitraum|von|bis|code|"
+    r"tp|tarifziffer|taxpunkte|tpw|faktor)$", re.I)
+_END = re.compile(r"^\s*(total|gesamttotal|rechnungstotal|endbetrag|summe|zwischentotal|gesamtbetrag|"
+                  r"rechnungsbetrag|zu\s+bezahlen|zahlbar|mwst[- ]?(nr|zusammenstellung)|empfangsschein)",
+                  re.I)
+
+
+# ---------------------------------------------------------------- Woerter einer Seite
+def page_words(pdf: str | Path, page_no: int, settings: Settings | None = None,
+               use_ocr: bool = True) -> list[Word]:
+    """Woerter mit Lage; Scan-Seiten ohne Text werden per Texterkennung gelesen (page_no 1-basiert)."""
+    with fitz.open(str(pdf)) as doc:
+        page = doc[page_no - 1]
+        words = [Word(*w[:5]) for w in page.get_text("words") if str(w[4]).strip()]
+        if words or not use_ocr:
+            return words
+        return _ocr_words(page, settings or Settings.load())
+
+
+def _ocr_words(page, settings: Settings, dpi: int = 300) -> list[Word]:
+    try:
+        import pytesseract
+        from PIL import Image
+    except ImportError:
+        return []
+    if not settings.tesseract_cmd:
+        return []
+    pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+    pix = page.get_pixmap(dpi=dpi)
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    try:
+        data = pytesseract.image_to_data(img, lang=settings.ocr_languages, output_type=pytesseract.Output.DICT)
+    except Exception:
+        return []
+    f = 72.0 / dpi
+    out = []
+    for i, t in enumerate(data["text"]):
+        if t and t.strip() and float(data["conf"][i]) >= 0:
+            x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
+            out.append(Word(x * f, y * f, (x + w) * f, (y + h) * f, t.strip()))
+    return out
+
+
+# ---------------------------------------------------------------- Zeilen
+def group_lines(words: list[Word]) -> list[list[Word]]:
+    """Woerter mit gleicher Hoehe zu Zeilen zusammenfassen (oben nach unten, links nach rechts)."""
+    lines: list[list[Word]] = []
+    for w in sorted(words, key=lambda w: (w.yc, w.x0)):
+        if lines and abs(w.yc - lines[-1][0].yc) <= 0.6 * min(w.h, lines[-1][0].h):
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    for ln in lines:
+        ln.sort(key=lambda w: w.x0)
+    return lines
+
+
+def _line_text(ln: list[Word]) -> str:
+    return " ".join(w.text for w in ln)
+
+
+def _in(w: Word, area) -> bool:
+    x0, y0, x1, y1 = area
+    return w.x0 >= x0 - 1 and w.x1 <= x1 + 1 and w.yc >= y0 and w.yc <= y1
+
+
+# ---------------------------------------------------------------- 1. Bereich
+def find_table_area(words: list[Word]) -> tuple[float, float, float, float] | None:
+    """Kopfzeile mit mindestens zwei typischen Spaltenkoepfen bis vor die Total-/Summenzeile."""
+    lines = group_lines(words)
+    for i, ln in enumerate(lines):
+        heads = [w for w in ln if _HEAD_WORDS.match(w.text.strip(":"))]
+        if len(heads) < 2 or len(ln) > 14 or _END.match(_line_text(ln)):
+            continue
+        # mindestens eine folgende Zeile muss eine Zahl enthalten (sonst Fliesstext)
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            if _END.match(_line_text(lines[j])):
+                end = j
+                break
+        body = lines[i + 1:end]
+        if not any(re.search(r"\d", _line_text(b)) for b in body):
+            continue
+        x0 = min(w.x0 for b in [ln] + body for w in b)
+        x1 = max(w.x1 for b in [ln] + body for w in b)
+        y0 = min(w.y0 for w in ln)
+        y1 = max(w.y1 for w in body[-1]) if body else max(w.y1 for w in ln)
+        return (x0, y0, x1, y1)
+    return None
+
+
+# ---------------------------------------------------------------- 2. Spalten
+def propose_columns(words: list[Word], area, min_gap: float = 7.0) -> list[float]:
+    """Spaltengrenzen: senkrechte Luecken, die durch (fast) alle Zeilen gehen, plus Kopf-Woerter."""
+    inside = [w for w in words if _in(w, area)]
+    if not inside:
+        return []
+    x0, _, x1, _ = area
+    lines = group_lines(inside)
+    n = len(lines)
+    width = int(x1 - x0) + 2
+    cover = [0] * width
+    for ln in lines:
+        seen = set()
+        for w in ln:
+            for x in range(max(0, int(w.x0 - x0)), min(width, int(w.x1 - x0) + 1)):
+                seen.add(x)
+        for x in seen:
+            cover[x] += 1
+    # Spalte = Luecke, die hoechstens 1 Zeile (z. B. eine lange umgebrochene Zeile) kreuzt
+    limit = 0 if n < 4 else 1
+    bounds, start = [], None
+    for x in range(width):
+        free = cover[x] <= limit
+        if free and start is None:
+            start = x
+        elif not free and start is not None:
+            if x - start >= min_gap and start > 0:
+                bounds.append(round(x0 + (start + x) / 2, 1))
+            start = None
+    return bounds
+
+
+# ---------------------------------------------------------------- 3. Zellen
+def _cells(ln: list[Word], bounds: list[float]) -> list[str]:
+    cells = [""] * (len(bounds) + 1)
+    for w in ln:
+        xc = (w.x0 + w.x1) / 2
+        k = sum(1 for b in bounds if xc > b)
+        cells[k] = (cells[k] + " " + w.text).strip()
+    return cells
+
+
+def extract_table(words: list[Word], area, bounds: list[float] | None = None, header: bool = True,
+                  merge_wrapped: bool = True) -> Table:
+    """Tabelle im Bereich lesen. header=True: erste Zeile sind Spaltenkoepfe."""
+    inside = [w for w in words if _in(w, area)]
+    bounds = sorted(bounds if bounds is not None else propose_columns(words, area))
+    lines = group_lines(inside)
+    rows = [_cells(ln, bounds) for ln in lines]
+    head = rows.pop(0) if header and rows else [""] * (len(bounds) + 1)
+    if merge_wrapped and rows:
+        # Spalten, die in den meisten Zeilen gefuellt sind (Betrag, Menge ...) = "Pflichtspalten"
+        filled = [sum(1 for r in rows if r[k]) for k in range(len(head))]
+        text_col = max(range(len(head)), key=lambda k: sum(len(r[k]) for r in rows))
+        merged: list[list[str]] = []
+        for r in rows:
+            used = [k for k, c in enumerate(r) if c]
+            # nur Text in der Beschreibungsspalte, waehrend andere Spalten sonst gefuellt sind
+            wrapped = (merged and used == [text_col]
+                       and any(filled[k] >= max(2, len(rows) / 4) and k != text_col for k in range(len(head))))
+            if wrapped:
+                merged[-1][text_col] = (merged[-1][text_col] + " " + r[text_col]).strip()
+            else:
+                merged.append(r)
+        rows = merged
+    return Table(tuple(area), bounds, head, rows)
+
+
+def auto_table(words: list[Word]) -> Table | None:
+    area = find_table_area(words)
+    return extract_table(words, area) if area else None
+
+
+# ---------------------------------------------------------------- 4. Ausgabe
+def to_tsv(rows: list[list[str]]) -> str:
+    """Tabulator-getrennt (Excel: Einfuegen). Tabs/Zeilenumbrueche in Zellen werden zu Leerzeichen."""
+    return "\n".join("\t".join(re.sub(r"[\t\r\n]+", " ", c) for c in r) for r in rows)
