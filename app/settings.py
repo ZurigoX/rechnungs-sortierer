@@ -47,11 +47,16 @@ class Settings:
     input_dir: str = ""        # Eingangsordner (PDFs zum Verarbeiten)
     target_dir: str = ""       # Wurzel der bestehenden Ablage (Lieferanten-Ordner)
     archive_dir: str = ""      # Hierhin werden verarbeitete Originale verschoben
+    unbekannt_dir: str = ""    # Dokumente ohne erkannten Lieferanten (leer = <Ablage>\Unbekannt)
+    # Profile mit mehreren Empfaengern und je eigener Ablage (siehe app/profiles.py)
+    profile: dict = field(default_factory=dict)
+    aktives_profil: str = ""
     ocr_languages: str = "deu+eng"
     tesseract_cmd: str = ""    # leer = automatisch suchen
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
+    ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300
     # Ablage und Dateinamen. Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung}
     # {Leistungsart} {Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}

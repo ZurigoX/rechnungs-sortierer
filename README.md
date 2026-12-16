@@ -76,6 +76,30 @@ Typ-Ordner mit anderem Namen werden erkannt: Kontoauszug -> "Auszüge", Steuerdo
 Infoschreiben -> "Korrespondenz".
 Protokolle: `%APPDATA%\rechnungs-sortierer\protokolle`.
 
+## Profile, Empfaenger und unbekannte Dokumente
+Ein Profil hat einen oder mehrere Empfaenger, jeder mit eigener Ablage. Das Programm erkennt am Namen
+auf der ersten Seite, an wen ein Dokument geht (auch "ZUERCHER MARKUS", Initialen, leichte Lesefehler);
+bei gleichem Namen entscheidet die Adresse.
+
+    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" ablage="C:\Temp\Test KI" adresse="Baumgartenweg 1, 5300 Turgi"
+    python -m app.cli --profil Familie --empfaenger "Anna Zürcher" ablage="D:\Ablage Anna" namen="A. Zürcher"
+    python -m app.cli --profil Familie --einstellen eingang="C:\Scans" archiv="C:\Scans\Archiv" unbekannt="C:\Scans\Unbekannt"
+    python -m app.cli --profile                      # anzeigen
+    python -m app.cli --einstellen profil=Familie    # aktives Profil wechseln
+    python -m app.cli --profil Firma --kurz          # einmalig mit anderem Profil arbeiten
+
+Unbekannte Dokumente:
+- Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst
+  allgemein `--einstellen unbekannt=...`); ohne Einstellung wie bisher `<Ablage>\Unbekannt`.
+- Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
+  ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
+Die Ablage jedes Empfaengers muss existieren; Unterordner und der Unbekannt-Ordner werden angelegt.
+
+## KI (Ollama)
+Die KI wird nur mit `--ki` (nur bei unsicheren Dokumenten) oder `--ki-immer` gefragt, oder dauerhaft
+mit `--einstellen ki=auto`. Am Ende des Laufs steht, wie viele Anfragen es gab und ob das Modell auf der
+GPU oder der CPU lief (dasselbe zeigt `ollama ps` in einem zweiten Fenster).
+
 ## Aufteilung und Beilagen
 Beilagen bleiben beim Hauptdokument: Seiten "2 von n", Kopien der gemahnten Rechnung, Lieferscheine an
 den Absender der Vorseite (z. B. Labor an die Praxis), Seiten mit gemeinsamer Referenznummer und Seiten

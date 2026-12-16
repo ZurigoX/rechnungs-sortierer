@@ -135,3 +135,25 @@ def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None =
         own = 0.5
     return ServiceGuess(name, round(min(MAX_CONF, 0.3 + 0.3 * own), 2), "KI (Ollama)", category=cat,
                         doctype=dt, supplier=sup)
+
+
+def processor_info(settings: Settings, timeout: int = 5) -> str:
+    """Laeuft das Modell auf der Grafikkarte? Liest /api/ps (wie 'ollama ps')."""
+    try:
+        with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/ps", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return ""
+    for m in data.get("models", []):
+        if not str(m.get("name", "")).startswith(settings.ollama_model.split(":")[0]):
+            continue
+        size, vram = m.get("size") or 0, m.get("size_vram") or 0
+        if not size:
+            return ""
+        share = vram / size
+        if share >= 0.99:
+            return f"{m['name']} laeuft vollstaendig auf der GPU ({vram / 1e9:.1f} GB Grafikspeicher)"
+        if share <= 0.01:
+            return f"{m['name']} laeuft nur auf der CPU (keine GPU genutzt) - langsam"
+        return f"{m['name']} laeuft {share:.0%} auf der GPU, Rest auf der CPU (Grafikspeicher zu klein)"
+    return ""

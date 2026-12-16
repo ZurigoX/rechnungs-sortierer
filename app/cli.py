@@ -4,6 +4,8 @@
                            [--ablage ABLAGE] [--ablegen] [--no-ocr] [--text] [--debug]
     python -m app.cli --rueckgaengig PROTOKOLL|letzte
     python -m app.cli --einstellen ablage="C:\\Temp\\Test KI" archiv="C:\\Temp\\Archiv" eingang="C:\\Scans"
+    python -m app.cli --profil Familie --empfaenger "Vorname Name" ablage="C:\\Ablage" [unbekannt=...]
+    python -m app.cli --profile
 
 Ohne PFAD wird der Eingangsordner aus den Einstellungen verarbeitet.
 Mit --ablegen werden die Originale danach ins Archiv verschoben (ausser mit --kein-archiv).
@@ -27,13 +29,15 @@ from app.recognition.fields import extract_all, find_ibans, find_invoice_number
 from app.recognition.pagetypes import is_payment_slip, is_payment_slip_only, strip_payment_slip
 from app.recognition.sender import fingerprint
 from app.recognition.supplier import SupplierGuess, _same, find_payee, find_person, find_supplier, match_known
+from app.profiles import Profile, Recipient, find_recipient, load_profiles, resolve_profile, save_profile
 from app.settings import Settings
 from app.storage.folders import list_supplier_folders, load_supplier_settings, supplier_aliases
 from app.storage.naming import NamePlanner, build_values, make_target, supplier_folder_name
 from app.storage.writer import Writer, protocols_dir, undo
 
 FIELD_KEYS = ("Datum", "Leistungsdatum", "Dokumentnummer", "Betrag", "Waehrung")
-CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Zielpfad", "Zielordner",
+CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Empfaenger", "Ablage",
+               "Zielpfad", "Zielordner",
                "Dateiname kurz", "Dateiname lang", "Dokumenttyp", "Dokumenttyp Sicherheit",
                "Dokumenttyp Alternativen", "Lieferant", "Lieferant Sicherheit",
                "Lieferant Quelle", "Ordner", "Alternativen", "Zahlungsempfaenger", "Leistungsart",
@@ -136,7 +140,67 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
         svc.alternatives.insert(0, f"{g.name} (KI)")
 
 
-def _target(r: dict, settings: Settings, planner: NamePlanner | None):
+class Route:
+    """Wohin ein Dokument gehoert: Empfaenger, Ablage, bekannte Lieferanten-Ordner, Namensplaner."""
+
+    def __init__(self, recipient: str, root: Path | None, known: list[str], planner: NamePlanner | None,
+                 unknown_root: Path | None, unknown_planner: NamePlanner | None, note: str = ""):
+        self.recipient, self.root, self.known, self.planner = recipient, root, known, planner
+        self.unknown_root, self.unknown_planner, self.note = unknown_root, unknown_planner, note
+
+
+class Router:
+    """Waehlt je Dokument den Empfaenger des Profils und damit die Ablage.
+
+    - Empfaenger erkannt: seine Ablage; Lieferant unbekannt -> sein/des Profils Unbekannt-Ordner
+      (sonst wie bisher <Ablage>\\Unbekannt).
+    - Empfaenger nicht erkannt (mehrere im Profil): Unbekannt-Ordner des Profils mit Lieferant\\Typ
+      darunter, ohne Unbekannt-Ordner: Ablage des ersten Empfaengers.
+    """
+
+    def __init__(self, profile: Profile, settings: Settings, type_folders: list[str], supplier_settings: dict):
+        self.profile, self.settings = profile, settings
+        self.type_folders, self.supplier_settings = type_folders, supplier_settings
+        self._planners: dict[tuple[str, str], NamePlanner] = {}
+        self._known: dict[str, list[str]] = {}
+
+    def planner(self, root: Path | None, mode: str | None = None) -> NamePlanner | None:
+        key = (str(root or ""), mode or self.settings.typ_unterordner)
+        if key not in self._planners:
+            self._planners[key] = NamePlanner(root, key[1], self.type_folders, self.supplier_settings)
+        return self._planners[key]
+
+    def known(self, root: Path | None) -> list[str]:
+        k = str(root or "")
+        if k not in self._known:
+            self._known[k] = list_supplier_folders(root)
+        return self._known[k]
+
+    def roots(self) -> list[Path]:
+        out = [Path(r.ablage) for r in self.profile.empfaenger if r.ablage]
+        out += [Path(d) for d in [self.profile.unbekannt] + [r.unbekannt for r in self.profile.empfaenger] if d]
+        return out
+
+    def route(self, first_page: str) -> Route:
+        rec, note = find_recipient(first_page, self.profile.empfaenger)
+        if rec is not None:
+            root = Path(rec.ablage) if rec.ablage else None
+            unk = rec.unbekannt or self.profile.unbekannt
+            unk_root = Path(unk) if unk else None
+            return Route(rec.name, root, self.known(root), self.planner(root), unk_root,
+                         self.planner(unk_root, "nie") if unk_root else None, note)
+        # Empfaenger unklar: nicht in die Ablage einer anderen Person legen
+        first = self.profile.empfaenger[0]
+        if self.profile.unbekannt:
+            root = Path(self.profile.unbekannt)
+            known = self.known(Path(first.ablage)) if first.ablage else []
+            return Route("?", root, known, self.planner(root, "nie"), root, self.planner(root, "nie"), note)
+        root = Path(first.ablage) if first.ablage else None
+        return Route("?", root, self.known(root), self.planner(root), None, None,
+                     note + f" -> Ablage von {first.name or 'Standard'}")
+
+
+def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Route | None = None):
     sup, f, svc, cat, dt = r["supplier"], r["fields"], r["service"], r["category"], r["doctype"]
     if sup:
         supplier = sup.folder or supplier_folder_name(sup.name, settings.rechtsform_entfernen)
@@ -150,13 +214,23 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None):
         service_date=(sd.display or sd.value) if sd else "",
         amount=f["Betrag"].value if "Betrag" in f else "", currency=f["Waehrung"].value if "Waehrung" in f else "")
     t = make_target(values, settings, dt.spec)
+    r["root"] = route.root if route else None
+    if not sup and route and route.unknown_root:
+        # eigener Ordner fuer unbekannte Dokumente: direkt hinein, ohne Lieferant/Typ-Unterordner
+        t.folder, t.type_part = [], None
+        r["root"] = route.unknown_root
+        return route.unknown_planner.reserve(t)
     return planner.reserve(t) if planner else t
 
 
 def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: dict,
                  use_ocr: bool = True, ki: KiState | None = None, doctypes: dict | None = None,
-                 planner: NamePlanner | None = None, aliases: dict | None = None) -> tuple[list, list[dict]]:
-    """Liefert (Seiten, Dokument-Zeilen). Wirft PdfProblem bei unlesbaren Dateien."""
+                 planner: NamePlanner | None = None, aliases: dict | None = None,
+                 router: Router | None = None) -> tuple[list, list[dict]]:
+    """Liefert (Seiten, Dokument-Zeilen). Wirft PdfProblem bei unlesbaren Dateien.
+
+    Mit router: Empfaenger je Dokument erkennen; known/planner kommen dann von dessen Ablage.
+    """
     doctypes = doctypes if doctypes is not None else load_doctypes()
     aliases = aliases if aliases is not None else supplier_aliases(load_supplier_settings())
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
@@ -168,6 +242,9 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         text = "\n".join(texts)
         main_text = "\n".join(strip_payment_slip(t) for t in texts)
         first = strip_payment_slip(texts[0])
+        route = router.route(texts[0]) if router else None
+        if route:
+            known, planner = route.known, route.planner
         fields = extract_all(text, date_text=main_text, first_page=first)
         dt = find_doctype(main_text, doctypes, first_page=first)
         sup = find_supplier(texts, known, aliases, settings.eigene_namen)
@@ -192,10 +269,11 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
             "payee": find_payee(texts), "category": cat, "ibans": find_ibans(text), "doctype": dt,
             "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": i,
             "positions": find_positions(main_text), "service": svc,
+            "recipient": route.recipient if route else "", "route_note": route.note if route else "",
         }
         if ki:
             _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
-        r["target"] = _target(r, settings, planner)
+        r["target"] = _target(r, settings, planner, route)
         rows.append(r)
     return pages, rows
 
@@ -204,6 +282,8 @@ def _csv_row(pdf: Path, r: dict) -> dict:
     seg, sup, cat, f = r["seg"], r["supplier"], r["category"], r["fields"]
     row: dict = {
         **_file_cells(pdf), "Dokument": r["nr"],
+        "Empfaenger": r.get("recipient", "") + (f" ({r['route_note']})" if r.get("recipient") == "?" else ""),
+        "Ablage": str(r["root"]) if r.get("root") else "",
         "Zielpfad": r["target"].relative(), "Zielordner": "\\".join(r["target"].folder),
         "Dateiname kurz": r["target"].name_kurz + ".pdf", "Dateiname lang": r["target"].name_lang + ".pdf",
         "Dokumenttyp": r["doctype"].name, "Dokumenttyp Sicherheit": f"{r['doctype'].confidence:.0%}",
@@ -265,7 +345,8 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
                     r["service"].name if r["service"] else "?"]
             vals += [(fields[k].display or fields[k].value) if k in fields else "-" for k in FIELD_KEYS]
             print(f"  Dok {r['nr']} S.{seg.page_from}-{seg.page_to}: " + "  |  ".join(vals))
-            print(f"      -> {r['target'].relative()}{_folder_note(r['target'])}{_ablage_note(r)}")
+            where = f"[{r['recipient']}] " if r.get("recipient") and getattr(args, "_multi", False) else ""
+            print(f"      -> {where}{r['target'].relative()}{_folder_note(r['target'])}{_ablage_note(r)}")
             continue
         print(f"\n--- Dokument {r['nr']}: Seiten {seg.page_from}-{seg.page_to} "
               f"(Trennsicherheit {seg.confidence:.0%}: {', '.join(seg.reasons)})")
@@ -306,7 +387,10 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
         if r["ibans"]:
             print(f"  IBAN               : {', '.join(r['ibans'])}")
         t = r["target"]
-        print(f"  {'Ablage (Vorschlag)':19s}: {chr(92).join(t.folder)}{_folder_note(t)}{_ablage_note(r)}")
+        if r.get("recipient"):
+            print(f"  {'Empfaenger':19s}: {r['recipient']}  ({r.get('route_note', '')})")
+        print(f"  {'Ablage (Vorschlag)':19s}: {r.get('root') or ''}{chr(92) if r.get('root') else ''}"
+              f"{chr(92).join(t.folder)}{_folder_note(t)}{_ablage_note(r)}")
         print(f"  {'  Name kurz':19s}: {t.name_kurz}.pdf")
         print(f"  {'  Name lang':19s}: {t.name_lang}.pdf")
         if args.text:
@@ -327,13 +411,104 @@ def _ablage_note(r: dict) -> str:
 
 
 _SETTING_KEYS = {"ablage": "target_dir", "archiv": "archive_dir", "eingang": "input_dir",
+                 "unbekannt": "unbekannt_dir", "profil": "aktives_profil", "ki": "ki_modus",
                  "name": "eigene_namen", "eigene_namen": "eigene_namen", "dateiname": "dateiname",
                  "typ_unterordner": "typ_unterordner", "modell": "ollama_model"}
+_PROFILE_KEYS = {"eingang", "archiv", "unbekannt"}
+_RECIPIENT_KEYS = {"ablage", "unbekannt", "namen", "adresse"}
 
 
-def _settings_cmd(pairs: list[str]) -> int:
-    """Einstellungen setzen: ablage=..., archiv=..., eingang=..., name=... (mehrere Namen mit ;)."""
+def _pairs(pairs: list[str], allowed: set[str] | dict) -> dict[str, str] | None:
+    out = {}
+    for p in pairs:
+        if "=" not in p:
+            print(f"FEHLER: '{p}' - erwartet SCHLUESSEL=WERT, z. B. ablage=\"C:\\Temp\\Test KI\"")
+            return None
+        key, val = p.split("=", 1)
+        key = key.strip().lower()
+        if key not in allowed:
+            print(f"FEHLER: unbekannte Einstellung '{key}'. Moeglich: {', '.join(sorted(allowed))}")
+            return None
+        out[key] = val.strip().strip('"')
+    return out
+
+
+def _profile_or_new(st: Settings, name: str) -> Profile:
+    return load_profiles(st).get(name) or Profile(name)
+
+
+def _print_profiles(st: Settings) -> None:
+    profiles = load_profiles(st)
+    if not profiles:
+        print("Keine Profile. Es gilt die allgemeine Ablage: " + (st.target_dir or "(nicht gesetzt)"))
+        print('Anlegen: python -m app.cli --profil Privat --empfaenger "Vorname Name" ablage="C:\\Ablage"')
+        return
+    for name, p in profiles.items():
+        mark = "  (aktiv)" if name == st.aktives_profil else ""
+        print(f"Profil {name}{mark}")
+        print(f"  eingang  : {p.eingang or '(allgemein: ' + (st.input_dir or '-') + ')'}")
+        print(f"  archiv   : {p.archiv or '(allgemein: ' + (st.archive_dir or '<Eingang>' + chr(92) + '_Archiv') + ')'}")
+        print(f"  unbekannt: {p.unbekannt or '(allgemein: ' + (st.unbekannt_dir or '<Ablage>' + chr(92) + 'Unbekannt') + ')'}")
+        for r in p.empfaenger:
+            extra = "".join(f"\n      {k}: {v}" for k, v in [("weitere Namen", "; ".join(r.namen)),
+                                                             ("Adresse", r.adresse),
+                                                             ("unbekannt", r.unbekannt)] if v)
+            print(f"  Empfaenger: {r.name}\n      ablage: {r.ablage or '(fehlt!)'}{extra}")
+
+
+def _recipient_cmd(profile_name: str | None, values: list[str], remove: bool = False) -> int:
     st = Settings.load()
+    name = profile_name or st.aktives_profil
+    if not name:
+        print("FEHLER: Profil angeben, z. B. --profil Privat")
+        return 2
+    p = _profile_or_new(st, name)
+    who = values[0].strip()
+    if remove:
+        before = len(p.empfaenger)
+        p.empfaenger = [r for r in p.empfaenger if r.name.lower() != who.lower()]
+        if len(p.empfaenger) == before:
+            print(f"FEHLER: Empfaenger '{who}' gibt es im Profil {name} nicht.")
+            return 2
+    else:
+        kv = _pairs(values[1:], _RECIPIENT_KEYS)
+        if kv is None:
+            return 2
+        r = next((r for r in p.empfaenger if r.name.lower() == who.lower()), None)
+        if r is None:
+            r = Recipient(who)
+            p.empfaenger.append(r)
+        for k, v in kv.items():
+            setattr(r, k, [x.strip() for x in v.split(";") if x.strip()] if k == "namen" else v)
+        if not r.ablage:
+            print(f"HINWEIS: fuer '{who}' ist noch keine Ablage gesetzt (ablage=\"C:\\...\").")
+    save_profile(st, p)
+    if not st.aktives_profil:
+        st.aktives_profil = name
+    st.save()
+    print(f"Gespeichert in {Settings.path()}:")
+    _print_profiles(st)
+    return 0
+
+
+def _settings_cmd(pairs: list[str], profile_name: str | None = None) -> int:
+    """Einstellungen setzen: ablage=..., archiv=..., eingang=..., name=... (mehrere Namen mit ;).
+
+    Mit --profil NAME gelten eingang/archiv/unbekannt nur fuer dieses Profil.
+    """
+    st = Settings.load()
+    if profile_name:
+        kv = _pairs(pairs, _PROFILE_KEYS)
+        if kv is None:
+            return 2
+        p = _profile_or_new(st, profile_name)
+        for k, v in kv.items():
+            setattr(p, k, v)
+        save_profile(st, p)
+        st.save()
+        print(f"Gespeichert in {Settings.path()}:")
+        _print_profiles(st)
+        return 0
     for p in pairs:
         if "=" not in p:
             print(f"FEHLER: '{p}' - erwartet SCHLUESSEL=WERT, z. B. ablage=\"C:\\Temp\\Test KI\"")
@@ -344,12 +519,19 @@ def _settings_cmd(pairs: list[str]) -> int:
             print(f"FEHLER: unbekannte Einstellung '{key}'. Moeglich: {', '.join(sorted(_SETTING_KEYS))}")
             return 2
         val = val.strip().strip('"')
+        if attr == "aktives_profil" and val and val not in load_profiles(st):
+            print(f"FEHLER: Profil '{val}' gibt es nicht. Vorhanden: {', '.join(load_profiles(st)) or '-'}")
+            return 2
+        if attr == "ki_modus" and val not in ("aus", "auto", "immer"):
+            print("FEHLER: ki=aus, ki=auto (nur wenn unsicher) oder ki=immer")
+            return 2
         setattr(st, attr, [v.strip() for v in val.split(";") if v.strip()] if attr == "eigene_namen" else val)
     st.save()
     print(f"Gespeichert in {Settings.path()}:")
     for k, attr in [("eingang", "input_dir"), ("ablage", "target_dir"), ("archiv", "archive_dir"),
-                    ("name", "eigene_namen")]:
-        print(f"  {k:8s}: {getattr(st, attr) or '(leer)'}")
+                    ("unbekannt", "unbekannt_dir"), ("name", "eigene_namen"), ("profil", "aktives_profil"),
+                    ("ki", "ki_modus")]:
+        print(f"  {k:9s}: {getattr(st, attr) or '(leer)'}")
     return 0
 
 
@@ -382,6 +564,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kein-archiv", action="store_true", help="Originale nach dem Ablegen nicht verschieben")
     ap.add_argument("--einstellen", nargs="+", metavar="SCHLUESSEL=WERT",
                     help="Einstellungen speichern: ablage=..., archiv=..., eingang=..., name=...")
+    ap.add_argument("--profil", help="Profil fuer diesen Lauf (sonst das aktive); mit --einstellen/--empfaenger: "
+                                     "Profil, das geaendert wird")
+    ap.add_argument("--profile", action="store_true", help="Profile und Empfaenger anzeigen")
+    ap.add_argument("--empfaenger", nargs="+", metavar="NAME [SCHLUESSEL=WERT]",
+                    help='Empfaenger im Profil anlegen/aendern: "Name" ablage=... [unbekannt=...] '
+                         '[namen="Variante1;Variante2"] [adresse="Strasse, PLZ Ort"]')
+    ap.add_argument("--empfaenger-entfernen", metavar="NAME", help="Empfaenger aus dem Profil entfernen")
     ap.add_argument("--rueckgaengig", metavar="PROTOKOLL",
                     help="Ablage-Lauf rueckgaengig machen ('letzte' = juengster Lauf)")
     ap.add_argument("--rekursiv", action="store_true", help="auch Unterordner durchsuchen")
@@ -390,54 +579,87 @@ def main(argv: list[str] | None = None) -> int:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--ki", action="store_true", help="KI (Ollama) fragen, wenn die Regeln unsicher sind")
     g.add_argument("--ki-immer", action="store_true", help="KI bei jedem Dokument fragen (Vergleich)")
+    g.add_argument("--ohne-ki", action="store_true", help="KI aus, auch wenn ki=auto eingestellt ist")
     ap.add_argument("--no-ocr", action="store_true", help="OCR ueberspringen")
     ap.add_argument("--debug", action="store_true", help="Merkmale je Seite anzeigen")
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel mit Lieferanten-Ordnern (sonst aus Einstellungen)")
     ap.add_argument("--text", action="store_true", help="erkannten Text ausgeben")
     args = ap.parse_args(argv)
+    if args.profile:
+        _print_profiles(Settings.load())
+        return 0
+    if args.empfaenger:
+        return _recipient_cmd(args.profil, args.empfaenger)
+    if args.empfaenger_entfernen:
+        return _recipient_cmd(args.profil, [args.empfaenger_entfernen], remove=True)
     if args.einstellen:
-        return _settings_cmd(args.einstellen)
+        return _settings_cmd(args.einstellen, args.profil)
     if args.rueckgaengig:
         return _undo_cmd(args.rueckgaengig)
-    if args.pfad is None:
-        st0 = Settings.load()
-        if not st0.input_dir:
-            ap.error("PFAD fehlt (oder Eingangsordner setzen: --einstellen eingang=\"C:\\...\")")
-        args.pfad = Path(st0.input_dir)
 
     settings = Settings.load()
-    known = list_supplier_folders(args.ablage or settings.target_dir)
+    try:
+        profile = resolve_profile(settings, args.profil)
+    except KeyError:
+        print(f"FEHLER: Profil '{args.profil or settings.aktives_profil}' gibt es nicht "
+              f"(vorhanden: {', '.join(load_profiles(settings)) or '-'}).")
+        return 2
+    if args.ablage:                                  # --ablage gilt fuer alle Empfaenger dieses Laufs
+        for r in profile.empfaenger:
+            r.ablage = str(args.ablage)
+    # alle Empfaenger des Profils gelten als "eigene Namen" (nie Lieferant, Trennsignal "Anschrift")
+    settings.eigene_namen = list(dict.fromkeys([*profile.own_names(), *(settings.eigene_namen or [])]))
+    if args.pfad is None:
+        if not profile.eingang:
+            ap.error("PFAD fehlt (oder Eingangsordner setzen: --einstellen eingang=\"C:\\...\")")
+        args.pfad = Path(profile.eingang)
+    args._multi = len(profile.empfaenger) > 1
+
     categories = load_categories()
     doctypes = load_doctypes()
     supplier_settings = load_supplier_settings()
     aliases = supplier_aliases(supplier_settings)
-    planner = NamePlanner(args.ablage or settings.target_dir, settings.typ_unterordner,
-                          sorted({spec.get("ordner") or name for name, spec in doctypes.items()}),
-                          supplier_settings)
+    router = Router(profile, settings, sorted({spec.get("ordner") or name for name, spec in doctypes.items()}),
+                    supplier_settings)
+    first_root = next((Path(r.ablage) for r in profile.empfaenger if r.ablage), None)
+    known = router.known(first_root)
+    planner = router.planner(first_root)
     pdfs = collect_pdfs(args.pfad, args.rekursiv)
-    root = args.ablage or (Path(settings.target_dir) if settings.target_dir else None)
     writer = None
+    archive_root = None
     if args.ablegen:
-        if not root or not Path(root).is_dir():
-            print("FEHLER: --ablegen braucht eine bestehende Ablage (--ablage PFAD oder target_dir in settings.json)")
+        roots = [Path(x).resolve() for x in router.roots()]
+        if not first_root:
+            print("FEHLER: --ablegen braucht eine Ablage (--ablage PFAD, --einstellen ablage=... "
+                  "oder Empfaenger mit ablage=... im Profil)")
             return 2
-        root = Path(root).resolve()
-        inside = [p for p in pdfs if root in p.resolve().parents]
+        missing = [r for r in profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()]
+        if missing:                       # Tippfehler im Pfad nicht still als neue Ablage anlegen
+            for r in missing:
+                print(f"FEHLER: Ablage von {r.name or 'Standard'} gibt es nicht: {r.ablage} "
+                      "(Ordner bitte zuerst anlegen)")
+            return 2
+        inside = [p for p in pdfs if any(rt in p.resolve().parents for rt in roots)]
         if inside:
             print(f"Hinweis: {len(inside)} PDF(s) liegen schon in der Ablage und werden uebersprungen.")
             pdfs = [p for p in pdfs if p not in inside]
-        writer = Writer(root)
-        archive_root = None
+        writer = Writer(first_root)
         if not args.kein_archiv:
-            archive_root = args.archiv or (Path(settings.archive_dir) if settings.archive_dir else None) \
+            archive_root = args.archiv or (Path(profile.archiv) if profile.archiv else None) \
                 or ((args.pfad if args.pfad.is_dir() else args.pfad.parent) / "_Archiv")
             archive_root = Path(archive_root)
-            if root == archive_root.resolve() or root in archive_root.resolve().parents:
-                print("FEHLER: Das Archiv darf nicht in der Ablage liegen.")
+            ar = archive_root.resolve()
+            if any(rt == ar or rt in ar.parents for rt in roots):
+                print("FEHLER: Das Archiv darf nicht in einer Ablage liegen.")
                 return 2
     if not pdfs:
         print(f"FEHLER: keine PDF gefunden unter '{args.pfad}'")
         return 2
+    if profile.name:
+        print(f"Profil: {profile.name}  |  Empfaenger: "
+              + ", ".join(f"{r.name} -> {r.ablage or '(keine Ablage)'}" for r in profile.empfaenger))
+    if profile.unbekannt:
+        print(f"Unbekannte Dokumente: {profile.unbekannt}")
     print(f"Bekannte Lieferanten-Ordner: {len(known)}" if known else
           "Bekannte Lieferanten-Ordner: keine (mit --ablage PFAD angeben)")
     print(f"Kategorien: {len(categories)} (bearbeitbar in {categories_path()})")
@@ -446,12 +668,14 @@ def main(argv: list[str] | None = None) -> int:
           f"{settings.name_kurz if settings.dateiname == 'kurz' else settings.name_lang}  (Trockenlauf)")
     print(f"PDF-Dateien: {len(pdfs)}")
     if writer:
-        print(f"Modus: ABLEGEN nach {root}")
+        print(f"Modus: ABLEGEN nach {', '.join(str(x) for x in dict.fromkeys(router.roots()))}")
         print(f"       Originale danach ins Archiv: {archive_root}" if archive_root
               else "       Originale bleiben liegen (--kein-archiv)")
     else:
         print("Modus: Trockenlauf (nichts wird kopiert oder verschoben)")
-    ki = KiState("immer" if args.ki_immer else "auto" if args.ki else "aus")
+    ki_mode = ("immer" if args.ki_immer else "auto" if args.ki else "aus" if args.ohne_ki
+               else settings.ki_modus if settings.ki_modus in ("auto", "immer") else "aus")
+    ki = KiState(ki_mode)
     if ki.mode != "aus":
         print(f"KI: {settings.ollama_model} ({'bei jedem Dokument' if ki.mode == 'immer' else 'nur wenn unsicher'})")
 
@@ -462,7 +686,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n[{k}/{len(pdfs)}]", end="")
         try:
             pages, rows = analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, ki=ki,
-                                       doctypes=doctypes, planner=planner, aliases=aliases)
+                                       doctypes=doctypes, planner=planner, aliases=aliases, router=router)
         except PdfProblem as e:
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {e}")
@@ -477,7 +701,13 @@ def main(argv: list[str] | None = None) -> int:
         if writer:
             for r in rows:
                 t = r["target"]
-                r["ablage"] = writer.file(pdf, r["seg"].page_from, r["seg"].page_to, t.folder, t.filename)
+                if not r.get("root"):
+                    from app.storage.writer import WriteResult
+                    r["ablage"] = WriteResult("Fehler", None, f"keine Ablage fuer Empfaenger {r.get('recipient')}")
+                    n_err += 1
+                    continue
+                r["ablage"] = writer.file(pdf, r["seg"].page_from, r["seg"].page_to, t.folder, t.filename,
+                                          root=r["root"])
                 if r["ablage"].status == "Fehler":
                     n_err += 1
             if archive_root and rows and all(r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat") for r in rows):
@@ -492,6 +722,13 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"\n{'=' * 78}\nFertig: {len(pdfs)} Datei(en), {n_docs} Dokument(e), {n_err} Fehler"
           + (f", {ki.calls} KI-Anfrage(n)" if ki.mode != "aus" else ""))
+    if ki.calls and not ki.error:
+        from app.llm.ollama import processor_info
+        info = processor_info(settings)
+        if info:
+            print(f"KI: {info}")
+    elif ki.mode != "aus" and not ki.calls:
+        print("KI: nicht gebraucht (die Regeln waren bei allen Dokumenten sicher genug)")
     if writer and writer.protocol.exists():
         print(f"Protokoll: {writer.protocol}")
         print("Rueckgaengig machen:  python -m app.cli --rueckgaengig letzte")

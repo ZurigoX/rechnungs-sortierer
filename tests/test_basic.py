@@ -1486,3 +1486,87 @@ def test_batch_scan_splits_on_new_logo_name(tmp_path):
     pages = read_pdf(pdf, use_ocr=False)
     segs = [(s.page_from, s.page_to) for s in propose_segments(pages, ["Max Muster"])]
     assert segs[0] == (1, 2) and segs[1][0] == 3
+
+
+# ---------------------------------------------------------------- Profile / Empfaenger
+def test_find_recipient():
+    from app.profiles import Recipient, find_recipient
+    markus = Recipient("Markus Zürcher", "A", adresse="Baumgartenweg 1, 5300 Turgi")
+    anna = Recipient("Anna Zürcher", "B", namen=["A. Zürcher"])
+    alt = Recipient("Markus Zürcher", "C", adresse="Brühlstrasse 17, 5412 Gebenstorf")
+    head = "SBB AG\nRechnung\n{}\nRechnungsdatum: 01.12.2026\nTotal CHF 190.00"
+    assert find_recipient(head.format("Herr\nMARKUS ZUERCHER\nBaumgartenweg 1\n5300 Turgi"), [markus, anna])[0] is markus
+    assert find_recipient(head.format("Frau\nA. Zürcher\nBaumgartenweg 1"), [markus, anna])[0] is anna
+    assert find_recipient(head.format("Herr\nMarkus Zurcber"), [markus, anna])[0] is markus   # OCR
+    assert find_recipient(head.format("Herr\nPeter Muster"), [markus, anna])[0] is None
+    # gleicher Name, alte/neue Adresse: die Adresse entscheidet
+    assert find_recipient(head.format("Herr\nMarkus Zürcher\nBrühlstrasse 17\n5412 Gebenstorf"),
+                          [markus, alt])[0] is alt
+    # nur ein Empfaenger im Profil: immer dieser
+    assert find_recipient(head.format("Herr\nPeter Muster"), [markus])[0] is markus
+
+
+def test_profile_routes_documents_per_recipient(tmp_path, monkeypatch, capsys):
+    import csv as _csv
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    a, b, unk, src = tmp_path / "Ablage Markus", tmp_path / "Ablage Anna", tmp_path / "Unbekannt", tmp_path / "in"
+    (a / "SBB").mkdir(parents=True)
+    b.mkdir()
+    src.mkdir()
+    assert main(["--profil", "Familie", "--empfaenger", "Markus Zürcher", f"ablage={a}",
+                 "adresse=Baumgartenweg 1, 5300 Turgi"]) == 0
+    assert main(["--profil", "Familie", "--empfaenger", "Anna Zürcher", f"ablage={b}", "namen=A. Zürcher"]) == 0
+    assert main(["--profil", "Familie", "--einstellen", f"eingang={src}", f"unbekannt={unk}",
+                 f"archiv={tmp_path / 'Archiv'}"]) == 0
+    assert main(["--profile"]) == 0
+    assert "Profil Familie  (aktiv)" in capsys.readouterr().out
+    sbb = "SBB AG\nRechnung\nHerr\n{}\nBaumgartenweg 1\n5300 Turgi\nRechnungsnummer: {}\n" \
+          "Rechnungsdatum: 01.12.2026\n1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"
+    make_pdf(src / "m.pdf", [sbb.format("Markus Zürcher", "2026-001")])
+    make_pdf(src / "a.pdf", [sbb.format("Anna Zürcher", "2026-002")])
+    make_pdf(src / "x.pdf", [sbb.format("Peter Muster", "2026-003")])
+    make_pdf(src / "u.pdf", ["Herr\nMarkus Zürcher\nBaumgartenweg 1\n5300 Turgi\n\n"
+                             "Datum: 03.12.2026\nbitte beachten Sie die Beilage.\nfreundliche Grüsse"])
+    out = tmp_path / "u.csv"
+    assert main(["--no-ocr", "--kurz", "--ablegen", "--csv", str(out)]) == 0
+    rows = {r["Datei"]: r for r in _csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";")}
+    assert rows["m.pdf"]["Empfaenger"] == "Markus Zürcher" and rows["m.pdf"]["Ablage"] == str(a)
+    assert (a / "SBB" / "2026-001_2026.12.01_Halbtax-Abo.pdf").exists()
+    assert rows["a.pdf"]["Empfaenger"] == "Anna Zürcher"
+    assert (b / "SBB" / "2026-002_2026.12.01_Halbtax-Abo.pdf").exists()          # neuer Ordner bei Anna
+    # Empfaenger unbekannt -> Unbekannt-Ordner des Profils (mit Lieferant darunter)
+    assert rows["x.pdf"]["Empfaenger"].startswith("?")
+    assert (unk / "SBB" / "2026-003_2026.12.01_Halbtax-Abo.pdf").exists()
+    # Lieferant unbekannt -> direkt in den Unbekannt-Ordner
+    assert rows["u.pdf"]["Lieferant"] == "" and rows["u.pdf"]["Ablage"] == str(unk)
+    assert rows["u.pdf"]["Zielordner"] == "" and list(unk.glob("*.pdf"))
+    assert not list(src.glob("*.pdf"))                                           # alles archiviert
+    assert main(["--rueckgaengig", "letzte"]) == 0
+    assert len(list(src.glob("*.pdf"))) == 4 and not (b / "SBB").exists()
+
+
+def test_settings_ki_mode_and_unknown_dir(tmp_path, monkeypatch):
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    assert main(["--einstellen", "ki=vielleicht"]) == 2
+    assert main(["--einstellen", "ki=auto", f"unbekannt={tmp_path / 'U'}"]) == 0
+    st = Settings.load()
+    assert st.ki_modus == "auto" and st.unbekannt_dir == str(tmp_path / "U")
+    assert main(["--einstellen", "profil=GibtsNicht"]) == 2
+
+
+def test_ollama_processor_info(monkeypatch):
+    import io, json as _json
+    from app.llm import ollama
+    st = Settings()
+    def fake(vram):
+        body = _json.dumps({"models": [{"name": "qwen2.5:7b", "size": 6e9, "size_vram": vram}]}).encode()
+        class R(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        return lambda *a, **k: R(body)
+    monkeypatch.setattr(ollama.urllib.request, "urlopen", fake(6e9))
+    assert "vollstaendig auf der GPU" in ollama.processor_info(st)
+    monkeypatch.setattr(ollama.urllib.request, "urlopen", fake(0))
+    assert "nur auf der CPU" in ollama.processor_info(st)

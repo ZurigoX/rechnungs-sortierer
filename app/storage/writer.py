@@ -49,8 +49,8 @@ class WriteResult:
 
 
 class Writer:
-    def __init__(self, root: str | Path):
-        self.root = Path(root)
+    def __init__(self, root: str | Path | None = None):
+        self.root = Path(root) if root else None   # Standard-Ablage; file(root=...) fuer andere
         self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.protocol = protocols_dir() / f"ablage_{self.stamp}.csv"
         self._done = self._already_filed()
@@ -80,19 +80,28 @@ class Writer:
         return self._source_sha[source]
 
     # ------------------------------------------------------------ ablegen
-    def file(self, source: Path, page_from: int, page_to: int, folder: list[str], filename: str) -> WriteResult:
-        """Seiten page_from..page_to (1-basiert) von source nach root/folder/filename schreiben."""
+    def file(self, source: Path, page_from: int, page_to: int, folder: list[str], filename: str,
+             root: str | Path | None = None) -> WriteResult:
+        """Seiten page_from..page_to (1-basiert) von source nach root/folder/filename schreiben.
+
+        root: Ablage dieses Dokuments (z. B. des Empfaengers); fehlt er, gilt die Standard-Ablage.
+        Fehlende Ordner (auch die Ablage selbst) werden angelegt.
+        """
+        base = Path(root) if root else self.root
+        if base is None:
+            return WriteResult("Fehler", None, "keine Ablage fuer dieses Dokument eingestellt")
         src_sha = self._sha_of(source)
         pages = f"{page_from}-{page_to}"
         prev = self._done.get((src_sha, pages))
         if prev and Path(prev).exists():
             return WriteResult("bereits abgelegt", Path(prev), "gleiche Seiten dieser Datei schon abgelegt")
-        target_dir = self.root.joinpath(*folder)
+        target_dir = base.joinpath(*folder)
         dup = find_duplicate(source, page_from, page_to, target_dir, filename)
         if dup:
             self._log("duplikat", source, src_sha, pages, dup, "")
             return WriteResult("Duplikat", dup, "gleiches Dokument liegt schon in der Ablage")
-        created = [d for d in [self.root.joinpath(*folder[:i + 1]) for i in range(len(folder))] if not d.exists()]
+        chain = [base] + [base.joinpath(*folder[:i + 1]) for i in range(len(folder))]
+        created = [d for d in chain if not d.exists()]
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
             for d in created:
