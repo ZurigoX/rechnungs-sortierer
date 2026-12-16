@@ -234,6 +234,9 @@ class MainWindow(QMainWindow):
         self.use_ocr, self.ablage = use_ocr, ablage
         self.thread: AnalyzeThread | None = None
         self.page_index = 0                     # Seite innerhalb des aktuellen Dokuments
+        self._gp: list[tuple[int, int]] = []    # Vorschau: globale Seite -> (Dokument, Seite im Dokument)
+        self._start: list[int] = []             # erste globale Seite je Dokument
+        self._syncing = False                   # Auswahl folgt dem Scrollen (nicht zurueckspringen)
         self.session = Session(profile=profile, use_ocr=use_ocr, ablage=ablage)
         self.model = DocModel(self.session)
         self.images = ImageCache(60)
@@ -286,6 +289,25 @@ class MainWindow(QMainWindow):
         for c, w in enumerate((28, 170, 110, 90, 140, 80, 140, 70, 260, 90)):
             self.table.setColumnWidth(c, w)
 
+        list_w = QWidget()
+        ll = QVBoxLayout(list_w)
+        ll.setContentsMargins(0, 0, 0, 0)
+        lbar = QHBoxLayout()
+        self.btn_up = QPushButton("▲ Dokument")
+        self.btn_down = QPushButton("▼ Dokument")
+        self.btn_file_up = QPushButton("▲ Datei")
+        self.btn_file_down = QPushButton("▼ Datei")
+        self.btn_up.setToolTip("Dokument eine Zeile nach oben (Strg+↑)")
+        self.btn_down.setToolTip("Dokument eine Zeile nach unten (Strg+↓)")
+        self.btn_file_up.setToolTip("Alle Dokumente dieser Datei vor die vorherige Datei (Strg+Umschalt+↑)")
+        self.btn_file_down.setToolTip("Alle Dokumente dieser Datei hinter die nächste Datei (Strg+Umschalt+↓)")
+        for b in (self.btn_up, self.btn_down, self.btn_file_up, self.btn_file_down):
+            lbar.addWidget(b)
+        lbar.addStretch(1)
+        ll.addLayout(lbar)
+        ll.addWidget(self.table, 1)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
         # Vorschau
         self.view = PageView()
         self.view.image_provider = self._image
@@ -302,10 +324,19 @@ class MainWindow(QMainWindow):
         for w in (self.btn_zout, self.btn_zin, self.btn_fit):
             w.setMaximumWidth(60)
             nav.addWidget(w)
+        self.btn_merge = QPushButton("⤒ Mit vorherigem zusammenführen")
+        self.btn_merge.setToolTip("Dieses Dokument an das vorherige anhängen - auch aus einer anderen Scan-Datei")
+        self.btn_split = QPushButton("✂ Ab dieser Seite trennen")
+        self.btn_split.setToolTip("Ab der angezeigten Seite ein neues Dokument beginnen")
+        tools = QHBoxLayout()
+        tools.addWidget(self.btn_merge)
+        tools.addWidget(self.btn_split)
+        tools.addStretch(1)
         mid = QWidget()
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(0, 0, 0, 0)
         ml.addLayout(nav)
+        ml.addLayout(tools)
         ml.addWidget(self.view, 1)
 
         # Angaben
@@ -348,14 +379,12 @@ class MainWindow(QMainWindow):
         form.addRow("Ablage", self.lbl_target)
         form.addRow("", self.lbl_info)
         self.btn_ok = QPushButton("✓ Geprüft – nächstes  (Strg+Enter)")
-        self.btn_merge = QPushButton("Mit vorherigem zusammenführen")
-        self.btn_split = QPushButton("Ab angezeigter Seite trennen")
         self.btn_again = QPushButton("Neu erkennen")
         self.btn_again.setToolTip("Dokument neu erkennen - mit allem, was bisher gelernt wurde")
         self.btn_learn = QPushButton("Korrekturen lernen")
         self.btn_learn.setToolTip("Geänderte Felder merken: beim nächsten Erkennen (auch 'Neu erkennen') "
                                   "kommen sie für diesen Lieferanten von selbst")
-        for b in (self.btn_ok, self.btn_learn, self.btn_merge, self.btn_split, self.btn_again):
+        for b in (self.btn_ok, self.btn_learn, self.btn_again):
             form.addRow(b)
 
         self.positions = PositionsPanel(self.session.settings, self.use_ocr,
@@ -404,7 +433,7 @@ class MainWindow(QMainWindow):
         self.right.setSizes([560, 260])
 
         split = QSplitter()
-        split.addWidget(self.table)
+        split.addWidget(list_w)
         split.addWidget(mid)
         split.addWidget(self.right)
         split.setSizes([620, 520, 380])
@@ -427,8 +456,18 @@ class MainWindow(QMainWindow):
         self.act_undo.triggered.connect(self.undo)
         self.cb_profile.activated.connect(self._profile_changed)
         self.table.selectionModel().currentRowChanged.connect(lambda cur, _prev: self.show_doc(cur.row()))
-        self.btn_prev.clicked.connect(lambda: self.goto_page(self.page_index - 1))
-        self.btn_next.clicked.connect(lambda: self.goto_page(self.page_index + 1))
+        self.btn_prev.clicked.connect(lambda: self.view.goto(self.view.current - 1))
+        self.btn_next.clicked.connect(lambda: self.view.goto(self.view.current + 1))
+        self.btn_up.clicked.connect(lambda: self.move_doc(-1))
+        self.btn_down.clicked.connect(lambda: self.move_doc(+1))
+        self.btn_file_up.clicked.connect(lambda: self.move_file(-1))
+        self.btn_file_down.clicked.connect(lambda: self.move_file(+1))
+        self.table.customContextMenuRequested.connect(self._list_menu)
+        self.view.contextRequested.connect(self._view_menu)
+        QShortcut(QKeySequence("Ctrl+Up"), self.table, activated=lambda: self.move_doc(-1))
+        QShortcut(QKeySequence("Ctrl+Down"), self.table, activated=lambda: self.move_doc(+1))
+        QShortcut(QKeySequence("Ctrl+Shift+Up"), self.table, activated=lambda: self.move_file(-1))
+        QShortcut(QKeySequence("Ctrl+Shift+Down"), self.table, activated=lambda: self.move_file(+1))
         self.btn_zin.clicked.connect(lambda: self.view.zoom(1.2))
         self.btn_zout.clicked.connect(lambda: self.view.zoom(1 / 1.2))
         self.btn_fit.clicked.connect(self.view.fit_width)
@@ -446,8 +485,9 @@ class MainWindow(QMainWindow):
         self.positions.tableChanged.connect(self._sync_table_overlay)
         self.positions.modeChanged.connect(self.view.set_mode)
         self.positions.message.connect(self.say)
-        self.view.areaChanged.connect(self.positions.set_area)
+        self.view.areaChanged.connect(self._area_drawn)
         self.view.picked.connect(self._picked)
+        self.view.currentPageChanged.connect(self._on_page)
         self.positions.tableChanged.connect(self._remember_table)
         self.model.valueEdited.connect(self._list_edited)
         self.chk_xml.toggled.connect(self._xml_toggled)
@@ -455,8 +495,8 @@ class MainWindow(QMainWindow):
         self.view.boundsChanged.connect(self.positions.set_bounds)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.check_and_next)
         QShortcut(QKeySequence("Ctrl+Enter"), self, activated=self.check_and_next)
-        QShortcut(QKeySequence("PgDown"), self, activated=lambda: self.goto_page(self.page_index + 1))
-        QShortcut(QKeySequence("PgUp"), self, activated=lambda: self.goto_page(self.page_index - 1))
+        QShortcut(QKeySequence("PgDown"), self, activated=lambda: self.view.goto(self.view.current + 1))
+        QShortcut(QKeySequence("PgUp"), self, activated=lambda: self.view.goto(self.view.current - 1))
 
     # ------------------------------------------------------------ Wert aus dem PDF markieren
     def start_pick(self, key: str) -> None:
@@ -480,12 +520,16 @@ class MainWindow(QMainWindow):
             self.view.set_mode("none")
         self.statusBar().clearMessage()
 
-    def _picked(self, rect: tuple) -> None:
+    def _picked(self, gpage: int, rect: tuple) -> None:
         key, row = self.pick_key, self.current()
-        if not key or row < 0:
+        if not key or row < 0 or gpage >= len(self._gp):
+            return
+        prow, page = self._gp[gpage]
+        if prow != row:
+            self.say("Bitte im angezeigten Dokument markieren (die Seite gehört zu einem anderen Dokument).")
             return
         from app.pdf.tables import group_lines
-        pdf, no = self.session.docs[row].pages[self.page_index]
+        pdf, no = self.session.docs[row].pages[page]
         x0, y0, x1, y1 = rect
         words = [w for w in self.positions.words_for(pdf, no)
                  if (w.x0 + w.x1) / 2 >= x0 and (w.x0 + w.x1) / 2 <= x1 and w.yc >= y0 and w.yc <= y1]
@@ -706,6 +750,7 @@ class MainWindow(QMainWindow):
         s.pages.clear()
         s.errors.clear()
         self.model.refresh()
+        self.rebuild_preview()
         pdfs = s.collect(s.input_dir)
         if not pdfs:
             self.say(f"Keine PDFs in {s.input_dir}")
@@ -740,6 +785,7 @@ class MainWindow(QMainWindow):
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
         first = len(self.session.docs) == 0
         self.model.append(docs)
+        self.rebuild_preview()
         self.progress.setValue(k)
         self.statusBar().showMessage(f"{k}/{n}: {name}")
         if first and self.session.docs:
@@ -763,7 +809,8 @@ class MainWindow(QMainWindow):
     def show_doc(self, row: int) -> None:
         self.page_index = 0
         if row < 0 or row >= len(self.session.docs):
-            self.view.set_page(None)
+            if not self.session.docs:
+                self.rebuild_preview()
             for w in self.inputs.values():
                 w.setEnabled(False)
             self.lbl_target.setText("")
@@ -790,7 +837,14 @@ class MainWindow(QMainWindow):
         self.btn_learn.setEnabled(bool(d.changed()))
         self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed)
         self._schedule_preload(row)
-        self.goto_page(0)
+        if len(self._start) != len(self.session.docs):
+            self.rebuild_preview()
+        if self._syncing:                        # Auswahl folgt dem Scrollen: Vorschau bleibt, wo sie ist
+            return
+        self.page_index = -1
+        self.view.goto(self._start[row], banner=True)
+        if self.page_index < 0:
+            self._on_page(self._start[row])
 
     @staticmethod
     def _alternatives(d: Doc, key: str) -> str:
@@ -823,19 +877,57 @@ class MainWindow(QMainWindow):
             info.append(d.message)
         self.lbl_info.setText(" ".join(info))
 
+    # ------------------------------------------------------------ Vorschau ueber alle Dokumente
+    def rebuild_preview(self) -> None:
+        """Alle Dokumente der Liste als ein durchgehender Seitenstreifen (Balken vor jedem Dokument)."""
+        docs = self.session.docs
+        cur_row, cur_page = self.current(), max(self.page_index, 0)
+        pages, groups, self._gp, self._start = [], [], [], []
+        for row, d in enumerate(docs):
+            self._start.append(len(pages))
+            color = C_GROUP[self.model._group(row)].name() if docs else "#ffffff"
+            files = " + ".join(p.label for p in d.parts)
+            # Balkenfarbe wechselt mit der Datei (wie die Liste), damit Dateigrenzen auffallen
+            groups.append((len(pages), f"Dokument {row + 1}  ·  {files}",
+                           "#2f5f9e" if color == "#e8eef6" else "#4a5568"))
+            for k, pg in enumerate(d.pages):
+                pages.append(pg)
+                self._gp.append((row, k))
+        self._syncing = True
+        try:
+            self.view.set_pages(pages, groups=groups)
+        finally:
+            self._syncing = False
+        if 0 <= cur_row < len(docs):
+            self.view.goto(self._start[cur_row] + min(cur_page, len(docs[cur_row].pages) - 1),
+                           banner=cur_page == 0)
+            self._on_page(self.view.current)
+
     def goto_page(self, k: int) -> None:
+        """Zur Seite k des aktuellen Dokuments scrollen."""
         row = self.current()
-        if row < 0:
+        if 0 <= row < len(self._start):
+            self.view.goto(self._start[row] + k)
+
+    def _on_page(self, g: int) -> None:
+        """Aktuelle Seite der Vorschau hat gewechselt (Scrollen, Knoepfe) - auch in ein anderes Dokument."""
+        if self._syncing or not (0 <= g < len(self._gp)):
             return
+        row, k = self._gp[g]
+        if row != self.current():
+            self._syncing = True                 # Liste folgt der Vorschau
+            try:
+                self.table.selectRow(row)
+                self.show_doc(row)
+            finally:
+                self._syncing = False
         d = self.session.docs[row]
         pages = d.pages
-        k = max(0, min(k, len(pages) - 1))
         self.page_index = k
         pdf, no = pages[k]
-        self.view.set_page(pdf, no)
-        self.lbl_page.setText(f"Seite {k + 1}/{len(pages)}  ·  {pdf.name} S.{no}")
-        self.btn_prev.setEnabled(k > 0)
-        self.btn_next.setEnabled(k < len(pages) - 1)
+        self.lbl_page.setText(f"Dok. {row + 1} · Seite {k + 1}/{len(pages)}  ·  {pdf.name} S.{no}")
+        self.btn_prev.setEnabled(g > 0)
+        self.btn_next.setEnabled(g < len(self._gp) - 1)
         self.btn_split.setEnabled(not d.filed and k > 0)
         if self._pos_visible():                 # Positionen nur lesen, wenn der Reiter offen ist
             excluded = (pdf, no) in d.tables and d.tables[(pdf, no)] is None
@@ -847,10 +939,26 @@ class MainWindow(QMainWindow):
             self.positions.set_supplier(d.values.get("Lieferant", ""))
         self._refresh_summary()
 
+    def _area_drawn(self, gpage: int, rect: tuple) -> None:
+        """Bereich in der Vorschau aufgezogen - gilt fuer die Seite, auf der gezogen wurde."""
+        row = self.current()
+        if row < 0 or gpage >= len(self._gp) or self._gp[gpage][0] != row:
+            self.say("Bitte den Bereich im angezeigten Dokument aufziehen.")
+            return
+        page = self._gp[gpage][1]
+        d = self.session.docs[row]
+        if self.positions._loaded != d.pages[page]:
+            self.positions.load(*d.pages[page], d.values.get("Lieferant", ""))
+        self.positions.set_area(rect)
+
     def _sync_table_overlay(self) -> None:
         t = self.positions.table
         on = self._pos_visible()
-        self.view.set_table(t.area if t else None, t.bounds if t else [], visible=on)
+        row = self.current()
+        page = 0
+        if 0 <= row < len(self._start) and self.positions._loaded in self.session.docs[row].pages:
+            page = self._start[row] + self.session.docs[row].pages.index(self.positions._loaded)
+        self.view.set_table(t.area if t else None, t.bounds if t else [], visible=on, page=page)
         if not on:
             self.positions.btn_area.setChecked(False)
             self.positions.btn_cols.setChecked(False)
@@ -893,6 +1001,8 @@ class MainWindow(QMainWindow):
             self.say(str(e))
             return
         self.model.refresh()
+        self.page_index = 0
+        self.rebuild_preview()
         self.table.selectRow(row - 1)
         self.show_doc(row - 1)
         self.say("Zusammengeführt.")
@@ -905,9 +1015,84 @@ class MainWindow(QMainWindow):
             self.say(str(e))
             return
         self.model.refresh()
+        self.page_index = 0
+        self.rebuild_preview()
         self.table.selectRow(row + 1)
         self.show_doc(row + 1)
         self.say("Getrennt; der hintere Teil wurde neu erkannt.")
+
+    def split_at(self, gpage: int) -> None:
+        row, k = self._gp[gpage]
+        if row != self.current():
+            self.table.selectRow(row)
+        self.page_index = k
+        self.split_here()
+
+    def merge_doc(self, row: int) -> None:
+        if row != self.current():
+            self.table.selectRow(row)
+        self.merge()
+
+    # ------------------------------------------------------------ manuelle Reihenfolge
+    def move_doc(self, step: int) -> None:
+        row = self.current()
+        if row < 0:
+            return
+        new = self.session.move(row, row + step)
+        self._after_move(new)
+
+    def move_file(self, step: int) -> None:
+        row = self.current()
+        if row < 0:
+            return
+        new = self.session.move_file(row, step)
+        self._after_move(new)
+
+    def _after_move(self, new: int) -> None:
+        self.model.refresh()
+        self.page_index = 0
+        self._start = []
+        self.table.selectRow(new)
+        self.rebuild_preview()
+        self.show_doc(new)
+
+    def _list_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        self.table.selectRow(row)
+        d = self.session.docs[row]
+        m = QMenu(self)
+        a = m.addAction("Mit vorherigem zusammenführen", self.merge)
+        a.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
+        m.addSeparator()
+        m.addAction("Dokument nach oben  (Strg+↑)", lambda: self.move_doc(-1))
+        m.addAction("Dokument nach unten  (Strg+↓)", lambda: self.move_doc(+1))
+        m.addAction("Datei nach oben  (Strg+Umschalt+↑)", lambda: self.move_file(-1))
+        m.addAction("Datei nach unten  (Strg+Umschalt+↓)", lambda: self.move_file(+1))
+        m.addSeparator()
+        m.addAction("Geprüft – abhaken", self.check_and_next)
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _view_menu(self, kind: str, idx: int, gpos) -> None:
+        from PySide6.QtWidgets import QMenu
+        if not self.session.docs:
+            return
+        m = QMenu(self)
+        if kind == "balken":
+            row = idx
+            d = self.session.docs[row]
+            a = m.addAction(f"Dokument {row + 1} mit Dokument {row} zusammenführen", lambda: self.merge_doc(row))
+            a.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
+        else:
+            row, k = self._gp[idx]
+            d = self.session.docs[row]
+            a = m.addAction("✂ Ab dieser Seite neues Dokument", lambda: self.split_at(idx))
+            a.setEnabled(k > 0 and not d.filed)
+            b = m.addAction("⤒ Dieses Dokument an das vorherige anhängen", lambda: self.merge_doc(row))
+            b.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
+        m.exec(gpos)
 
     def learn_corrections(self) -> None:
         row = self.current()

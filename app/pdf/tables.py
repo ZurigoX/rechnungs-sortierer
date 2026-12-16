@@ -47,6 +47,7 @@ class Table:
     header: list[str]                            # Spaltenkoepfe (leer, wenn keine Kopfzeile)
     rows: list[list[str]] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)  # Bedeutung je Spalte (ROLES), "" = Spaltenkopf behalten
+    anchor: int | None = None                      # None automatisch, -1 jede Zeile, k = Spalte k
     source: str = "automatisch"                     # "automatisch", "Vorlage <Lieferant>", "von Hand"
 
     def columns(self) -> list[int]:
@@ -250,13 +251,14 @@ def _cells(ln: list[Word], bounds: list[float]) -> list[str]:
 
 
 def extract_table(words: list[Word], area, bounds: list[float] | None = None, header: bool = True,
-                  merge_wrapped: bool = True) -> Table:
+                  merge_wrapped: bool = True, anchor: int | None = None) -> Table:
     """Tabelle im Bereich lesen.
 
     header=True: die obersten Zeilen ohne Werte (hoechstens 3) bilden zusammen die Spaltenkoepfe
     ('Preis' / 'in CHF'). Mehrzeilige Positionen: Gibt es eine Spalte, die nur am Anfang jeder Position
     gefuellt ist (Pos., Datum), beginnt dort eine neue Position und alle Zeilen bis zur naechsten werden
     Zelle fuer Zelle angehaengt; sonst werden reine Text-Folgezeilen an die Beschreibung gehaengt.
+    anchor: None = automatisch, -1 = jede Zeile ist eine Position, k = Spalte k beginnt jede Position.
     """
     inside = [w for w in words if _in(w, area)]
     bounds = sorted(bounds if bounds is not None else propose_columns(words, area))
@@ -274,7 +276,11 @@ def extract_table(words: list[Word], area, bounds: list[float] | None = None, he
             head = _join_cells(head, rows.pop(0))
             prev_line = lines.pop(0)
             extra += 1
-    anchor = _anchor_column(rows) if merge_wrapped else None
+    chosen = anchor
+    if anchor is None:
+        anchor = _anchor_column(rows) if merge_wrapped else None
+    elif anchor < 0 or anchor > len(bounds):
+        anchor, merge_wrapped = None, False
     if anchor is not None:
         merged: list[list[str]] = []
         for r in rows:
@@ -298,7 +304,9 @@ def extract_table(words: list[Word], area, bounds: list[float] | None = None, he
             else:
                 merged.append(r)
         rows = merged
-    return Table(tuple(area), bounds, head, rows)
+    t = Table(tuple(area), bounds, head, rows)
+    t.anchor = chosen
+    return t
 
 
 def _anchor_column(rows: list[list[str]]) -> int | None:
@@ -355,7 +363,7 @@ def save_template(supplier: str, table: Table, words: list[Word], header: bool =
     data = load_templates()
     data[supplier] = {"kopf": head_text, "kopfzeile": header, "x0": round(table.area[0], 1),
                       "x1": round(table.area[2], 1), "grenzen": [round(b, 1) for b in table.bounds],
-                      "rollen": list(table.roles)}
+                      "rollen": list(table.roles), "anker": table.anchor}
     p = templates_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -398,7 +406,7 @@ def apply_template(words: list[Word], tpl: dict) -> Table | None:
     if len(body) < (2 if tpl.get("kopfzeile", True) else 1):
         return None
     area = (x0, min(w.y0 for w in body[0]), x1, max(w.y1 for w in body[-1]))
-    t = extract_table(words, area, tpl["grenzen"], header=tpl.get("kopfzeile", True))
+    t = extract_table(words, area, tpl["grenzen"], header=tpl.get("kopfzeile", True), anchor=tpl.get("anker"))
     t.roles = list(tpl.get("rollen", []))
     return t
 

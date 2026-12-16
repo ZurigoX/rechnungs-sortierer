@@ -1,4 +1,14 @@
-"""Seitenvorschau mit Zoom; im Positionen-Modus Tabellenbereich aufziehen und Spaltengrenzen setzen."""
+"""Seitenvorschau: alle Seiten untereinander, mit dem Mausrad scrollbar - auch ueber das Ende eines
+Dokuments hinaus ins naechste (Balken mit Dokument-Nummer und Datei dazwischen). So sieht man, ob die
+letzte Seite eines Scans und die erste des naechsten zusammengehoeren.
+
+- Strg + Mausrad zoomt, 'Breite' passt an die Fensterbreite an.
+- Seiten werden erst gezeichnet, wenn sie in die Naehe des sichtbaren Bereichs kommen (grosse Scans).
+- Aktuelle Seite = die Seite in der Mitte des sichtbaren Bereichs (Signal currentPageChanged).
+- Modi: 'none' (scrollen/ziehen), 'area' (Tabellenbereich aufziehen), 'columns' (Spaltengrenzen),
+  'pick' (Bereich fuer einen Feldwert markieren). Koordinaten nach aussen immer in PDF-Punkten der
+  jeweiligen Seite.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,10 +16,14 @@ from pathlib import Path
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
+                               QGraphicsView)
 
-SCALE = 2.0          # Bildpunkte je PDF-Punkt (144 dpi): scharf genug, Koordinaten = PDF-Punkte * SCALE
+SCALE = 2.0          # Bildpunkte je PDF-Punkt (144 dpi)
 GRAB = 6             # Bildschirm-Pixel, in denen eine Spaltenlinie gefasst wird
+GAP = 16             # Abstand zwischen den Seiten (Szenen-Punkte)
+BANNER = 120         # Hoehe des Balkens vor jedem Dokument
 
 
 def render_page(pdf: Path, page_no: int) -> QPixmap:
@@ -19,12 +33,25 @@ def render_page(pdf: Path, page_no: int) -> QPixmap:
     return QPixmap.fromImage(img)
 
 
-class PageView(QGraphicsView):
-    """Zeigt eine Seite. mode: 'none' | 'area' (Rechteck ziehen) | 'columns' (Linien setzen/ziehen)."""
+_SIZES: dict[tuple[Path, int], tuple[float, float]] = {}
 
-    areaChanged = Signal(tuple)      # (x0, y0, x1, y1) in PDF-Punkten
-    picked = Signal(tuple)           # Modus 'pick': markierter Bereich fuer einen Feldwert
-    boundsChanged = Signal(list)     # [x, ...] in PDF-Punkten
+
+def page_size(pdf: Path, page_no: int) -> tuple[float, float]:
+    """Seitengroesse in PDF-Punkten (zwischengespeichert; eine Datei wird nur einmal geoeffnet)."""
+    key = (pdf, page_no)
+    if key not in _SIZES:
+        with pymupdf.open(str(pdf)) as doc:
+            for i, page in enumerate(doc, 1):
+                _SIZES[(pdf, i)] = (page.rect.width, page.rect.height)
+    return _SIZES.get(key, (595.0, 842.0))
+
+
+class PageView(QGraphicsView):
+    areaChanged = Signal(int, tuple)      # Seite (0-basiert im Dokument), (x0, y0, x1, y1)
+    boundsChanged = Signal(list)          # [x, ...] der Tabellen-Seite
+    picked = Signal(int, tuple)           # Seite, Bereich fuer einen Feldwert
+    currentPageChanged = Signal(int)
+    contextRequested = Signal(str, int, object)   # 'seite' (Seite) oder 'balken' (Dokument), Index, Bildschirmpunkt
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -32,61 +59,163 @@ class PageView(QGraphicsView):
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setBackgroundBrush(QColor("#7a7f87"))
-        self._pix = None
+        self.image_provider = None        # (pdf, seite) -> QImage
+        self.pages: list[tuple[Path, int]] = []
+        self._offs: list[float] = []      # y-Anfang jeder Seite in der Szene
+        self._sizes: list[tuple[float, float]] = []
+        self._items: list = []            # Pixmap-Item je Seite (oder None = noch nicht gezeichnet)
+        self.groups: list[tuple[int, str, str]] = []   # (erste Seite, Text, Farbe) je Dokument
+        self._banner_y: list[tuple[float, int]] = []  # (y, Dokument) der Balken
         self._fit = True
+        self.current = 0
         self.mode = "none"
         self.area: tuple | None = None
         self.bounds: list[float] = []
+        self.table_page = 0
         self.show_table = False
         self._overlay: list = []
         self._drag_start: QPointF | None = None
+        self._drag_page = 0
         self._drag_line: int | None = None
         self._pick_item = None
-        self.image_provider = None       # (pdf, seite) -> QImage, z. B. aus dem Vorlade-Speicher
+        self.verticalScrollBar().valueChanged.connect(self._scrolled)
 
-    # ------------------------------------------------------------ Seite
-    def set_page(self, pdf: Path | None, page_no: int = 1) -> None:
+    # ------------------------------------------------------------ Seiten
+    def set_pages(self, pages: list[tuple[Path, int]], start: int = 0,
+                  groups: list[tuple[int, str, str]] | None = None) -> None:
+        """Seiten anzeigen. groups: je Dokument (erste Seite, Balkentext, Farbe) - Balken vor dem Dokument."""
         self.scene().clear()
-        self._overlay = []
-        self._pick_item = None
-        self._pix = None
-        if pdf is None:
-            return
-        img = self.image_provider(pdf, page_no) if self.image_provider else None
-        pix = QPixmap.fromImage(img) if img is not None else render_page(pdf, page_no)
-        self._pix = self.scene().addPixmap(pix)
-        self.scene().setSceneRect(self._pix.boundingRect())
+        self._overlay, self._items, self._pick_item = [], [], None
+        self.pages = list(pages)
+        self.groups = list(groups or [])
+        starts = {g[0]: g for g in self.groups}
+        self._offs, self._sizes, self._banner_y = [], [], []
+        y, wmax = 0.0, 0.0
+        for k, (pdf, no) in enumerate(self.pages):
+            w, h = page_size(pdf, no)
+            wmax = max(wmax, w * SCALE)
+            if k in starts:
+                self._banner_y.append((y, self.groups.index(starts[k])))
+                y += BANNER
+            self._offs.append(y)
+            self._sizes.append((w * SCALE, h * SCALE))
+            bg = self.scene().addRect(QRectF(0, y, w * SCALE, h * SCALE), QPen(Qt.PenStyle.NoPen), QColor("white"))
+            bg.setZValue(-1)
+            self._items.append(None)
+            y += h * SCALE + GAP
+        font = QFont()
+        font.setPointSize(40)
+        font.setBold(True)
+        for by, gi in self._banner_y:
+            _, text, color = self.groups[gi]
+            bar = self.scene().addRect(QRectF(0, by + 10, wmax, BANNER - 24), QPen(Qt.PenStyle.NoPen),
+                                       QColor(color))
+            bar.setZValue(-1)
+            t = QGraphicsSimpleTextItem(text)
+            t.setFont(font)
+            t.setBrush(QColor("#ffffff"))
+            t.setPos(24, by + 10 + (BANNER - 24 - t.boundingRect().height()) / 2)
+            self.scene().addItem(t)
+        self.scene().setSceneRect(QRectF(-GAP, -GAP, wmax + 2 * GAP, max(y, 1) + GAP))
+        self.current = -1
         if self._fit:
             self.fit_width()
+        self.goto(start)
         self._draw_overlay()
 
+    def set_page(self, pdf: Path | None, page_no: int = 1) -> None:
+        """Eine einzelne Seite (bzw. nichts) anzeigen."""
+        self.set_pages([] if pdf is None else [(pdf, page_no)])
+
+    def _render(self, k: int) -> None:
+        if k < 0 or k >= len(self.pages) or self._items[k] is not None:
+            return
+        pdf, no = self.pages[k]
+        img = self.image_provider(pdf, no) if self.image_provider else None
+        pix = QPixmap.fromImage(img) if img is not None else render_page(pdf, no)
+        it = self.scene().addPixmap(pix)
+        it.setPos(0, self._offs[k])
+        it.setZValue(0)
+        self._items[k] = it
+
+    def _visible_pages(self) -> list[int]:
+        r = self.mapToScene(self.viewport().rect()).boundingRect()
+        return [k for k in range(len(self.pages))
+                if self._offs[k] < r.bottom() and self._offs[k] + self._sizes[k][1] > r.top()]
+
+    def _scrolled(self, *_):
+        if not self.pages:
+            return
+        vis = self._visible_pages()
+        for k in set(vis) | {min(vis, default=0) - 1, max(vis, default=0) + 1}:
+            self._render(k)                    # sichtbare Seiten plus je eine davor/danach
+        center = self.mapToScene(self.viewport().rect().center()).y()
+        cur = max((k for k in range(len(self.pages)) if self._offs[k] <= center), default=0)
+        if cur != self.current:
+            self.current = cur
+            self.currentPageChanged.emit(cur)
+
+    def goto(self, k: int, banner: bool = False) -> None:
+        """Zur Seite k scrollen (oberer Rand sichtbar; banner=True: Dokument-Balken davor auch)."""
+        if not self.pages:
+            self.current = 0
+            return
+        k = max(0, min(k, len(self.pages) - 1))
+        self._render(k)
+        top = self.mapToScene(0, 0).y()
+        target = self._offs[k] - 4 - (BANNER if banner and any(g[0] == k for g in self.groups) else 0)
+        bar = self.verticalScrollBar()
+        scale = self.transform().m22()
+        bar.setValue(int(bar.value() + (target - top) * scale))
+        self._scrolled()
+        if self.current != k:                  # kurze letzte Seite: Mitte liegt noch auf der vorherigen
+            self.current = k
+            self.currentPageChanged.emit(k)
+
     def fit_width(self) -> None:
-        if not self._pix:
+        if not self.pages:
             return
         self._fit = True
-        w = self._pix.boundingRect().width()
+        cur = self.current if self.current >= 0 else 0
+        wmax = max(w for w, _ in self._sizes) + 2 * GAP
         avail = max(self.viewport().width() - 4, 50)
         self.resetTransform()
-        self.scale(avail / w, avail / w)
+        self.scale(avail / wmax, avail / wmax)
+        self.goto(cur)
 
     def zoom(self, factor: float) -> None:
         self._fit = False
         self.scale(factor, factor)
+        self._scrolled()
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         if self._fit:
             self.fit_width()
+        else:
+            self._scrolled()
 
     def wheelEvent(self, e) -> None:
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self.zoom(1.15 if e.angleDelta().y() > 0 else 1 / 1.15)
         else:
-            super().wheelEvent(e)
+            super().wheelEvent(e)              # normales Scrollen durch alle Seiten
+
+    # ------------------------------------------------------------ Koordinaten
+    def _page_at(self, scene_y: float) -> int:
+        return max((k for k in range(len(self.pages)) if self._offs[k] <= scene_y), default=0)
+
+    def _to_page(self, e, page: int | None = None) -> tuple[int, QPointF]:
+        p = self.mapToScene(e.position().toPoint())
+        k = self._page_at(p.y()) if page is None else page
+        off = self._offs[k] if self._offs else 0
+        return k, QPointF(p.x() / SCALE, (p.y() - off) / SCALE)
 
     # ------------------------------------------------------------ Tabelle
-    def set_table(self, area: tuple | None, bounds: list[float], visible: bool = True) -> None:
+    def set_table(self, area: tuple | None, bounds: list[float], visible: bool = True, page: int | None = None) -> None:
         self.area, self.bounds, self.show_table = area, sorted(bounds), visible
+        if page is not None:
+            self.table_page = page
         self._draw_overlay()
 
     def set_mode(self, mode: str) -> None:
@@ -104,27 +233,26 @@ class PageView(QGraphicsView):
             if it.scene():
                 self.scene().removeItem(it)
         self._overlay = []
-        if not (self.show_table and self.area and self._pix):
+        if not (self.show_table and self.area and self.pages and self.table_page < len(self.pages)):
             return
+        off = self._offs[self.table_page]
         x0, y0, x1, y1 = (v * SCALE for v in self.area)
-        rect = QGraphicsRectItem(QRectF(x0, y0, x1 - x0, y1 - y0))
+        rect = QGraphicsRectItem(QRectF(x0, y0 + off, x1 - x0, y1 - y0))
         pen = QPen(QColor(30, 100, 220), 2, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
         rect.setPen(pen)
         rect.setBrush(QColor(30, 100, 220, 25))
+        rect.setZValue(2)
         self.scene().addItem(rect)
         self._overlay.append(rect)
         lpen = QPen(QColor(220, 40, 40), 2)
         lpen.setCosmetic(True)
         for b in self.bounds:
-            line = QGraphicsLineItem(b * SCALE, y0, b * SCALE, y1)
+            line = QGraphicsLineItem(b * SCALE, y0 + off, b * SCALE, y1 + off)
             line.setPen(lpen)
+            line.setZValue(3)
             self.scene().addItem(line)
             self._overlay.append(line)
-
-    def _pt(self, e) -> QPointF:
-        p = self.mapToScene(e.position().toPoint())
-        return QPointF(p.x() / SCALE, p.y() / SCALE)
 
     def _line_at(self, e) -> int | None:
         if not self.area:
@@ -136,8 +264,9 @@ class PageView(QGraphicsView):
                 return k
         return None
 
-    def _pick_rect(self, a: QPointF, b: QPointF) -> None:
-        r = QRectF(min(a.x(), b.x()) * SCALE, min(a.y(), b.y()) * SCALE,
+    def _pick_rect(self, page: int, a: QPointF, b: QPointF) -> None:
+        off = self._offs[page]
+        r = QRectF(min(a.x(), b.x()) * SCALE, min(a.y(), b.y()) * SCALE + off,
                    abs(a.x() - b.x()) * SCALE, abs(a.y() - b.y()) * SCALE)
         if self._pick_item is None or not self._pick_item.scene():
             self._pick_item = QGraphicsRectItem()
@@ -145,15 +274,32 @@ class PageView(QGraphicsView):
             pen.setCosmetic(True)
             self._pick_item.setPen(pen)
             self._pick_item.setBrush(QColor(255, 200, 0, 60))
+            self._pick_item.setZValue(4)
             self.scene().addItem(self._pick_item)
         self._pick_item.setRect(r)
 
-    def mousePressEvent(self, e) -> None:
-        if self.mode == "pick" and e.button() == Qt.MouseButton.LeftButton:
-            self._drag_start = self._pt(e)
+    def banner_at(self, scene_y: float) -> int | None:
+        for by, gi in self._banner_y:
+            if by <= scene_y < by + BANNER:
+                return gi
+        return None
+
+    def contextMenuEvent(self, e) -> None:
+        if not self.pages or self.mode != "none":
             return
-        if self.mode == "area" and e.button() == Qt.MouseButton.LeftButton:
-            self._drag_start = self._pt(e)
+        p = self.mapToScene(e.pos())
+        gi = self.banner_at(p.y())
+        if gi is not None:
+            self.contextRequested.emit("balken", gi, e.globalPos())
+        else:
+            self.contextRequested.emit("seite", self._page_at(p.y()), e.globalPos())
+
+    # ------------------------------------------------------------ Maus
+    def mousePressEvent(self, e) -> None:
+        if not self.pages:
+            return super().mousePressEvent(e)
+        if self.mode in ("pick", "area") and e.button() == Qt.MouseButton.LeftButton:
+            self._drag_page, self._drag_start = self._to_page(e)
             return
         if self.mode == "columns" and self.area:
             k = self._line_at(e)
@@ -166,8 +312,8 @@ class PageView(QGraphicsView):
                 if k is not None:
                     self._drag_line = k
                 else:
-                    p = self._pt(e)
-                    if self.area[0] < p.x() < self.area[2]:
+                    page, p = self._to_page(e)
+                    if page == self.table_page and self.area[0] < p.x() < self.area[2]:
                         self.bounds = sorted(self.bounds + [round(p.x(), 1)])
                         self._draw_overlay()
                         self.boundsChanged.emit(list(self.bounds))
@@ -175,33 +321,33 @@ class PageView(QGraphicsView):
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e) -> None:
-        if self.mode == "pick" and self._drag_start is not None:
-            self._pick_rect(self._drag_start, self._pt(e))
-            return
-        if self.mode == "area" and self._drag_start is not None:
-            p = self._pt(e)
+        if self.mode in ("pick", "area") and self._drag_start is not None:
+            _, p = self._to_page(e, self._drag_page)
             s = self._drag_start
-            self.area = (min(s.x(), p.x()), min(s.y(), p.y()), max(s.x(), p.x()), max(s.y(), p.y()))
-            self.show_table = True
-            self._draw_overlay()
+            if self.mode == "pick":
+                self._pick_rect(self._drag_page, s, p)
+            else:
+                self.area = (min(s.x(), p.x()), min(s.y(), p.y()), max(s.x(), p.x()), max(s.y(), p.y()))
+                self.table_page, self.show_table = self._drag_page, True
+                self._draw_overlay()
             return
         if self.mode == "columns" and self._drag_line is not None and self.area:
-            x = min(max(self._pt(e).x(), self.area[0] + 1), self.area[2] - 1)
-            self.bounds[self._drag_line] = round(x, 1)
+            _, p = self._to_page(e, self.table_page)
+            self.bounds[self._drag_line] = round(min(max(p.x(), self.area[0] + 1), self.area[2] - 1), 1)
             self._draw_overlay()
             return
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:
-        if self.mode == "pick" and self._drag_start is not None:
-            a, b = self._drag_start, self._pt(e)
-            self._drag_start = None
-            self.picked.emit((min(a.x(), b.x()), min(a.y(), b.y()), max(a.x(), b.x()), max(a.y(), b.y())))
-            return
-        if self.mode == "area" and self._drag_start is not None:
-            self._drag_start = None
-            if self.area and self.area[2] - self.area[0] > 10 and self.area[3] - self.area[1] > 5:
-                self.areaChanged.emit(tuple(round(v, 1) for v in self.area))
+        if self.mode in ("pick", "area") and self._drag_start is not None:
+            _, b = self._to_page(e, self._drag_page)
+            a, self._drag_start = self._drag_start, None
+            rect = (round(min(a.x(), b.x()), 1), round(min(a.y(), b.y()), 1),
+                    round(max(a.x(), b.x()), 1), round(max(a.y(), b.y()), 1))
+            if self.mode == "pick":
+                self.picked.emit(self._drag_page, rect)
+            elif rect[2] - rect[0] > 10 and rect[3] - rect[1] > 5:
+                self.areaChanged.emit(self._drag_page, rect)
             return
         if self.mode == "columns" and self._drag_line is not None:
             self._drag_line = None

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from app.pdf.tables import (ROLES, Table, auto_table, delete_template, extract_table, load_templates,
@@ -48,6 +48,14 @@ class PositionsPanel(QWidget):
         self.grid = QTableWidget()
         self.grid.setAlternatingRowColors(True)
         self.grid.itemChanged.connect(self._cell_edited)
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._row_menu)
+        hh = self.grid.horizontalHeader()
+        hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self._col_menu)
+        self.cb_anchor = QComboBox()
+        self.cb_anchor.setToolTip("Woran erkennt man, dass eine neue Position beginnt? (mehrzeilige Positionen)")
+        self.cb_anchor.activated.connect(self._anchor_chosen)
         self._filling = False
 
         top = QHBoxLayout()
@@ -58,6 +66,9 @@ class PositionsPanel(QWidget):
         mid.addWidget(self.chk_head)
         mid.addWidget(self.chk_out_head)
         mid.addStretch(1)
+        anc = QHBoxLayout()
+        anc.addWidget(QLabel("Neue Position beginnt bei:"))
+        anc.addWidget(self.cb_anchor, 1)
         bottom = QHBoxLayout()
         for w in (self.btn_copy, self.btn_save, self.btn_del):
             bottom.addWidget(w)
@@ -65,10 +76,13 @@ class PositionsPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addLayout(mid)
+        lay.addLayout(anc)
         lay.addWidget(self.source)
         lay.addWidget(self.grid, 1)
         lay.addLayout(bottom)
-        hint = QLabel("Rolle je Spalte in der ersten Rasterzeile wählen; 'ignorieren' wird nicht kopiert.")
+        hint = QLabel("Rolle je Spalte in der ersten Rasterzeile wählen ('ignorieren' wird nicht kopiert). "
+                      "Rechtsklick auf eine Zeile: löschen, zusammenführen, einfügen, teilen. Rechtsklick auf "
+                      "einen Spaltenkopf: mit Nachbarspalte zusammenführen. Zellen per Doppelklick ändern.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666")
         lay.addWidget(hint)
@@ -115,20 +129,32 @@ class PositionsPanel(QWidget):
 
     # ------------------------------------------------------------ Aenderungen aus der Vorschau
     def set_area(self, area: tuple) -> None:
+        self._warn_rows()
         bounds = self.table.bounds if self.table else None
         if bounds is not None:
             bounds = [b for b in bounds if area[0] < b < area[2]]
         roles = self.table.roles if self.table else []
-        self.table = extract_table(self.words, area, bounds, header=self.chk_head.isChecked())
+        anchor = self.table.anchor if self.table else None
+        self.table = extract_table(self.words, area, bounds, header=self.chk_head.isChecked(), anchor=anchor)
         self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
         self.btn_area.setChecked(False)
         self._show()
 
+    def _warn_rows(self) -> None:
+        if getattr(self, "_rows_edited", False):
+            self._rows_edited = False
+            self.message.emit("Hinweis: Zeilen wurden aus dem PDF neu gelesen - Zeilenkorrekturen bitte erst "
+                              "nach den Spalten machen.")
+
     def set_bounds(self, bounds: list[float]) -> None:
         if not self.table:
             return
-        roles = self.table.roles
-        self.table = extract_table(self.words, self.table.area, bounds, header=self.chk_head.isChecked())
+        self._warn_rows()
+        roles, anchor = self.table.roles, self.table.anchor
+        if anchor is not None and anchor > len(bounds):
+            anchor = None
+        self.table = extract_table(self.words, self.table.area, bounds, header=self.chk_head.isChecked(),
+                                   anchor=anchor)
         self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
         self._show()
 
@@ -162,6 +188,10 @@ class PositionsPanel(QWidget):
             return
         n = len(t.header)
         t.roles = (t.roles + [""] * n)[:n]
+        self.cb_anchor.clear()
+        self.cb_anchor.addItems(["automatisch", "jede Zeile ist eine Position"]
+                                + [f"Spalte {k + 1}: {h or ''}" for k, h in enumerate(t.header)])
+        self.cb_anchor.setCurrentIndex(0 if t.anchor is None else 1 if t.anchor < 0 else t.anchor + 2)
         self.source.setText(f"{len(t.rows)} Zeilen, {n} Spalten · Quelle: {t.source}")
         self.grid.setColumnCount(n)
         self.grid.setRowCount(len(t.rows) + 1)
@@ -195,6 +225,88 @@ class PositionsPanel(QWidget):
         r[it.column()] = it.text()
         self.table.source = "von Hand"
         self.tableChanged.emit()
+
+    # ------------------------------------------------------------ Zeilen und Spalten korrigieren
+    def _anchor_chosen(self, idx: int) -> None:
+        if not self.table:
+            return
+        self.table.anchor = None if idx == 0 else -1 if idx == 1 else idx - 2
+        self.set_bounds(self.table.bounds)
+
+    def _edited_rows(self) -> None:
+        self._rows_edited = True
+        self.table.source = "von Hand"
+        self._show()
+
+    def delete_row(self, i: int) -> None:
+        del self.table.rows[i]
+        self._edited_rows()
+
+    def merge_row_up(self, i: int) -> None:
+        """Zeile i an die Zeile darueber anhaengen (umgebrochene Position)."""
+        if i <= 0:
+            return
+        from app.pdf.tables import _join_cells
+        self.table.rows[i - 1] = _join_cells(self.table.rows[i - 1], self.table.rows[i])
+        del self.table.rows[i]
+        self._edited_rows()
+
+    def insert_row(self, i: int) -> None:
+        self.table.rows.insert(i, [""] * len(self.table.header))
+        self._edited_rows()
+
+    def split_row(self, i: int) -> None:
+        """Zeile in zwei teilen: in jeder Zelle wandert die zweite Haelfte der Woerter nach unten."""
+        row = self.table.rows[i]
+        top, bottom = [], []
+        for c in row:
+            w = c.split()
+            cut = (len(w) + 1) // 2 if len(w) > 1 else len(w)
+            top.append(" ".join(w[:cut]))
+            bottom.append(" ".join(w[cut:]))
+        self.table.rows[i:i + 1] = [top, bottom]
+        self._edited_rows()
+
+    def merge_columns(self, k: int) -> None:
+        """Spalte k mit der rechten Nachbarspalte zusammenfuehren (Grenze dazwischen entfernen)."""
+        if not self.table or k >= len(self.table.bounds):
+            return
+        roles = self.table.roles
+        bounds = [b for j, b in enumerate(self.table.bounds) if j != k]
+        self.set_bounds(bounds)
+        self.table.roles = roles[:k + 1] + roles[k + 2:]
+        self._show()
+
+    def _row_menu(self, pos) -> None:
+        if not self.table:
+            return
+        r = self.grid.rowAt(pos.y()) - 1          # Rasterzeile 0 = Rollen
+        if r < 0:
+            return
+        m = QMenu(self)
+        m.addAction("Zeile löschen", lambda: self.delete_row(r))
+        a = m.addAction("Mit Zeile darüber zusammenführen", lambda: self.merge_row_up(r))
+        a.setEnabled(r > 0)
+        m.addAction("Zeile teilen", lambda: self.split_row(r))
+        m.addAction("Leere Zeile darüber einfügen", lambda: self.insert_row(r))
+        m.addAction("Leere Zeile darunter einfügen", lambda: self.insert_row(r + 1))
+        m.exec(self.grid.viewport().mapToGlobal(pos))
+
+    def _col_menu(self, pos) -> None:
+        if not self.table:
+            return
+        k = self.grid.horizontalHeader().logicalIndexAt(pos)
+        if k < 0:
+            return
+        m = QMenu(self)
+        a = m.addAction("Mit rechter Spalte zusammenführen", lambda: self.merge_columns(k))
+        a.setEnabled(k < len(self.table.bounds))
+        b = m.addAction("Mit linker Spalte zusammenführen", lambda: self.merge_columns(k - 1))
+        b.setEnabled(k > 0)
+        m.addAction("Spalte ignorieren", lambda: self._set_role(k, ROLES.index("ignorieren")))
+        m.addAction("Spalte teilen… (Linie im PDF setzen)", lambda: self.btn_cols.setChecked(True))
+        m.addAction("Neue Position beginnt bei dieser Spalte", lambda: self._anchor_chosen(k + 2))
+        m.exec(self.grid.horizontalHeader().mapToGlobal(pos))
 
     def _set_role(self, k: int, idx: int) -> None:
         if self.table:

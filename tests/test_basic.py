@@ -1863,7 +1863,7 @@ def test_pageview_columns(tmp_path):
     def vp(x, y):
         return v.mapFromScene(QPointF(x * SCALE, y * SCALE))
     areas = []
-    v.areaChanged.connect(areas.append)
+    v.areaChanged.connect(lambda page, r: areas.append(r))
     v.set_mode("area")
     QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(45, 105))
     QTest.mouseMove(v.viewport(), vp(300, 150))
@@ -1930,8 +1930,9 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     w.start_pick("Nummer")
     assert w.view.mode == "pick"
     v = w.view
+    off = v._offs[w._start[2]]                     # Vorschau zeigt alle Dokumente untereinander
     def vp(x, y):
-        return v.mapFromScene(QPointF(x * SCALE, y * SCALE))
+        return v.mapFromScene(QPointF(x * SCALE, y * SCALE + off))
     QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(45, 70))
     QTest.mouseMove(v.viewport(), vp(200, 84))
     QTest.mouseRelease(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(200, 84))
@@ -1940,7 +1941,7 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     assert "Leistung" in s.docs[2].changed()
     # Betrag aus der Total-Zeile (y=215)
     w.start_pick("Betrag")
-    w._picked((290, 205, 490, 220))
+    w._picked(w._start[2], (290, 205, 490, 220))
     assert s.docs[2].values["Betrag"] == "262.50"
     # XML einschalten, Positionen anpassen: Rolle, Zelle korrigieren - alles muss in die XML
     w.chk_xml.setChecked(True)
@@ -2185,3 +2186,104 @@ def test_gui_learn_summary_and_window_memory(tmp_path, monkeypatch):
     assert w2.width() <= max(avail.width(), w2.minimumSizeHint().width()) and w2.height() <= avail.height()
     assert w2.frameGeometry().top() >= avail.top() and w2.frameGeometry().left() >= avail.left()
     w2.close()
+
+
+def test_gui_continuous_pages(tmp_path, monkeypatch):
+    """Vorschau: alle Dokumente als ein Streifen; Scrollen ueber das Ende waehlt das naechste Dokument."""
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(use_ocr=False)
+    w.resize(1400, 900)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(0)                       # scan 1.pdf: 2 Seiten, dann Scan 2, Scan 10
+    app.processEvents()
+    v = w.view
+    assert len(v.pages) == 4 and len(v.groups) == 3 and w._start == [0, 2, 3] and w.page_index == 0
+    assert "Dokument 2" in v.groups[1][1] and "Scan 2.pdf" in v.groups[1][1]
+    # Knoepfe: Seite 2 von Dokument 1, dann weiter ins Dokument 2 (Liste folgt)
+    w.btn_next.click()
+    app.processEvents()
+    assert w.current() == 0 and w.page_index == 1 and "Seite 2/2" in w.lbl_page.text()
+    w.btn_next.click()
+    app.processEvents()
+    assert w.current() == 1 and w.page_index == 0 and "Dok. 2" in w.lbl_page.text()
+    # Scrollen ganz ans Ende: letztes Dokument ausgewaehlt
+    v.verticalScrollBar().setValue(v.verticalScrollBar().maximum())
+    app.processEvents()
+    assert w.current() == 2
+    # Auswahl in der Liste springt in der Vorschau zum Dokument
+    w.table.selectRow(0)
+    app.processEvents()
+    assert v.current == 0 and w.current() == 0
+    # Markieren auf Seite 2 liest die Woerter von Seite 2
+    w.start_pick("Leistung")
+    w._picked(1, (40, 50, 500, 90))
+    assert "Bedingungen" in w.session.docs[0].values["Leistung"]
+    # zusammenfuehren per Balken-Menue (Dokument 3 an 2) und trennen per Seiten-Menue
+    w.merge_doc(2)
+    assert len(w.session.docs) == 2 and len(v.groups) == 2 and w._start == [0, 2]
+    w.split_at(3)
+    assert len(w.session.docs) == 3 and w._start == [0, 2, 3]
+    # manuelle Reihenfolge: Scan 10 vor Scan 2, dann Datei wieder nach unten
+    w.table.selectRow(2)
+    app.processEvents()
+    w.move_doc(-1)
+    assert [d.parts[0].pdf.name for d in w.session.docs] == ["scan 1.pdf", "Scan 10.pdf", "Scan 2.pdf"]
+    assert w.current() == 1 and "Scan 10.pdf" in v.groups[1][1]
+    w.move_file(+1)
+    assert [d.parts[0].pdf.name for d in w.session.docs] == ["scan 1.pdf", "Scan 2.pdf", "Scan 10.pdf"]
+    w.table.selectRow(0)
+    app.processEvents()
+    w.move_file(+1)                                   # Datei mit 1 Dokument hinter Scan 2
+    assert [d.parts[0].pdf.name for d in w.session.docs] == ["Scan 2.pdf", "scan 1.pdf", "Scan 10.pdf"]
+    w.close()
+
+def test_positions_row_and_column_corrections(tmp_path):
+    app = _qt()
+    from app.gui.positions import PositionsPanel
+    pdf = tmp_path / "t.pdf"
+    _table_pdf(pdf)
+    p = PositionsPanel(Settings(), use_ocr=False)
+    p.load(pdf, 1, "")
+    t = p.table
+    assert len(t.rows) == 3 and len(t.header) == 5
+    # Zeile teilen, wieder zusammenfuehren, loeschen, einfuegen
+    p.split_row(0)
+    assert len(p.table.rows) == 4 and p.table.source == "von Hand"
+    p.merge_row_up(1)
+    assert len(p.table.rows) == 3 and p.table.rows[0][1].startswith("Heizungsservice")
+    p.delete_row(2)
+    assert [r[1] for r in p.table.rows] == ["Heizungsservice inkl. Brennerkontrolle und Reinigung", "Kleinmaterial"]
+    p.insert_row(2)
+    p.grid.item(3, 1).setText("Rabatt")
+    assert p.table.rows[2][1] == "Rabatt" and "Rabatt" in p.tsv()
+    # Spalten: Menge und Preis zusammenfuehren
+    p.merge_columns(2)
+    assert len(p.table.header) == 4 and p.table.rows[0][2] == "1 180.00"
+    # Anker: jede Zeile eine Position -> Umbruchzeile steht einzeln
+    p._anchor_chosen(1)
+    assert p.table.anchor == -1 and len(p.table.rows) == 4
+    p._anchor_chosen(2)                                   # Spalte 1 (Pos) beginnt jede Position
+    assert p.table.anchor == 0 and len(p.table.rows) == 3
+
+
+def test_session_move_file_blocks(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    sbb = "SBB AG\\nRechnung\\nHerr\\nMarkus Zürcher\\nRechnungsnummer: {}\\nRechnungsdatum: 01.12.2026\\nTotal CHF 9.00\\n"
+    make_pdf(src / "Scan 2.pdf", [sbb.format("A-1"), "Swisscom AG\\nRechnung\\nHerr\\nMarkus Zürcher\\n"
+                                  "Rechnungsnummer: B-2\\nRechnungsdatum: 02.12.2026\\nTotal CHF 5.00\\n"])
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    names = lambda: [(d.parts[0].pdf.name, d.parts[0].page_from) for d in s.docs]
+    assert names() == [("scan 1.pdf", 1), ("Scan 2.pdf", 1), ("Scan 2.pdf", 2), ("Scan 10.pdf", 1)]
+    new = s.move_file(2, -1)                    # ganze Datei 'Scan 2' vor 'scan 1'
+    assert names() == [("Scan 2.pdf", 1), ("Scan 2.pdf", 2), ("scan 1.pdf", 1), ("Scan 10.pdf", 1)] and new == 1
+    new = s.move_file(0, +1)                    # und wieder hinter 'scan 1'
+    assert names()[0] == ("scan 1.pdf", 1) and new == 1
+    assert s.move(3, 0) == 0 and names()[0] == ("Scan 10.pdf", 1)

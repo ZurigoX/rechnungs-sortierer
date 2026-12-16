@@ -21,8 +21,12 @@ eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
 1. **Erkennen**: liest alle PDFs im Eingang. Die Liste steht in der Reihenfolge der Verarbeitung:
    Dateien nach Namen ("Scan 2" vor "Scan 10"), darin nach Seiten. Dokumente einer Datei haben die
    gleiche Hintergrundfarbe, so sieht man Blaetter, die in mehreren Scans erfasst wurden.
-2. Dokument anklicken: Vorschau in der Mitte (◀ ▶ / Bild auf/ab blaettern, Strg+Mausrad zoomen),
-   Angaben rechts. **Gelb** = bitte pruefen. Aenderungen berechnen Ordner und Dateinamen sofort neu.
+2. Vorschau in der Mitte: alle Dokumente der Liste als ein Seitenstreifen, mit dem Mausrad scrollen -
+   auch ueber das Ende eines Dokuments hinaus ins naechste. Vor jedem Dokument steht ein Balken
+   ("Dokument 4 · Scan 03.pdf S.1"); seine Farbe wechselt mit der Datei. So sieht man, ob die letzte
+   Seite eines Scans und die erste des naechsten zusammengehoeren. Die Liste folgt dem Scrollen, ein
+   Klick in die Liste springt in der Vorschau zum Dokument. ◀ ▶ bzw. Bild auf/ab: Seite zurueck/weiter,
+   Strg+Mausrad zoomt. Die Seite in der Mitte der Vorschau ist die "angezeigte Seite". Angaben rechts. **Gelb** = bitte pruefen. Aenderungen berechnen Ordner und Dateinamen sofort neu.
    - Werte aendern: rechts im Feld eintippen oder direkt in der Liste links: Doppelklick (oder F2) auf
      Empfaenger, Typ, Lieferant, Datum, Leistung oder Betrag. Auswahllisten sind alphabetisch.
      Neue Werte: Lieferant (ergibt einen neuen Ordner), Leistungsart und Typ einfach eintippen. Ein neuer
@@ -31,8 +35,14 @@ eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
    - **aus PDF**: Knopf neben dem Feld druecken, dann in der Vorschau einen Bereich aufziehen - der Text
      darin wird uebernommen (Datum als jjjj.mm.tt, Betrag als 1234.50, bei der Nummer ohne "Rechnung Nr.").
      Esc bricht ab. Bei Scans braucht es die Texterkennung (nicht mit `--no-ocr` starten).
-3. **Mit vorherigem zusammenfuehren** (auch aus einer anderen Scan-Datei) und **Ab angezeigter Seite
-   trennen** (hinterer Teil wird neu erkannt).
+3. Zusammenfuehren und Trennen (Knoepfe ueber der Vorschau, Rechtsklick in die Vorschau oder die Liste):
+   **⤒ Mit vorherigem zusammenfuehren** haengt das Dokument an das vorherige - auch aus einer anderen
+   Scan-Datei (beim Ablegen entsteht ein PDF, beide Originale werden archiviert). **✂ Ab dieser Seite
+   trennen** beginnt ab der angezeigten Seite ein neues Dokument (wird neu erkannt). Rechtsklick auf einen
+   Balken: dieses Dokument mit dem vorherigen zusammenfuehren.
+   Reihenfolge von Hand: **▲/▼ Dokument** (Strg+↑/↓) und **▲/▼ Datei** (Strg+Umschalt+↑/↓, alle
+   Dokumente einer Datei als Block) - z. B. um zwei Blaetter aus nicht benachbarten Scans nebeneinander
+   zu stellen und dann zusammenzufuehren.
 4. **✓ Geprueft – naechstes** (Strg+Enter) hakt ab; **Abgehakte ablegen** legt ab und archiviert
    Originale, deren Dokumente alle abgelegt sind. **Rueckgaengig** nimmt das letzte Ablegen zurueck.
 5. Schalter **XML neben PDF speichern**: beim Ablegen eine .xml-Datei mit gleichem Namen neben das PDF
@@ -57,6 +67,14 @@ Im Reiter *Positionen bearbeiten*: Tabelle der angezeigten Seite wird automatisc
 rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen; *Spalten setzen* = Klick setzt
 eine Grenze, Linie ziehen verschiebt, Rechtsklick entfernt. In der ersten Rasterzeile jeder Spalte eine
 Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
+Korrigieren von Zeilen und Spalten (Reiter *Positionen bearbeiten*):
+- Spalten zuerst: Linien im PDF verschieben/setzen/entfernen (*Spalten setzen*) oder Rechtsklick auf
+  einen Spaltenkopf: *mit rechter/linker Spalte zusammenfuehren*, *ignorieren*, *teilen*.
+- *Neue Position beginnt bei*: automatisch, jede Zeile, oder eine Spalte (z. B. Pos. oder Datum) - fuer
+  mehrzeilige Positionen; wird mit der Vorlage des Lieferanten gemerkt.
+- Danach Zeilen: Rechtsklick auf eine Zeile: *loeschen*, *mit Zeile darueber zusammenfuehren*, *teilen*,
+  *leere Zeile einfuegen*; Zellen per Doppelklick aendern. (Werden danach Spalten geaendert, werden die
+  Zeilen neu aus dem PDF gelesen.)
 *Kopieren* legt die Tabelle tabulator-getrennt in die Zwischenablage (in Excel mit Strg+V einfuegen).
 *Fuer <Lieferant> merken* speichert Spaltenaufteilung und Rollen (`tabellen_vorlagen.json`); die naechste
 Rechnung dieses Lieferanten wird damit automatisch gleich aufgeteilt.

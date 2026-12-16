@@ -261,6 +261,46 @@ class Session:
         del self.docs[i]
         self.replan()
 
+    def move(self, i: int, j: int) -> int:
+        """Dokument i an Position j verschieben (manuelle Reihenfolge). Liefert die neue Position."""
+        if not (0 <= i < len(self.docs)):
+            raise IndexError(i)
+        j = max(0, min(j, len(self.docs) - 1))
+        d = self.docs.pop(i)
+        self.docs.insert(j, d)
+        self.replan()
+        return j
+
+    def move_file(self, i: int, step: int) -> int:
+        """Alle Dokumente der Datei von Dokument i als Block um eine Datei nach oben (-1) oder unten (+1).
+
+        Liefert die neue Position von Dokument i.
+        """
+        pdf = self.docs[i].parts[0].pdf
+        block = [k for k, d in enumerate(self.docs) if d.parts[0].pdf == pdf]
+        a, b = block[0], block[-1]
+        if block != list(range(a, b + 1)):           # Datei nicht zusammenhaengend: nur dieses Dokument
+            return self.move(i, i + step)
+        docs = self.docs
+        if step < 0 and a > 0:
+            other = docs[a - 1].parts[0].pdf
+            c = a - 1
+            while c > 0 and docs[c - 1].parts[0].pdf == other:
+                c -= 1
+            self.docs = docs[:c] + docs[a:b + 1] + docs[c:a] + docs[b + 1:]
+            new = c + (i - a)
+        elif step > 0 and b < len(docs) - 1:
+            other = docs[b + 1].parts[0].pdf
+            c = b + 1
+            while c < len(docs) - 1 and docs[c + 1].parts[0].pdf == other:
+                c += 1
+            self.docs = docs[:a] + docs[b + 1:c + 1] + docs[a:b + 1] + docs[c + 1:]
+            new = a + (c - b) + (i - a)
+        else:
+            return i
+        self.replan()
+        return new
+
     def split(self, i: int, at: int) -> None:
         """Dokument i vor seiner Seite Nr. at (0-basiert innerhalb des Dokuments) trennen.
 
