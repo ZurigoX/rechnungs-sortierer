@@ -1491,9 +1491,9 @@ def test_batch_scan_splits_on_new_logo_name(tmp_path):
 # ---------------------------------------------------------------- Profile / Empfaenger
 def test_find_recipient():
     from app.profiles import Recipient, find_recipient
-    markus = Recipient("Markus Zürcher", "A", adresse="Baumgartenweg 1, 5300 Turgi")
+    markus = Recipient("Markus Zürcher", "A", adressen=["Baumgartenweg 1, 5300 Turgi"])
     anna = Recipient("Anna Zürcher", "B", namen=["A. Zürcher"])
-    alt = Recipient("Markus Zürcher", "C", adresse="Brühlstrasse 17, 5412 Gebenstorf")
+    alt = Recipient("Markus Zürcher", "C", adressen=["Brühlstrasse 17, 5412 Gebenstorf"])
     head = "SBB AG\nRechnung\n{}\nRechnungsdatum: 01.12.2026\nTotal CHF 190.00"
     assert find_recipient(head.format("Herr\nMARKUS ZUERCHER\nBaumgartenweg 1\n5300 Turgi"), [markus, anna])[0] is markus
     assert find_recipient(head.format("Frau\nA. Zürcher\nBaumgartenweg 1"), [markus, anna])[0] is anna
@@ -1570,3 +1570,28 @@ def test_ollama_processor_info(monkeypatch):
     assert "vollstaendig auf der GPU" in ollama.processor_info(st)
     monkeypatch.setattr(ollama.urllib.request, "urlopen", fake(0))
     assert "nur auf der CPU" in ollama.processor_info(st)
+
+
+def test_recipient_with_several_addresses(tmp_path, monkeypatch):
+    """Eine Person, viele Wohnorte: jede ihrer Adressen zaehlt; adresse+= / adresse-= aendern die Liste."""
+    from app.cli import main
+    from app.profiles import find_recipient, load_profiles
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher", f"ablage={tmp_path}",
+                 "adresse=Baumgartenweg 1, 5300 Turgi;Brühlstrasse 17, 5412 Gebenstorf"]) == 0
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher", "adresse+=Dorfstrasse 5, 5400 Baden"]) == 0
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher", "adresse-=Baumgartenweg 1, 5300 Turgi"]) == 0
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher (Firma)", f"ablage={tmp_path}",
+                 "namen=Markus Zürcher", "adresse=Industriestrasse 9, 5000 Aarau"]) == 0
+    p = load_profiles(Settings.load())["P"]
+    me, firma = p.empfaenger
+    assert me.adressen == ["Brühlstrasse 17, 5412 Gebenstorf", "Dorfstrasse 5, 5400 Baden"]
+    assert me.ablage == str(tmp_path)                       # beim Ergaenzen nicht verloren
+    letter = "Firma AG\nHerr\nMarkus Zürcher\n{}\nRechnung Nr. 1\nTotal CHF 10.00"
+    assert find_recipient(letter.format("Dorfstrasse 5\n5400 Baden"), p.empfaenger)[0] is me
+    assert find_recipient(letter.format("Brühlstrasse 17\n5412 Gebenstorf"), p.empfaenger)[0] is me
+    assert find_recipient(letter.format("Industriestrasse 9\n5000 Aarau"), p.empfaenger)[0] is firma
+    # alte settings.json mit "adresse" als Text wird weiter gelesen
+    st = Settings.load()
+    st.profile["Alt"] = {"empfaenger": [{"name": "X Y", "ablage": "C", "adresse": "Weg 1, 1000 Ort"}]}
+    assert load_profiles(st)["Alt"].empfaenger[0].adressen == ["Weg 1, 1000 Ort"]

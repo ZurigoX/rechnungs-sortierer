@@ -9,7 +9,8 @@ Gespeichert in settings.json unter "profile":
       "Familie": {
         "eingang": "C:\\Scans\\Eingang", "archiv": "C:\\Scans\\Archiv", "unbekannt": "C:\\Scans\\Unbekannt",
         "empfaenger": [
-          {"name": "Markus Zürcher", "namen": ["M. Zürcher"], "adresse": "Baumgartenweg 1, 5300 Turgi",
+          {"name": "Markus Zürcher", "namen": ["M. Zürcher"],
+           "adressen": ["Baumgartenweg 1, 5300 Turgi", "Brühlstrasse 17, 5412 Gebenstorf"],
            "ablage": "C:\\Temp\\Test KI", "unbekannt": ""},
           {"name": "Anna Zürcher", "ablage": "D:\\Ablage Anna"}
         ]
@@ -36,7 +37,7 @@ class Recipient:
     name: str
     ablage: str = ""
     namen: list = field(default_factory=list)   # weitere Schreibweisen, z. B. "M. Zürcher", Firmenname
-    adresse: str = ""                            # hilft bei gleichen Namen (alte/neue Adresse)
+    adressen: list = field(default_factory=list)  # alle Wohnadressen (frueher und heute)
     unbekannt: str = ""                          # Ordner fuer Dokumente ohne erkannten Lieferanten
 
     def variants(self) -> list[str]:
@@ -60,9 +61,18 @@ class Profile:
         return d
 
 
+def _recipient_from_json(r: dict) -> Recipient:
+    r = dict(r)
+    old = r.pop("adresse", "")                    # frueher: eine einzige Adresse als Text
+    if old and not r.get("adressen"):
+        r["adressen"] = [old]
+    if isinstance(r.get("adressen"), str):
+        r["adressen"] = [a.strip() for a in r["adressen"].split(";") if a.strip()]
+    return Recipient(**{k: v for k, v in r.items() if k in Recipient.__dataclass_fields__})
+
+
 def _from_json(name: str, raw: dict) -> Profile:
-    recs = [Recipient(**{k: v for k, v in r.items() if k in Recipient.__dataclass_fields__})
-            for r in raw.get("empfaenger", []) if isinstance(r, dict) and r.get("name")]
+    recs = [_recipient_from_json(r) for r in raw.get("empfaenger", []) if isinstance(r, dict) and r.get("name")]
     return Profile(name, raw.get("eingang", ""), raw.get("archiv", ""), raw.get("unbekannt", ""), recs)
 
 
@@ -138,10 +148,12 @@ def find_recipient(first_page: str, recipients: list[Recipient]) -> tuple[Recipi
         score, why = 0, []
         if any(_name_in(v, words_list) for v in r.variants()):
             score, why = 2, ["Name"]
-        addr = [t for t in _tokens(r.adresse) if len(t) >= 2]
-        if addr and sum(t in words for t in addr) / len(addr) >= 0.6:
-            score += 1
-            why.append("Adresse")
+        for a in r.adressen:
+            addr = [t for t in _tokens(a) if len(t) >= 2]
+            if addr and sum(t in words for t in addr) / len(addr) >= 0.6:
+                score += 1
+                why.append(f"Adresse {a}")
+                break
         scored.append((score, r, why))
     scored = [x for x in scored if "Name" in x[2]]     # Adresse allein reicht nicht (Mitbewohner)
     scored.sort(key=lambda x: -x[0])

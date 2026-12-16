@@ -415,7 +415,8 @@ _SETTING_KEYS = {"ablage": "target_dir", "archiv": "archive_dir", "eingang": "in
                  "name": "eigene_namen", "eigene_namen": "eigene_namen", "dateiname": "dateiname",
                  "typ_unterordner": "typ_unterordner", "modell": "ollama_model"}
 _PROFILE_KEYS = {"eingang", "archiv", "unbekannt"}
-_RECIPIENT_KEYS = {"ablage", "unbekannt", "namen", "adresse"}
+_RECIPIENT_KEYS = {"ablage", "unbekannt", "namen", "namen+", "adresse", "adresse+", "adresse-"}
+_LIST_KEYS = {"namen": "namen", "adresse": "adressen"}       # Listen: mehrere Werte mit ; trennen
 
 
 def _pairs(pairs: list[str], allowed: set[str] | dict) -> dict[str, str] | None:
@@ -451,7 +452,7 @@ def _print_profiles(st: Settings) -> None:
         print(f"  unbekannt: {p.unbekannt or '(allgemein: ' + (st.unbekannt_dir or '<Ablage>' + chr(92) + 'Unbekannt') + ')'}")
         for r in p.empfaenger:
             extra = "".join(f"\n      {k}: {v}" for k, v in [("weitere Namen", "; ".join(r.namen)),
-                                                             ("Adresse", r.adresse),
+                                                             ("Adressen", "; ".join(r.adressen)),
                                                              ("unbekannt", r.unbekannt)] if v)
             print(f"  Empfaenger: {r.name}\n      ablage: {r.ablage or '(fehlt!)'}{extra}")
 
@@ -479,7 +480,18 @@ def _recipient_cmd(profile_name: str | None, values: list[str], remove: bool = F
             r = Recipient(who)
             p.empfaenger.append(r)
         for k, v in kv.items():
-            setattr(r, k, [x.strip() for x in v.split(";") if x.strip()] if k == "namen" else v)
+            base = k.rstrip("+-")
+            if base not in _LIST_KEYS:
+                setattr(r, k, v)
+                continue
+            attr, vals = _LIST_KEYS[base], [x.strip() for x in v.split(";") if x.strip()]
+            cur = list(getattr(r, attr))
+            if k.endswith("+"):            # hinzufuegen: adresse+="Neue Strasse 1, 8000 Zuerich"
+                vals = cur + [x for x in vals if x.lower() not in {c.lower() for c in cur}]
+            elif k.endswith("-"):          # entfernen: adresse-="Alte Strasse 1, 8000 Zuerich"
+                drop = {x.lower() for x in vals}
+                vals = [c for c in cur if c.lower() not in drop]
+            setattr(r, attr, vals)
         if not r.ablage:
             print(f"HINWEIS: fuer '{who}' ist noch keine Ablage gesetzt (ablage=\"C:\\...\").")
     save_profile(st, p)
@@ -569,7 +581,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", action="store_true", help="Profile und Empfaenger anzeigen")
     ap.add_argument("--empfaenger", nargs="+", metavar="NAME [SCHLUESSEL=WERT]",
                     help='Empfaenger im Profil anlegen/aendern: "Name" ablage=... [unbekannt=...] '
-                         '[namen="Variante1;Variante2"] [adresse="Strasse, PLZ Ort"]')
+                         '[namen="Variante1;Variante2"] [adresse="Strasse, PLZ Ort;Alte Strasse, PLZ Ort"] '
+                         '[adresse+="weitere Adresse"] [adresse-="Adresse entfernen"]')
     ap.add_argument("--empfaenger-entfernen", metavar="NAME", help="Empfaenger aus dem Profil entfernen")
     ap.add_argument("--rueckgaengig", metavar="PROTOKOLL",
                     help="Ablage-Lauf rueckgaengig machen ('letzte' = juengster Lauf)")

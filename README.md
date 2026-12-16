@@ -79,9 +79,11 @@ Protokolle: `%APPDATA%\rechnungs-sortierer\protokolle`.
 ## Profile, Empfaenger und unbekannte Dokumente
 Ein Profil hat einen oder mehrere Empfaenger, jeder mit eigener Ablage. Das Programm erkennt am Namen
 auf der ersten Seite, an wen ein Dokument geht (auch "ZUERCHER MARKUS", Initialen, leichte Lesefehler);
-bei gleichem Namen entscheidet die Adresse.
+bei gleichem Namen entscheidet die Adresse. Jeder Empfaenger kann beliebig viele Adressen haben
+(`adresse="A;B;C"` setzt die Liste, `adresse+=` ergaenzt, `adresse-=` entfernt).
 
     python -m app.cli --profil Familie --empfaenger "Markus Zürcher" ablage="C:\Temp\Test KI" adresse="Baumgartenweg 1, 5300 Turgi"
+    python -m app.cli --profil Familie --empfaenger "Markus Zürcher" adresse+="Brühlstrasse 17, 5412 Gebenstorf"   # weitere (fruehere) Adresse
     python -m app.cli --profil Familie --empfaenger "Anna Zürcher" ablage="D:\Ablage Anna" namen="A. Zürcher"
     python -m app.cli --profil Familie --einstellen eingang="C:\Scans" archiv="C:\Scans\Archiv" unbekannt="C:\Scans\Unbekannt"
     python -m app.cli --profile                      # anzeigen
