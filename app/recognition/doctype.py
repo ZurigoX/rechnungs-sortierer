@@ -31,7 +31,7 @@ from app.recognition.category import _found, upgrade_config
 W_STRONG, W_WEAK, W_AGAINST, HEAD_FACTOR, HEAD_LINES, LATER_FACTOR = 3, 1, 3, 2, 15, 0.4
 MIN_SCORE = 3
 FALLBACK = "Sonstiges"
-DOCTYPES_VERSION = 4
+DOCTYPES_VERSION = 5
 _LETTER = re.compile(r"(sehr geehrte|guten tag|liebe kundin|lieber kunde|liebe mitglieder|liebe[r]? [A-ZÄÖÜ]|"
                      r"dear\s|madame, monsieur)", re.I)
 
@@ -47,7 +47,7 @@ DEFAULT_DOCTYPES: dict[str, dict] = {
     "Mahnung": {
         "vorrang": 3,
         "stark": ["mahnung", "zahlungserinnerung", "letzte mahnung", "rappel", "sollecito", "payment reminder",
-                  "betreibungsandrohung"],
+                  "betreibungsandrohung", "erinnerungsschreiben", "zahlungsaufforderung"],
         "schwach": ["überfällig", "ausstehend", "noch nicht beglichen", "mahngebühr", "offener betrag"],
     },
     "Gutschrift": {
@@ -105,6 +105,9 @@ DEFAULT_DOCTYPES: dict[str, dict] = {
         "stark": ["kontoauszug", "*auszug", "vermögensausweis", "depotauszug", "zinsausweis",
                   "kontoabschluss", "account statement"],
         "schwach": ["saldo", "valuta", "buchungstext", "gutschrift"],
+        # Kreditkarten-Monatsabrechnung gilt als Rechnung (wie TopCard)
+        "gegen": ["kontolimite", "kartenlimite", "kartentotal", "rechnungssaldo", "kreditkartenabrechnung",
+                  "monatsrechnung"],
     },
     "Lohnausweis": {
         "vorrang": 3,
@@ -234,7 +237,7 @@ def load_doctypes(path: Path | None = None) -> dict[str, dict]:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if raw.get("_version", 0) < DOCTYPES_VERSION:
             upgrade_config(raw, DEFAULT_DOCTYPES, ["dokumenttypen_v1.json", "dokumenttypen_v2.json",
-                                                   "dokumenttypen_v3.json"])
+                                                   "dokumenttypen_v3.json", "dokumenttypen_v4.json"])
             raw["_version"], raw["_hinweis"] = DOCTYPES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}

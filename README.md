@@ -50,9 +50,16 @@ Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung} {Leistungsar
 {Inhalt} = Leistung, sonst Leistungsart.
 Die CLI zeigt nur Vorschlaege (Spalten Zielpfad, Dateiname kurz/lang); es wird nichts verschoben.
 
-## Ablegen
-Ohne `--ablegen` ist jeder Lauf ein Trockenlauf. Mit `--ablegen` werden die Dokumente als Kopie
-in die Ablage geschrieben (Original bleibt unveraendert, nie ueberschreiben, Protokoll):
+## Ablegen und Archiv
+Einmal einstellen (wird in settings.json gespeichert):
+
+    python -m app.cli --einstellen ablage="C:\Temp\Test KI" eingang="C:\Temp\Eingang" archiv="C:\Temp\Archiv"
+
+Danach genuegt `python -m app.cli --kurz --ablegen` (ohne Pfad wird der Eingang verarbeitet).
+Ohne `--ablegen` ist jeder Lauf ein Trockenlauf. Mit `--ablegen` werden die Dokumente in die Ablage
+geschrieben (fehlende Ordner werden angelegt, nie ueberschreiben, Protokoll). Danach wird das Original
+ins Archiv verschoben (`<Archiv>\JJJJ-MM\`; ohne Einstellung `<Eingang>\_Archiv`), aber nur wenn alle
+Dokumente der Datei abgelegt wurden. `--kein-archiv` laesst die Originale liegen.
 
     python -m app.cli "C:\Eingang" --ablage "C:\Temp\Test KI" --kurz --csv C:\temp\u.csv            # Vorschau
     python -m app.cli "C:\Eingang" --ablage "C:\Temp\Test KI" --kurz --csv C:\temp\u.csv --ablegen   # ablegen
@@ -62,13 +69,19 @@ Bestehende Ordner werden auf jeder Ebene erkannt ("Rechnung" -> "Rechnungen", "V
 Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner` in settings.json):
 "auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant ueberschreibbar in
 `%APPDATA%\rechnungs-sortierer\lieferanten.json`, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
-Bereits abgelegte Seiten derselben Datei werden uebersprungen.
+Bereits abgelegte Seiten derselben Datei werden uebersprungen. Liegt dasselbe Dokument aus einer
+anderen Datei schon da (gleicher Name, gleiche Seitenzahl, fast gleicher Text, z. B. zwei Scan-Versionen),
+wird es als "Duplikat" nicht nochmals abgelegt.
+Typ-Ordner mit anderem Namen werden erkannt: Kontoauszug -> "Auszüge", Steuerdokument -> "Steuern",
+Infoschreiben -> "Korrespondenz".
 Protokolle: `%APPDATA%\rechnungs-sortierer\protokolle`.
 
 ## Aufteilung und Beilagen
 Beilagen bleiben beim Hauptdokument: Seiten "2 von n", Kopien der gemahnten Rechnung, Lieferscheine an
 den Absender der Vorseite (z. B. Labor an die Praxis), Seiten mit gemeinsamer Referenznummer und Seiten
 ohne eigene Nummer/eigenes Datum. `--debug` zeigt die Bewertung jeder Seitengrenze.
+Kleine Dateien (bis 6 Seiten) werden vorsichtiger getrennt; grosse Stapel-Scans (ab 20 Seiten) trennen
+eher, z. B. bei neuer Anschrift an den Empfaenger oder einem neuen Logo-Namen oben auf der Seite.
 
 ## Leistung aus der Betreffzeile
 Findet das Woerterbuch keine Leistung, wird die Betreffzeile genommen (Zeile vor der Anrede oder erste

@@ -3,6 +3,10 @@
     python -m app.cli PFAD [--rekursiv] [--kurz] [--csv uebersicht.csv] [--ki | --ki-immer]
                            [--ablage ABLAGE] [--ablegen] [--no-ocr] [--text] [--debug]
     python -m app.cli --rueckgaengig PROTOKOLL|letzte
+    python -m app.cli --einstellen ablage="C:\\Temp\\Test KI" archiv="C:\\Temp\\Archiv" eingang="C:\\Scans"
+
+Ohne PFAD wird der Eingangsordner aus den Einstellungen verarbeitet.
+Mit --ablegen werden die Originale danach ins Archiv verschoben (ausser mit --kein-archiv).
 
 PFAD ist eine PDF-Datei oder ein Ordner (dann werden alle PDFs darin verarbeitet).
 """
@@ -14,7 +18,7 @@ import sys
 from pathlib import Path
 
 from app.pdf.reader import PdfProblem, read_pdf
-from app.pdf.splitter import boundary_scores, page_of, propose_segments
+from app.pdf.splitter import boundary_scores, page_of, propose_segments, split_threshold
 from app.llm.ollama import OllamaUnavailable, suggest_service
 from app.recognition.category import CategoryGuess, categories_path, find_category, load_categories
 from app.recognition.doctype import DocTypeGuess, doctypes_path, find_doctype, load_doctypes
@@ -36,7 +40,7 @@ CSV_COLUMNS = ["Datei", "Link", "Dokument", "Seiten", "Trennsicherheit", "Zielpf
                "Leistungsart Sicherheit", "Leistungsart Alternativen", "Leistung", "Leistung Sicherheit",
                "Leistung Quelle", "Leistung Alternativen", "Datum", "Leistungsdatum",
                "Dokumentnummer", "Nummer Quelle", "Betrag", "Waehrung", "IBAN", "Ordner vorhanden",
-               "Ablage-Status", "Abgelegt als", "Pfad", "Fehler"]
+               "Ablage-Status", "Abgelegt als", "Original archiviert", "Pfad", "Fehler"]
 
 
 # Spalten, die Excel sonst umdeutet ('1-1' -> Datum, '03-2026' -> Datum, lange Nummern -> 1.2E+15)
@@ -158,7 +162,7 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
     rows = []
     by_no = {p.number: p for p in pages}
-    for i, seg in enumerate(propose_segments(pages), 1):
+    for i, seg in enumerate(propose_segments(pages, settings.eigene_namen), 1):
         seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
         texts = [p.text for p in seg_pages]
         text = "\n".join(texts)
@@ -208,7 +212,8 @@ def _csv_row(pdf: Path, r: dict) -> dict:
         "Ordner vorhanden": ("ja" if not r["target"].new_folders else "neu: " + "\\".join(r["target"].new_folders))
         if r["target"].new_folders is not None else "",
         "Ablage-Status": r["ablage"].status if r.get("ablage") else "Trockenlauf",
-        "Abgelegt als": str(r["ablage"].path) if r.get("ablage") and r["ablage"].path else "", "Seiten": f"{seg.page_from}-{seg.page_to}",
+        "Abgelegt als": str(r["ablage"].path) if r.get("ablage") and r["ablage"].path else "",
+        "Original archiviert": str(r["archiv"].path) if r.get("archiv") and r["archiv"].path else "", "Seiten": f"{seg.page_from}-{seg.page_to}",
         "Trennsicherheit": f"{seg.confidence:.0%}",
         "Lieferant": sup.name if sup else "", "Lieferant Sicherheit": f"{sup.confidence:.0%}" if sup else "",
         "Lieferant Quelle": sup.source if sup else "", "Ordner": (sup.folder or "") if sup else "",
@@ -247,9 +252,10 @@ def print_file(pdf: Path, pages, rows: list[dict], settings: Settings, known: li
             print(f"  Seite {p.number}: Seitenzahl={f'{po[0]}/{po[1]}' if po else '-'}  "
                   f"Rechnungsnr={inv.value if inv else '-'}  Zahlschein={slip}")
             print(f"     Absender-Merkmale: {', '.join(sorted(fingerprint(p.text))) or '-'}")
-        print("\nTrennbewertung je Seitengrenze (ab 0.5 wird getrennt):")
-        for page, score, reasons in boundary_scores(pages):
-            print(f"  vor Seite {page}: {score:+.2f}  {'TRENNEN' if score >= 0.5 else 'zusammen'}  "
+        thr = split_threshold(len(pages))
+        print(f"\nTrennbewertung je Seitengrenze (ab {thr} wird getrennt):")
+        for page, score, reasons in boundary_scores(pages, settings.eigene_namen):
+            print(f"  vor Seite {page}: {score:+.2f}  {'TRENNEN' if score >= thr else 'zusammen'}  "
                   f"({'; '.join(reasons) or '-'})")
 
     for r in rows:
@@ -320,6 +326,33 @@ def _ablage_note(r: dict) -> str:
     return f"\n      => {a.status.upper()}: {a.path or a.message}"
 
 
+_SETTING_KEYS = {"ablage": "target_dir", "archiv": "archive_dir", "eingang": "input_dir",
+                 "name": "eigene_namen", "eigene_namen": "eigene_namen", "dateiname": "dateiname",
+                 "typ_unterordner": "typ_unterordner", "modell": "ollama_model"}
+
+
+def _settings_cmd(pairs: list[str]) -> int:
+    """Einstellungen setzen: ablage=..., archiv=..., eingang=..., name=... (mehrere Namen mit ;)."""
+    st = Settings.load()
+    for p in pairs:
+        if "=" not in p:
+            print(f"FEHLER: '{p}' - erwartet SCHLUESSEL=WERT, z. B. ablage=\"C:\\Temp\\Test KI\"")
+            return 2
+        key, val = p.split("=", 1)
+        attr = _SETTING_KEYS.get(key.strip().lower())
+        if not attr:
+            print(f"FEHLER: unbekannte Einstellung '{key}'. Moeglich: {', '.join(sorted(_SETTING_KEYS))}")
+            return 2
+        val = val.strip().strip('"')
+        setattr(st, attr, [v.strip() for v in val.split(";") if v.strip()] if attr == "eigene_namen" else val)
+    st.save()
+    print(f"Gespeichert in {Settings.path()}:")
+    for k, attr in [("eingang", "input_dir"), ("ablage", "target_dir"), ("archiv", "archive_dir"),
+                    ("name", "eigene_namen")]:
+        print(f"  {k:8s}: {getattr(st, attr) or '(leer)'}")
+    return 0
+
+
 def _undo_cmd(which: str) -> int:
     if which == "letzte":
         files = sorted(protocols_dir().glob("ablage_*.csv"))
@@ -345,6 +378,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("pfad", type=Path, nargs="?", help="PDF-Datei oder Ordner mit PDFs")
     ap.add_argument("--ablegen", action="store_true",
                     help="Dokumente wirklich in die Ablage kopieren (Original bleibt unveraendert)")
+    ap.add_argument("--archiv", type=Path, help="Archiv fuer verarbeitete Originale (sonst aus Einstellungen)")
+    ap.add_argument("--kein-archiv", action="store_true", help="Originale nach dem Ablegen nicht verschieben")
+    ap.add_argument("--einstellen", nargs="+", metavar="SCHLUESSEL=WERT",
+                    help="Einstellungen speichern: ablage=..., archiv=..., eingang=..., name=...")
     ap.add_argument("--rueckgaengig", metavar="PROTOKOLL",
                     help="Ablage-Lauf rueckgaengig machen ('letzte' = juengster Lauf)")
     ap.add_argument("--rekursiv", action="store_true", help="auch Unterordner durchsuchen")
@@ -358,10 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel mit Lieferanten-Ordnern (sonst aus Einstellungen)")
     ap.add_argument("--text", action="store_true", help="erkannten Text ausgeben")
     args = ap.parse_args(argv)
+    if args.einstellen:
+        return _settings_cmd(args.einstellen)
     if args.rueckgaengig:
         return _undo_cmd(args.rueckgaengig)
     if args.pfad is None:
-        ap.error("PFAD fehlt")
+        st0 = Settings.load()
+        if not st0.input_dir:
+            ap.error("PFAD fehlt (oder Eingangsordner setzen: --einstellen eingang=\"C:\\...\")")
+        args.pfad = Path(st0.input_dir)
 
     settings = Settings.load()
     known = list_supplier_folders(args.ablage or settings.target_dir)
@@ -385,6 +427,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Hinweis: {len(inside)} PDF(s) liegen schon in der Ablage und werden uebersprungen.")
             pdfs = [p for p in pdfs if p not in inside]
         writer = Writer(root)
+        archive_root = None
+        if not args.kein_archiv:
+            archive_root = args.archiv or (Path(settings.archive_dir) if settings.archive_dir else None) \
+                or ((args.pfad if args.pfad.is_dir() else args.pfad.parent) / "_Archiv")
+            archive_root = Path(archive_root)
+            if root == archive_root.resolve() or root in archive_root.resolve().parents:
+                print("FEHLER: Das Archiv darf nicht in der Ablage liegen.")
+                return 2
     if not pdfs:
         print(f"FEHLER: keine PDF gefunden unter '{args.pfad}'")
         return 2
@@ -395,7 +445,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Ablage: {settings.ablage_vorlage}  |  Name ({settings.dateiname}): "
           f"{settings.name_kurz if settings.dateiname == 'kurz' else settings.name_lang}  (Trockenlauf)")
     print(f"PDF-Dateien: {len(pdfs)}")
-    print(f"Modus: {'ABLEGEN (Kopie, Original bleibt) nach ' + str(root) if writer else 'Trockenlauf (nichts wird kopiert)'}")
+    if writer:
+        print(f"Modus: ABLEGEN nach {root}")
+        print(f"       Originale danach ins Archiv: {archive_root}" if archive_root
+              else "       Originale bleiben liegen (--kein-archiv)")
+    else:
+        print("Modus: Trockenlauf (nichts wird kopiert oder verschoben)")
     ki = KiState("immer" if args.ki_immer else "auto" if args.ki else "aus")
     if ki.mode != "aus":
         print(f"KI: {settings.ollama_model} ({'bei jedem Dokument' if ki.mode == 'immer' else 'nur wenn unsicher'})")
@@ -425,6 +480,13 @@ def main(argv: list[str] | None = None) -> int:
                 r["ablage"] = writer.file(pdf, r["seg"].page_from, r["seg"].page_to, t.folder, t.filename)
                 if r["ablage"].status == "Fehler":
                     n_err += 1
+            if archive_root and rows and all(r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat") for r in rows):
+                arch = writer.archive(pdf, archive_root)
+                for r in rows:
+                    r["archiv"] = arch
+                if arch.status == "Fehler":
+                    n_err += 1
+                    print(f"\nFEHLER beim Archivieren von {pdf.name}: {arch.message}")
         print_file(pdf, pages, rows, settings, known, args)
         csv_rows += [_csv_row(pdf, r) for r in rows]
 

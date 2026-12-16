@@ -180,7 +180,7 @@ DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
         "gegen": ["kreditkartenabrechnung"],
     },
     "Abos & Medien": {
-        "lieferanten": ["netflix", "spotify", "disney", "tamedia", "ringier", "nzz", "serafe", "zattoo"],
+        "lieferanten": ["netflix", "spotify", "disney", "tamedia", "ringier", "nzz", "serafe", "zattoo", "billag"],
         "stark": ["zeitung", "zeitschrift", "streaming", "radio- und fernsehabgabe", "serafe",
                   "jahresabo", "digitalabo"],
         "schwach": ["abonnement", "ausgabe", "magazin"],
@@ -276,7 +276,8 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
                                                "monatsabrechnung", "abrechnung"]},
     "Bank & Gebühren": {"Kontoauszug": ["kontoauszug"], "Kontoführung": ["kontoführung"],
                         "Depotgebühr": ["depotgebühr"], "Vermögensausweis": ["vermögensausweis"]},
-    "Abos & Medien": {"Serafe-Abgabe": ["serafe", "radio- und fernsehabgabe"], "Zeitungsabo": ["zeitung"],
+    "Abos & Medien": {"Serafe-Abgabe": ["serafe", "radio- und fernsehabgabe"],
+                      "Radio- und TV-Gebühr": ["billag", "empfangsgebühr", "empfangsgebühren"], "Zeitungsabo": ["zeitung"],
                       "Streaming-Abo": ["netflix", "spotify", "disney", "zattoo"], "Zeitschrift": ["zeitschrift"]},
     "Bildung & Kinder": {"Kita": ["kita", "krippe", "betreuungskosten"], "Musikschule": ["musikschule"],
                          "Kurs": ["kursgebühr", "kurs"], "Lager": ["lager"], "Studiengebühr": ["semestergebühr",
@@ -287,7 +288,7 @@ DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
 for _cat, _svc in DEFAULT_SERVICES.items():
     DEFAULT_CATEGORIES[_cat]["leistungen"] = _svc
 
-CATEGORIES_VERSION = 6
+CATEGORIES_VERSION = 7
 
 
 @dataclass
@@ -341,7 +342,7 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
                     if isinstance(raw.get(name), dict):
                         _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
             upgrade_config(raw, DEFAULT_CATEGORIES, ["kategorien_v3.json", "kategorien_v4.json",
-                                                     "kategorien_v5.json"])
+                                                     "kategorien_v5.json", "kategorien_v6.json"])
             raw["_version"], raw["_hinweis"] = CATEGORIES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}

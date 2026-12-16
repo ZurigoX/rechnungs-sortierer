@@ -155,11 +155,22 @@ def test_fingerprint():
     assert fingerprint("Mail an hans@gmail.com") == set()   # Freemail zaehlt nicht
 
 
+
+# Fuellseiten: macht aus einer kleinen Datei einen Sammel-Scan (> 6 Seiten)
+FILL = ["Muster GmbH\nwww.muster-fill.ch\nRechnung Nr. F-{0}\nRechnungsdatum: 0{0}.03.2026\nTotal CHF 10.00".format(i)
+        for i in range(1, 6)]
+
+
 def test_different_senders_are_split(tmp_path):
+    """Kleine Datei = eine Sendung (Rechnung + Leistungsuebersicht + Beilage) bleibt zusammen;
+    im Sammel-Scan werden die drei Absender getrennt."""
     pdf = tmp_path / "zahnarzt.pdf"
     make_pdf(pdf, [KASSE, PRAXIS, HERSTELLER])
     segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
-    assert [(s.page_from, s.page_to) for s in segs] == [(1, 1), (2, 2), (3, 3)]
+    assert [(s.page_from, s.page_to) for s in segs] == [(1, 3)]
+    make_pdf(pdf, [KASSE, PRAXIS, HERSTELLER] + FILL)
+    segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
+    assert [(s.page_from, s.page_to) for s in segs][:3] == [(1, 1), (2, 2), (3, 3)]
     assert "anderer Absender" in " ".join(segs[1].reasons)
 
 
@@ -174,9 +185,9 @@ def test_same_sender_is_not_split(tmp_path):
 def test_invoice_with_slip_at_bottom_still_splits(tmp_path):
     """Rechnung MIT Zahlschein am Seitenende darf eine Trennung nicht verhindern."""
     pdf = tmp_path / "zwei.pdf"
-    make_pdf(pdf, [KASSE + "x " * 40, PRAXIS + "x " * 40 + "\n" + SLIP])
+    make_pdf(pdf, [KASSE + "x " * 40, PRAXIS + "x " * 40 + "\n" + SLIP] + FILL)
     segs = propose_segments(read_pdf(pdf, Settings.load(), use_ocr=False))
-    assert len(segs) == 2
+    assert [(s.page_from, s.page_to) for s in segs][:2] == [(1, 1), (2, 2)]
 
 
 def test_invoice_date_kept_when_slip_on_same_page():
@@ -984,6 +995,7 @@ def test_writer_files_skips_duplicates_and_undo(tmp_path):
 
 def test_cli_ablegen_end_to_end(tmp_path, capsys):
     import csv as _csv
+    import shutil
     from app.cli import main
     root = tmp_path / "ablage"
     (root / "SBB" / "Rechnungen").mkdir(parents=True)
@@ -991,23 +1003,54 @@ def test_cli_ablegen_end_to_end(tmp_path, capsys):
     src.mkdir()
     make_pdf(src / "sbb.pdf", ["SBB AG\nRechnung\nRechnungsnummer: 2026-555\nRechnungsdatum: 01.12.2026\n"
                                "1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"])
+    keep = tmp_path / "kopie.pdf"
+    shutil.copy(src / "sbb.pdf", keep)
     out = tmp_path / "u.csv"
     assert main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen", "--csv", str(out)]) == 0
     target = root / "SBB" / "Rechnungen" / "2026-555_2026.12.01_Halbtax-Abo.pdf"
-    assert target.exists() and (src / "sbb.pdf").exists()
+    assert target.exists()
+    # Original ist im Archiv (Standard: _Archiv im Eingangsordner), nicht mehr im Eingang
+    assert not (src / "sbb.pdf").exists()
+    archived = list((src / "_Archiv").rglob("sbb.pdf"))
+    assert len(archived) == 1
     row = next(_csv.DictReader(open(out, encoding="utf-8-sig"), delimiter=";"))
     assert row["Ablage-Status"] == "abgelegt" and row["Ordner vorhanden"] == "ja"
-    # zweiter Lauf: bereits abgelegt
+    assert row["Original archiviert"] == str(archived[0])
+    # _Archiv wird beim naechsten Lauf nicht verarbeitet
+    assert main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen"]) == 2
+    # dieselbe Datei nochmals im Eingang: bereits abgelegt, kein _2, wird trotzdem archiviert
+    shutil.copy(keep, src / "sbb.pdf")
     main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen"])
     assert "BEREITS ABGELEGT" in capsys.readouterr().out
     assert not (root / "SBB" / "Rechnungen" / "2026-555_2026.12.01_Halbtax-Abo_2.pdf").exists()
-    # rueckgaengig (letzter Lauf hat nichts abgelegt -> den ersten Lauf angeben)
+    assert len(list((src / "_Archiv").rglob("sbb*.pdf"))) == 2
+    # rueckgaengig (erster Lauf): abgelegte Datei weg, Original zurueck im Eingang
     from app.storage.writer import protocols_dir
     first = sorted(protocols_dir().glob("ablage_*.csv"))
     main(["--rueckgaengig", str(first[0])])
     assert not target.exists() and (root / "SBB" / "Rechnungen").exists()   # bestehender Ordner bleibt
-    # ohne Ablage: Fehler
+    assert (src / "sbb.pdf").exists()
+    # --kein-archiv laesst das Original liegen
+    (src / "sbb.pdf").unlink()
+    shutil.copy(keep, src / "neu.pdf")
+    main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen", "--kein-archiv"])
+    assert (src / "neu.pdf").exists()
+    # ohne Ablage: Fehler; Archiv in der Ablage: Fehler
     assert main([str(src), "--no-ocr", "--ablegen", "--ablage", str(tmp_path / "gibtsnicht")]) == 2
+    assert main([str(src), "--no-ocr", "--ablegen", "--ablage", str(root), "--archiv", str(root / "_A")]) == 2
+
+
+def test_settings_command(capsys):
+    from app.cli import main
+    try:
+        assert main(["--einstellen", "ablage=C:\\Temp\\Test KI", "archiv=C:\\Temp\\Archiv",
+                     "name=Markus Zürcher; Markus Daniel Zürcher"]) == 0
+        st = Settings.load()
+        assert st.target_dir == "C:\\Temp\\Test KI" and st.archive_dir == "C:\\Temp\\Archiv"
+        assert st.eigene_namen == ["Markus Zürcher", "Markus Daniel Zürcher"]
+        assert main(["--einstellen", "falsch=1"]) == 2
+    finally:
+        Settings().save()
 
 
 def test_ki_doctype_and_supplier_via_fake_ollama(tmp_path):
@@ -1370,3 +1413,76 @@ def test_split_package2(tmp_path):
                    "Stadt Baden Steuern  Seite 1 von 3\nDetails Steuerveranlagung 2025  2136.2166.06\n" + "x " * 30])[0] < 0.5
     # zwei verschiedene Rechnungen desselben Absenders werden weiter getrennt
     assert scores([inv("Sunrise GmbH", "1651664124", 1, 1), inv("Sunrise GmbH", "1658073649", 1, 1)])[0] >= 0.5
+
+
+# ---------------------------------------------------------------- Paket 3 (Stapel-Scans 2013/2015)
+def test_duplicate_scan_version_is_not_filed_twice(tmp_path, monkeypatch):
+    """Derselbe Brief aus zwei Scan-Versionen (andere Datei, gleicher Inhalt) -> 'Duplikat'."""
+    from app.storage.writer import Writer
+    a, b = tmp_path / "scan_v1.pdf", tmp_path / "scan_v2.pdf"
+    text = "Muster AG\nRechnung Nr. 4711\nRechnungsdatum: 01.02.2013\nTotal CHF 99.00"
+    make_pdf(a, [text])
+    make_pdf(b, [text, "ganz anderes Blatt"])          # andere Datei (anderer Hash)
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    w = Writer(tmp_path / "ablage")
+    r1 = w.file(a, 1, 1, ["Muster"], "4711_2013.02.01.pdf")
+    r2 = w.file(b, 1, 1, ["Muster"], "4711_2013.02.01_2.pdf")
+    assert r1.status == "abgelegt" and r2.status == "Duplikat" and r2.path == r1.path
+    # anderer Inhalt unter gleichem Namen ist kein Duplikat
+    r3 = w.file(b, 2, 2, ["Muster"], "4711_2013.02.01_2.pdf")
+    assert r3.status == "abgelegt"
+
+
+def test_supplier_folder_matching_ocr_and_acronyms():
+    from app.recognition.supplier import match_known, ocr_fix, _clean, _JUNK
+    known = ["NAB", "Bluewin", "Generali Versicherung", "Daniel Kohler Garage", "UBS", "Illnau Bau"]
+    assert match_known("Neue Aargauer Bank AG", known) == "NAB"
+    assert match_known("NEUE AARGAUER BANtC", known) == "NAB"
+    assert match_known("Bluewln", known) == "Bluewin"
+    assert match_known("Iigenerali", known) == "Generali Versicherung"
+    assert match_known("Daniel Kahler AG", known) == "Daniel Kohler Garage"
+    assert match_known("Daniel Meier AG", known) is None
+    assert ocr_fix("iiiGENERALI") == "GENERALI" and ocr_fix("MIGR0L") == "MIGROL" and ocr_fix("B1llag") == "Billag"
+    assert _clean("Mitglied der Groupe Mutuel") == "Groupe Mutuel"
+    assert _clean("Offizieller MINI Händler Daniel Kohler AG") == "Daniel Kohler AG"
+    for junk in ["+41 4f 785 11 08 LTEC", "E-Mail info@ibb.ch", "5405 Dättwil AG", "ZSR-Nr.",
+                 "Was bietet Ihnen diese Versicherung?", "eldg. dipl Zahnarzt", "• www_cru1secenter eh"]:
+        assert _JUNK.search(junk), junk
+    assert not _JUNK.search("CSS Versicherung AG")
+
+
+def test_type_folder_synonyms(tmp_path):
+    from app.storage.naming import match_type_folder, NamePlanner, Target
+    assert match_type_folder("Kontoauszug", ["Auszüge", "Depot"]) == "Auszüge"
+    assert match_type_folder("Steuerdokument", ["Steuern"]) == "Steuern"
+    assert match_type_folder("Rechnung", ["Auszüge"]) is None
+    (tmp_path / "NAB" / "Auszüge").mkdir(parents=True)
+    t = Target(["NAB", "Kontoauszug"], "lang", "kurz", "kurz", type_part=1, supplier="NAB")
+    NamePlanner(tmp_path, "auto", ["Kontoauszug", "Rechnung"]).resolve_folders(t)
+    assert t.folder == ["NAB", "Auszüge"] and t.new_folders == []
+
+
+def test_reminder_and_credit_card_statement_types():
+    from app.recognition.doctype import find_doctype, DEFAULT_DOCTYPES
+    erinnerung = ("smile.direct\nErinnerungsschreiben\nSehr geehrter Herr Muster\n"
+                  "Leider haben wir Ihre Zahlung noch nicht erhalten. Prämie CHF 120.00")
+    assert find_doctype(erinnerung, DEFAULT_DOCTYPES).name == "Mahnung"
+    visa = ("UBS VISA\nKontonummer 0000 4000\nKontolimite CHF 10'000.00\nCHF Auszug\nDatum 21.10.2012\n"
+            "Saldovortrag Total Belastungen Rechnungssaldo\nBitte prüfen Sie die vorliegende Rechnung.\n"
+            "Kartentotal CHF 5.26")
+    assert find_doctype(visa, DEFAULT_DOCTYPES).name == "Rechnung"
+
+
+def test_batch_scan_splits_on_new_logo_name(tmp_path):
+    """Stapel-Scan: Verfuegung (2 Seiten), dann Aktionaersbrief mit Logo 'VALIANT' ohne eigene Nummer."""
+    verf = ["Strassenverkehrsamt\ndes Kantons Aargau\nPostfach, 5001 Aarau\nHerr\nMax Muster\nDorfstr. 1\n"
+            "5400 Baden\nVERFÜGUNG\nvom 06.09.2012\nDie Kosten betragen Fr. 250.00.",
+            "Bisherige Massnahmen:\nkeine\nRechtsmittelbelehrung\nGegen diese Verfügung kann Beschwerde erhoben werden."]
+    val = ["VALIANT\nAn unsere Aktionärinnen und Aktionäre\nValiant hat im ersten Semester stabil gearbeitet.\n"
+           "Valiant bleibt vorsichtig.\nValiant Holding AG, Laupenstrasse 7, 3001 Bern",
+           "VALIANT\nWeitere Informationen\nDer Kurs der Valiant Aktie\nValiant Holding AG, 3001 Bern"]
+    pdf = tmp_path / "stapel.pdf"
+    make_pdf(pdf, verf + val + FILL * 5)
+    pages = read_pdf(pdf, use_ocr=False)
+    segs = [(s.page_from, s.page_to) for s in propose_segments(pages, ["Max Muster"])]
+    assert segs[0] == (1, 2) and segs[1][0] == 3

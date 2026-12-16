@@ -12,9 +12,11 @@ Sicherheitsregeln:
 from __future__ import annotations
 
 import csv
+import re
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime
+import shutil
 from pathlib import Path, PureWindowsPath
 
 import pymupdf
@@ -41,7 +43,7 @@ def _sha(path: Path) -> str:
 
 @dataclass
 class WriteResult:
-    status: str          # "abgelegt", "bereits abgelegt", "Fehler"
+    status: str          # "abgelegt", "bereits abgelegt", "Duplikat", "Fehler"
     path: Path | None
     message: str = ""
 
@@ -86,6 +88,10 @@ class Writer:
         if prev and Path(prev).exists():
             return WriteResult("bereits abgelegt", Path(prev), "gleiche Seiten dieser Datei schon abgelegt")
         target_dir = self.root.joinpath(*folder)
+        dup = find_duplicate(source, page_from, page_to, target_dir, filename)
+        if dup:
+            self._log("duplikat", source, src_sha, pages, dup, "")
+            return WriteResult("Duplikat", dup, "gleiches Dokument liegt schon in der Ablage")
         created = [d for d in [self.root.joinpath(*folder[:i + 1]) for i in range(len(folder))] if not d.exists()]
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -106,6 +112,20 @@ class Writer:
         self._done[(src_sha, pages)] = str(target)
         return WriteResult("abgelegt", target)
 
+    # ------------------------------------------------------------ Original archivieren
+    def archive(self, source: Path, archive_root: Path) -> WriteResult:
+        """Original nach archive_root/<Jahr-Monat>/ verschieben (nie ueberschreiben)."""
+        try:
+            src_sha = self._sha_of(source)
+            target_dir = Path(archive_root) / datetime.now().strftime("%Y-%m")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target = _free_name(target_dir / source.name)
+            shutil.move(str(source), str(target))
+        except Exception as e:
+            return WriteResult("Fehler", None, f"Archivieren: {type(e).__name__}: {e}")
+        self._log("archiviert", source, src_sha, "", target, src_sha)
+        return WriteResult("archiviert", target)
+
     def _log(self, action: str, source: Path, src_sha: str, pages: str, target: Path, target_sha: str) -> None:
         new = not self.protocol.exists()
         with open(self.protocol, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as fh:
@@ -115,6 +135,40 @@ class Writer:
             w.writerow({"Zeit": datetime.now().isoformat(timespec="seconds"), "Aktion": action,
                         "Quelle": str(source), "Quelle SHA256": src_sha, "Seiten": pages,
                         "Ziel": str(target), "Ziel SHA256": target_sha})
+
+
+def _plain_text(doc, first: int, last: int) -> str:
+    text = " ".join(doc[i].get_text() for i in range(first, last + 1))
+    return re.sub(r"\s+", " ", text.lower()).strip()[:4000]
+
+
+def find_duplicate(source: Path, page_from: int, page_to: int, target_dir: Path, filename: str,
+                   min_ratio: float = 90.0) -> Path | None:
+    """Liegt dasselbe Dokument (gleicher Name ohne _2/_3, gleiche Seitenzahl, fast gleicher Text) schon da?
+
+    Fängt z. B. denselben Brief aus zwei Scan-Versionen ab.
+    """
+    from rapidfuzz import fuzz
+    if not target_dir.is_dir():
+        return None
+    base = re.sub(r"_\d+$", "", Path(filename).stem).lower()
+    same = [p for p in target_dir.glob("*.pdf") if re.sub(r"_\d+$", "", p.stem).lower() == base]
+    if not same:
+        return None
+    n_pages = page_to - page_from + 1
+    try:
+        with pymupdf.open(str(source)) as src:
+            new_text = _plain_text(src, page_from - 1, page_to - 1)
+        for p in same:
+            with pymupdf.open(str(p)) as old:
+                if old.page_count != n_pages:
+                    continue
+                old_text = _plain_text(old, 0, n_pages - 1)
+            if (not new_text and not old_text) or (new_text and fuzz.ratio(new_text, old_text) >= min_ratio):
+                return p
+    except Exception:
+        return None
+    return None
 
 
 def _free_name(path: Path) -> Path:
@@ -135,6 +189,19 @@ def undo(protocol: Path) -> list[str]:
         rows = list(csv.DictReader(fh, delimiter=";"))
     folders = []
     undone = []
+    for row in reversed(rows):                       # Originale zuerst zurueckholen
+        if row["Aktion"] != "archiviert":
+            continue
+        arch, orig = Path(row["Ziel"]), Path(row["Quelle"])
+        if orig.exists():
+            msgs.append(f"Original liegt schon wieder am alten Ort: {orig}")
+        elif not arch.exists():
+            msgs.append(f"archiviertes Original fehlt: {arch}")
+        else:
+            orig.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(arch), str(orig))
+            msgs.append(f"Original zurueck: {orig}")
+            undone.append(row)
     for row in rows:
         if row["Aktion"] == "ordner angelegt":
             folders.append(Path(row["Ziel"]))

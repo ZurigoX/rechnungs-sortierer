@@ -22,7 +22,7 @@ from rapidfuzz import fuzz
 
 from app.pdf.reader import PageContent
 from app.recognition.fields import find_date, find_invoice_number
-from app.recognition.pagetypes import is_payment_slip_only
+from app.recognition.pagetypes import strip_payment_slip, is_payment_slip_only
 from app.recognition.sender import fingerprint
 from app.recognition.supplier import _norm, header_org
 
@@ -30,6 +30,9 @@ from app.recognition.supplier import _norm, header_org
 _REF_RE = re.compile(r"(?<![\w.-])[A-Z]{0,4}\d[\d.\-/]{6,}\d(?![\w.-])")
 
 SPLIT_THRESHOLD = 0.5
+SPLIT_THRESHOLD_SMALL = 0.75   # Dateien bis SMALL_FILE_PAGES Seiten
+SMALL_FILE_PAGES = 6
+BATCH_FILE_PAGES = 20   # ab hier: vermutlich Stapel-Scan mit vielen Briefen
 
 _PAGE_OF_RE = re.compile(
     r"(?:seite|page|blatt)\s*(\d+)\s*(?:von|/|of)\s*(\d+)", re.I)
@@ -57,6 +60,21 @@ def _header(text: str, lines: int = 5) -> str:
     return " ".join(ls[:lines]).lower()
 
 
+def _logo_word(text: str) -> str | None:
+    """Name in Grossbuchstaben ganz oben (Logo), der auf der Seite mehrfach vorkommt."""
+    for l in [l.strip() for l in text.splitlines() if l.strip()][:2]:
+        words = l.split()
+        if len(words) > 3:
+            continue
+        for w in words:
+            w = w.strip(".,:;$*")
+            if len(w) >= 4 and w.isalpha() and w.isupper():
+                lw = w.lower()
+                if text.lower().count(lw) >= 3:
+                    return lw
+    return None
+
+
 def _refs(text: str) -> set[str]:
     from app.recognition.fields import _DATE_NUM_RE, find_ibans
     ibans = {i.replace(" ", "") for i in find_ibans(text)}
@@ -73,8 +91,45 @@ def _shares_ref(a: set[str], b: set[str]) -> bool:
     return any(x == y or (len(x) >= 9 and x in y) or (len(y) >= 9 and y in x) for x in a for y in b)
 
 
-def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str]]]:
-    """Bewertung jeder Seitengrenze: (Seite, Punkte, Gruende). Ab SPLIT_THRESHOLD beginnt dort ein Dokument."""
+_SALUT_LINE = re.compile(r"^(?:herr|herrn|frau|familie|monsieur|madame)\b\.?\s*(.*)$", re.I)
+_NAME_LINE = re.compile(r"^[A-ZÄÖÜ][\w.\-]+(?:\s+[A-ZÄÖÜ][\w.\-]+){1,3}")
+
+
+def _addressed_to_me(text: str, own_tokens: set[str]) -> bool:
+    """Oben auf der Seite steht eine Anschrift an den Empfaenger: 'Herr' + Name (eigener Name, falls bekannt)."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()][:18]
+    for i, l in enumerate(lines):
+        for piece in re.split(r"\s{2,}", l):
+            m = _SALUT_LINE.match(piece)
+            if not m:
+                continue
+            nxt = [m.group(1)] + [re.split(r"\s{2,}", x)[0] for x in lines[i + 1:i + 3]]
+            for cand in nxt:
+                if own_tokens:
+                    if len(own_tokens & set(_norm(cand).split())) >= min(2, len(own_tokens)):
+                        return True
+                elif _NAME_LINE.match(cand or "") and not re.search(r"\d", cand):
+                    return True
+    if own_tokens:                                 # Name ohne 'Herr' davor, z. B. 'ZUERCHER MARKUS'
+        for l in lines[:12]:
+            if len(own_tokens & set(_norm(l).split())) >= min(2, len(own_tokens)) and len(l.split()) <= 6 \
+                    and not re.search(r"\d", l):
+                return True
+    return False
+
+
+def boundary_scores(pages: list[PageContent], own_names: list[str] | None = None) -> list[tuple[int, float, list[str]]]:
+    """Bewertung jeder Seitengrenze: (Seite, Punkte, Gruende). Ab SPLIT_THRESHOLD beginnt dort ein Dokument.
+
+    own_names: eigene Namen (Empfaenger). Eine Seite mit Anschrift an den Empfaenger beginnt meist einen
+    neuen Brief; Beilagen (AGB, Tarifblaetter, Lieferscheine an Dritte) haben keine.
+    """
+    own_tokens: set[str] = set()
+    for n in own_names or []:
+        own_tokens |= set(_norm(n).split())
+    own_tokens = {t for t in own_tokens if len(t) >= 3}
+    # Sammel-Scan: weiche Zusammenfuehrungs-Signale nur halb so stark (viele Briefe desselben Absenders)
+    soft = 0.5 if len(pages) >= BATCH_FILE_PAGES else 1.0
     out: list[tuple[int, float, list[str]]] = []
     seg_start = pages[0] if pages else None
     for prev, cur in zip(pages, pages[1:]):
@@ -105,7 +160,7 @@ def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str
 
         inv_prev, inv_cur = find_invoice_number(prev.text), find_invoice_number(cur.text)
         if inv_prev and inv_cur and inv_prev.value != inv_cur.value:
-            score += 0.6
+            score += 0.8
             reasons.append(f"Rechnungsnr. {inv_prev.value} -> {inv_cur.value}")
 
         if inv_cur and inv_cur.value in prev.text:
@@ -119,12 +174,12 @@ def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str
             reasons.append("anderer Absender (IBAN/Domain/UID)")
 
         if shared_sender:
-            score -= 0.3
+            score -= 0.3 * soft
             reasons.append("gleicher Absender (IBAN/Domain/UID)")
 
         d_cur = find_date(cur.text)
         if not inv_cur and not (d_cur and d_cur.confidence >= 0.6):
-            score -= 0.4
+            score -= 0.4 * soft
             reasons.append("keine eigene Rechnungsnr./Datum (Folgeseite?)")
 
         h_prev, h_cur = _header(prev.text), _header(cur.text)
@@ -132,6 +187,18 @@ def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str
                 and fuzz.token_set_ratio(h_prev, h_cur) < 50):
             score += 0.3
             reasons.append("anderer Briefkopf")
+
+        # Logo-Name oben auf der Seite, der im bisherigen Dokument nie vorkommt: 'VALIANT'
+        logo = _logo_word(cur.text)
+        if (logo and not (p_cur and p_cur[0] > 1) and not shared_sender
+                and logo not in prev.text.lower() and logo not in seg_start.text.lower()):
+            score += 0.4
+            reasons.append(f"neuer Name im Kopf ({logo})")
+
+        # neue Anschrift an den Empfaenger: neuer Brief (ausser bei Folgeseiten 'k von n')
+        if not (p_cur and p_cur[0] > 1) and _addressed_to_me(strip_payment_slip(cur.text), own_tokens):
+            score += 0.7
+            reasons.append("Anschrift an Empfaenger (neuer Brief)")
 
         # Beilage: Seite ist an den Absender der Vorseite adressiert (Labor-Lieferschein an die Praxis)
         for ref_page in {id(prev): prev, id(seg_start): seg_start}.values():
@@ -144,10 +211,13 @@ def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str
 
         # gemeinsame Referenznummer, sofern sich die Rechnungsnummern nicht widersprechen
         if not (inv_prev and inv_cur and inv_prev.value != inv_cur.value) and _shares_ref(_refs(prev.text), _refs(cur.text)):
-            score -= 0.5
+            score -= 0.5 * soft
             reasons.append("gemeinsame Referenznummer")
 
         first_line = next((l.strip() for l in cur.text.splitlines() if l.strip()), "")
+        if re.match(r"(kopie|duplikat|copie|copy)\b", first_line, re.I):
+            score -= 0.8
+            reasons.append("Kopie/Duplikat der Vorseite")
         if re.match(r"[a-zäöü]", first_line):
             score -= 0.4
             reasons.append("Seite beginnt mitten im Satz")
@@ -160,12 +230,18 @@ def boundary_scores(pages: list[PageContent]) -> list[tuple[int, float, list[str
     return out
 
 
-def propose_segments(pages: list[PageContent]) -> list[Segment]:
+def split_threshold(n_pages: int) -> float:
+    """Kleine Dateien sind meist eine Sendung (Brief + Rechnung + Beilagen): dort erst bei klaren Signalen trennen."""
+    return SPLIT_THRESHOLD_SMALL if n_pages <= SMALL_FILE_PAGES else SPLIT_THRESHOLD
+
+
+def propose_segments(pages: list[PageContent], own_names: list[str] | None = None) -> list[Segment]:
     if not pages:
         return []
     starts: list[tuple[int, float, list[str]]] = [(pages[0].number, 1.0, ["Dateianfang"])]
-    for page, score, reasons in boundary_scores(pages):
-        if score >= SPLIT_THRESHOLD:
+    threshold = split_threshold(len(pages))
+    for page, score, reasons in boundary_scores(pages, own_names):
+        if score >= threshold:
             # nur die trennenden Gruende anzeigen
             starts.append((page, min(score, 1.0), [r for r in reasons if not r.startswith(
                 ("gleicher", "keine eigene", "Rechnungsnr. steht", "Seite beginnt", "Beilage",

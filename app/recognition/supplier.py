@@ -38,7 +38,12 @@ _ORGWORD = re.compile(
     r"|\b(?:stadt|gemeinde|amt|kanton)\b", re.I)
 _SKIP_START = re.compile(
     r"^(bankverbindung|konto|iban|bic|swift|tel|fax|e-?mail|www|http|kundennummer|kunden-nr|"
-    r"rechnungs|datum|seite|page|zahlbar|mwst|ust|uid|betrag|total|ihre?\b|herr|frau|sehr geehrte)", re.I)
+    r"rechnungs|datum|seite|page|zahlbar|mwst|ust|uid|betrag|total|ihre?[mnrs]?\b|herr|frau|sehr geehrte|"
+    r"mitglied\b|member\b|zsr|gln|eidg\.?\s|dipl\.?\s)", re.I)
+# Kein Firmenname: Telefonnummer, Mailadresse, PLZ + Ort, Webadresse mit OCR-Fehlern
+_JUNK = re.compile(r"^\+\s?\d|^\+?\d[\d\s/'.-]{5,}|@|\bwww\b|^www[_.]|_|^(?:ch-)?\d{4}\s+[^\W\d_]|~|\?$|^(?:zsr|gln)\b|^e[il1]dg\.?\s", re.I)
+# Werbezusatz vor dem eigentlichen Namen: 'Offizieller MINI Händler Daniel Kohler'
+_TAGLINE = re.compile(r"^mitglied\s+(?:der|des|von)\s+|^(?:offizieller?|ihr|autorisierter?|vertragsh[aä]ndler)\b.*?\b(?:h[aä]ndler|partner|vertretung)\s+", re.I)
 _SPLIT = re.compile(r"\s[·•|*]+\.?\s|\s[-–—]\s|,\s|\s{2,}")
 _TITLE_PREFIX = re.compile(r"^(rechnung|invoice|mahnung)\s+(?:der|des|von|vom|von der)\s+", re.I)
 # Beschriftungen im Zahlschein: nie ein Name
@@ -78,7 +83,7 @@ _STRAY_END = re.compile(r"(?<=[^\W\d_]{2})(?:\s+[^\W\d_])+$")
 
 # Rollen, deren Namen NICHT der Ersteller sind (z. B. Leistungsabrechnung der Krankenkasse)
 _ROLE_LABEL = re.compile(r"(leistungserbringer|rechnungsstelle\b|rechtlicher\s+sitz|behandelnde[rn]?\b|verordnende[rn]?\b|zuweisende[rn]?\b|"
-                         r"[uü]berweisende[rn]?\b|versicherte[rn]?\s+person|patient)", re.I)
+                         r"[uü]berweisende[rn]?\b|versicherte[rn]?\s+person|patient|verrechnungsstelle|abrechnungsstelle|inkasso\s*stelle)", re.I)
 # Empfaenger-Adressblock (Herr/Frau + 3 Zeilen) und Frankierzeilen sind nie der Absender
 _RECIPIENT_START = re.compile(r"^(?:herr|herrn|frau|familie|monsieur|madame|mr\.?|mrs\.?|ms\.?)\b", re.I)
 _FRANKING = re.compile(r"(post\s*ch\s*ag|\bp\.\s?p\.|a-?priority|b-?economy|\bpriority\b|\beconomy\b)", re.I)
@@ -103,8 +108,21 @@ def letter_lines(text: str, max_lines: int | None = None) -> list[str]:
 _MONEY_AT_END = re.compile(r"\d[.,]\d{2}\s*(?:chf|eur|fr\.)?\s*$", re.I)
 
 
+def ocr_fix(name: str) -> str:
+    """Typische OCR-Fehler in Namen: 'iiiGENERALI' -> 'GENERALI', 'MIGR0L' -> 'MIGROL', 'B1llag' -> 'Billag'."""
+    name = re.sub(r"(?<![^\W\d_])[a-z~]{1,3}(?=[A-ZÄÖÜ]{4,}\b)", "", name)
+    def word(m: re.Match) -> str:
+        w = m.group(0)
+        if sum(c.isalpha() for c in w) < 3 or not re.search(r"[^\W\d_]", w[-1] + w[0]):
+            return w
+        up = sum(c.isupper() for c in w if c.isalpha()) > sum(c.islower() for c in w if c.isalpha())
+        return w.replace("0", "O" if up else "o").replace("1", "I" if up else "i").replace("5", "S" if up else "s")
+    return re.sub(r"\b(?=\w*[^\W\d_]\w*[^\W\d_])(?=\w*[015])\w+\b", word, name)
+
+
 def _clean(name: str) -> str:
-    name = _TITLE_PREFIX.sub("", name.strip(" :;-–—"))
+    name = _TAGLINE.sub("", ocr_fix(name.strip(" :;-–—")))
+    name = _TITLE_PREFIX.sub("", name)
     name = re.sub(r"\s+", " ", name).strip()
     if ":" in name and name.split(":")[-1].strip():
         name = name.split(":")[-1].strip()                         # 'Rechtlicher Sitz: Sunrise GmbH'
@@ -208,7 +226,7 @@ def header_candidates(text: str, max_lines: int = 15) -> list[tuple[float, str]]
     def consider(piece: str, idx: int, bonus: float = 0.0) -> None:
         piece = _clean(piece)
         if (not 3 <= len(piece) <= 60 or _PREP_START.match(piece) or _SKIP_START.match(piece)
-                or _SLIP_LABEL.match(piece) or find_ibans(piece)):
+                or _SLIP_LABEL.match(piece) or find_ibans(piece) or _JUNK.search(piece)):
             return
         core = _LEGAL.sub(" ", piece)
         if len(re.findall(r"[^\W\d_]", core)) < 3:
@@ -307,19 +325,58 @@ def _same(a: str, b: str) -> bool:
     return bool(na and nb) and fuzz.token_set_ratio(na, nb) >= 90
 
 
+def _token_match(n: str, kn: str) -> bool:
+    """Alle (mind. 2) Woerter des Namens finden sich, hoechstens leicht verlesen, im Ordnernamen."""
+    a = [w for w in n.split() if len(w) >= 4 and w not in _GENERIC]
+    b = [w for w in kn.split() if len(w) >= 4]
+    if len(a) < 2 or not b:
+        return False
+    best = [max(fuzz.ratio(w, v) for v in b) for w in a]
+    return min(best) >= 80 and max(best) == 100
+
+
+def _ocr_norm(s: str) -> str:
+    return re.sub(r"[l1|!]", "i", s.replace("rn", "m").replace("0", "o").replace("vv", "w"))
+
+
+def _acronym(name: str) -> str:
+    words = [w for w in _norm(name).split() if w not in _SMALL and not _LEGAL.fullmatch(w)]
+    return "".join(w[0] for w in words) if len(words) >= 2 else ""
+
+
 def match_known(name: str, known: list[str], threshold: int = 88) -> str | None:
     n = _norm(name)
     if not n:
         return None
+    # 'Neue Aargauer Bank AG' <-> Ordner 'NAB' (und umgekehrt)
+    acr = _acronym(name)
+    for k in known:
+        kn = _norm(k)
+        if acr and len(acr) >= 3 and kn == acr:
+            return k
+        if re.fullmatch(r"[a-z]{3,5}", n) and name.strip().isupper() and _acronym(k) == n:
+            return k
     best: tuple[tuple[float, float], str] | None = None
     for k in known:
         kn = _norm(k)
         if not kn:
             continue
         score = (fuzz.token_set_ratio(n, kn), fuzz.ratio(n, kn))
+        if score[0] < threshold and _token_match(n, kn):
+            score = (threshold, fuzz.ratio(n, kn))   # 'Daniel Kahler' (OCR) ~ 'Daniel Kohler Garage'
+        if score[0] < threshold:
+            # OCR-Verwechslungen (l/i/1, rn/m, 0/o) ausgleichen: 'Bluewln' ~ 'Bluewin'
+            on, ok = _ocr_norm(n), _ocr_norm(kn)
+            score = (max(score[0], fuzz.token_set_ratio(on, ok) - 1), fuzz.ratio(on, ok))
         if score[0] >= threshold and (best is None or score > best[0]):
             best = (score, k)
-    return best[1] if best else None
+    if best:
+        return best[1]
+    # OCR-Reste vor dem Namen: 'Iigenerali' -> 'generali'
+    m = re.match(r"^[il1|!]{1,3}(?=[a-z]{5})", n)
+    if m:
+        return match_known(n[m.end():], known, threshold)
+    return None
 
 
 # Woerter, die in Ordnernamen zu allgemein sind, um daran einen Lieferanten zu erkennen
@@ -459,6 +516,12 @@ def find_supplier(pages: list[str], known: list[str] | None = None, aliases: dic
             d = _domain_name(doms[0])
             cands.append(SupplierGuess(d, 0.3, "Webadresse", detected=d))
             break
+
+    # Telefonnummern, Mailadressen, 'PLZ Ort' usw. sind nie ein Lieferant (egal aus welcher Quelle)
+    for c in cands:
+        c.detected = c.name = _pretty(ocr_fix(c.detected))
+    cands = [c for c in cands if c.detected and not _JUNK.search(c.detected)
+             and len(re.findall(r"[^\W\d_]", c.detected)) >= 3]
 
     # Uebereinstimmung zweier Quellen erhoeht die Sicherheit
     for a in cands:

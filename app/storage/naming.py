@@ -136,6 +136,33 @@ def match_folder(name: str, existing: list[str]) -> str | None:
     return best[1] if best else None
 
 
+# Andere uebliche Ordnernamen fuer einen Dokumenttyp (bestehende Ablage wird bevorzugt)
+TYPE_SYNONYMS = {
+    "kontoauszug": ["Auszüge", "Auszug", "Kontoauszüge", "Bankauszüge"],
+    "steuerdokument": ["Steuern", "Steuer", "Steuererklärung"],
+    "infoschreiben": ["Korrespondenz", "Korespondenz", "Briefe", "Schreiben"],
+    "gutschrift": ["Gutschriften"],
+    "anleitung": ["Anleitungen", "Bedienungsanleitungen", "Handbücher"],
+    "police": ["Policen", "Versicherungspolicen"],
+}
+
+
+def match_type_folder(name: str, existing: list[str]) -> str | None:
+    """Wie match_folder, kennt aber zusaetzlich Synonyme des Dokumenttyps."""
+    hit = match_folder(name, existing)
+    if hit:
+        return hit
+    key = _folder_key(name)
+    for typ, syns in TYPE_SYNONYMS.items():
+        if _folder_key(typ) != key:
+            continue
+        for syn in syns:
+            hit = match_folder(syn, existing)
+            if hit:
+                return hit
+    return None
+
+
 class NamePlanner:
     """Verhindert gleiche Zielnamen und nutzt bestehende Ordner der Ablage."""
 
@@ -175,21 +202,25 @@ class NamePlanner:
                 return False
             cur = cur / hit
         subs = self._subdirs(cur)
-        return any(match_folder(tf, subs) for tf in self.type_folders)
+        return any(match_type_folder(tf, subs) for tf in self.type_folders)
 
     def resolve_folders(self, target: Target) -> Target:
         """Ordnerteile auf bestehende Ordner abbilden; fehlende als neu markieren."""
+        type_idx = None
         if target.type_part is not None and target.type_part < len(target.folder):
             if not self._keep_type_folder(target):
                 del target.folder[target.type_part]
+            else:
+                type_idx = target.type_part
             target.type_part = None
         if not self.root:
             target.new_folders = None          # ohne Ablage: unbekannt, ob der Ordner existiert
             return target
         cur, parts, new = self.root, [], []
         exists = self.root.is_dir()
-        for part in target.folder:
-            hit = match_folder(part, self._subdirs(cur)) if exists else None
+        for i, part in enumerate(target.folder):
+            matcher = match_type_folder if i == type_idx else match_folder
+            hit = matcher(part, self._subdirs(cur)) if exists else None
             if hit:
                 parts.append(hit)
                 cur = cur / hit
