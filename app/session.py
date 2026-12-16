@@ -405,7 +405,6 @@ class Session:
                                     d.target.folder, d.target.filename, root=d.root)
             d.status, d.path, d.message = res.status, res.path, res.message
             if res.status == "abgelegt":
-                self._learn(d)
                 if self.settings.metadaten_xml:
                     d.xml = writer.write_metadata(
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
@@ -423,15 +422,17 @@ class Session:
         self.replan()
         return msgs
 
-    def _learn(self, d: Doc) -> None:
-        """Korrektur des Lieferanten merken: erkannter Name wird Alias des gewaehlten Ordners."""
-        sup = d.row.get("supplier")
-        chosen = d.values.get("Lieferant", "")
-        if (sup and "Lieferant" in d.changed() and chosen in self.known_folders()
-                and remember_alias(chosen, sup.detected or sup.name)):
-            self.learned.append(f"'{sup.detected or sup.name}' gehoert ab jetzt zu Ordner '{chosen}'")
-            self.supplier_settings = load_supplier_settings()
-            self.aliases = supplier_aliases(self.supplier_settings)
+    def learn_doc(self, i: int) -> list[str]:
+        """Korrekturen dieses Dokuments merken (gelernt.json, lieferanten.json).
+
+        Danach erkennt 'Neu erkennen' (und jede spaetere Erkennung) diese Werte selbst.
+        """
+        from app.recognition.learned import learn
+        d = self.docs[i]
+        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""))
+        self.supplier_settings = load_supplier_settings()
+        self.aliases = supplier_aliases(self.supplier_settings)
+        return msgs
 
     def archive_root(self) -> Path | None:
         if self.profile.archiv:

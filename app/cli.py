@@ -269,6 +269,13 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
     fields = extract_all(text, date_text=main_text, first_page=first)
     dt = find_doctype(main_text, doctypes, first_page=first)
     sup = find_supplier(texts, known, aliases, settings.eigene_namen)
+    from app.recognition.learned import apply_learned, learned_supplier, load_learned
+    learned = load_learned()
+    folder = learned_supplier(find_ibans(text), learned)
+    if folder and (not sup or not sup.folder or sup.confidence < 0.8) and (not sup or sup.folder != folder):
+        alt = [sup.name] if sup else []
+        sup = SupplierGuess(folder, 0.95, "gelernt (IBAN)", folder=folder, detected=sup.detected if sup else "",
+                            alternatives=alt)
     if dt.spec.get("ersteller") == "person":
         person = find_person(texts[0])
         if person:
@@ -294,6 +301,7 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
     }
     if ki:
         _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
+    r["learned"] = apply_learned(r, main_text, doctypes, categories, learned)   # Gelerntes geht vor
     r["route"] = route
     r["target"] = _target(r, settings, planner if planned else None, route, reserve=planned)
     return r

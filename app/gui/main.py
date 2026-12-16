@@ -243,6 +243,7 @@ class MainWindow(QMainWindow):
         self._build()
         self._load_profile_combo()
         self._update_title()
+        self.restore_layout()
 
     # ------------------------------------------------------------ Aufbau
     def _build(self) -> None:
@@ -350,26 +351,32 @@ class MainWindow(QMainWindow):
         self.btn_merge = QPushButton("Mit vorherigem zusammenführen")
         self.btn_split = QPushButton("Ab angezeigter Seite trennen")
         self.btn_again = QPushButton("Neu erkennen")
-        for b in (self.btn_ok, self.btn_merge, self.btn_split, self.btn_again):
+        self.btn_again.setToolTip("Dokument neu erkennen - mit allem, was bisher gelernt wurde")
+        self.btn_learn = QPushButton("Korrekturen lernen")
+        self.btn_learn.setToolTip("Geänderte Felder merken: beim nächsten Erkennen (auch 'Neu erkennen') "
+                                  "kommen sie für diesen Lieferanten von selbst")
+        for b in (self.btn_ok, self.btn_learn, self.btn_merge, self.btn_split, self.btn_again):
             form.addRow(b)
 
         self.positions = PositionsPanel(self.session.settings, self.use_ocr,
                                         words_provider=lambda pdf, no: self.session.words_for(pdf, no))
-        pos_w = QWidget()
-        pl = QVBoxLayout(pos_w)
-        pl.setContentsMargins(0, 0, 0, 0)
-        pl.addWidget(self.positions, 3)
+        pos_w = self.positions
         box = QWidget()
         bl = QVBoxLayout(box)
         bl.setContentsMargins(6, 0, 6, 6)
+        title = QLabel("<b>Positionen</b> (alle Seiten, so wie sie in die XML gehen)")
+        title.setWordWrap(True)
+        bl.addWidget(title)
         head = QHBoxLayout()
-        head.addWidget(QLabel("<b>Alle Positionen des Dokuments</b> (gehen so in die XML)"))
-        head.addStretch(1)
-        self.btn_no_table = QPushButton("Diese Seite: keine Tabelle")
+        self.btn_no_table = QPushButton("Seite ohne Tabelle")
         self.btn_no_table.setToolTip("Falsch erkannte Tabelle dieser Seite verwerfen (nicht kopieren, nicht in die XML)")
         self.btn_copy_all = QPushButton("Alle kopieren")
+        self.btn_edit_pos = QPushButton("Bearbeiten…")
+        self.btn_edit_pos.setToolTip("Bereich und Spalten der angezeigten Seite anpassen")
+        head.addWidget(self.btn_edit_pos)
         head.addWidget(self.btn_no_table)
         head.addWidget(self.btn_copy_all)
+        head.addStretch(1)
         bl.addLayout(head)
         self.lbl_pages = QLabel()
         self.lbl_pages.setWordWrap(True)
@@ -382,24 +389,35 @@ class MainWindow(QMainWindow):
         self.all_grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.all_grid.setAlternatingRowColors(True)
         bl.addWidget(self.all_grid, 1)
-        pl.addWidget(box, 2)
+        from PySide6.QtWidgets import QScrollArea
+        form_scroll = QScrollArea()                  # kleine Bildschirme: Angaben scrollen statt abschneiden
+        form_scroll.setWidget(form_w)
+        form_scroll.setWidgetResizable(True)
         self.tabs = QTabWidget()
-        self.tabs.addTab(form_w, "Angaben")
-        self.tabs.addTab(pos_w, "Positionen")
+        self.tabs.addTab(form_scroll, "Angaben")
+        self.tabs.addTab(pos_w, "Positionen bearbeiten")
         self.pos_tab = pos_w
+        # rechts: oben Angaben bzw. Bearbeiten, unten immer die Positionen des Dokuments (Vorschau)
+        self.right = QSplitter(Qt.Orientation.Vertical)
+        self.right.addWidget(self.tabs)
+        self.right.addWidget(box)
+        self.right.setSizes([560, 260])
 
         split = QSplitter()
         split.addWidget(self.table)
         split.addWidget(mid)
-        split.addWidget(self.tabs)
+        split.addWidget(self.right)
         split.setSizes([620, 520, 380])
+        self.split = split
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumHeight(110)
+        self.log.setMinimumHeight(30)
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(split)
         central.addWidget(self.log)
         central.setSizes([780, 110])
+        self.central = central
         self.setCentralWidget(central)
 
         # Verbindungen
@@ -422,6 +440,8 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(lambda _: self._tab_changed())
         self.btn_no_table.clicked.connect(self.no_table_here)
         self.btn_copy_all.clicked.connect(self.copy_all_positions)
+        self.btn_edit_pos.clicked.connect(lambda: self.tabs.setCurrentWidget(self.pos_tab))
+        self.btn_learn.clicked.connect(self.learn_corrections)
         self.preloader.done.connect(self._preloaded)
         self.positions.tableChanged.connect(self._sync_table_overlay)
         self.positions.modeChanged.connect(self.view.set_mode)
@@ -512,7 +532,7 @@ class MainWindow(QMainWindow):
 
     def _preloaded(self, kind: str, pdf, no: int) -> None:
         row = self.current()
-        if kind == "woerter" and row >= 0 and (pdf, no) in self.session.docs[row].pages and self._pos_visible():
+        if kind == "woerter" and row >= 0 and (pdf, no) in self.session.docs[row].pages:
             self._refresh_summary()
 
     # ------------------------------------------------------------ Positionen des Dokuments
@@ -567,12 +587,14 @@ class MainWindow(QMainWindow):
             self.all_grid.setColumnWidth(k, min(self.all_grid.columnWidth(k), 260))
 
     def no_table_here(self) -> None:
-        row, key = self.current(), self.positions._loaded
-        if row < 0 or not key:
+        row = self.current()
+        if row < 0:
             return
+        key = self.session.docs[row].pages[self.page_index]       # angezeigte Seite
         self.session.docs[row].tables[key] = None
-        self.positions.table = None
-        self.positions._show()
+        if self.positions._loaded == key:
+            self.positions.table = None
+            self.positions._show()
         self._refresh_summary()
         self.say("Tabelle dieser Seite verworfen ('Automatisch erkennen' holt sie zurück).")
 
@@ -600,8 +622,7 @@ class MainWindow(QMainWindow):
             tables[key] = t
         elif t is not None or tables.get(key, 0) is not None:
             tables.pop(key, None)                  # 'Automatisch erkennen' hebt auch 'keine Tabelle' auf
-        if self._pos_visible():
-            self._refresh_summary()
+        self._refresh_summary()
 
     def _list_edited(self, row: int) -> None:
         self._update_title()
@@ -766,6 +787,7 @@ class MainWindow(QMainWindow):
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
+        self.btn_learn.setEnabled(bool(d.changed()))
         self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed)
         self._schedule_preload(row)
         self.goto_page(0)
@@ -821,9 +843,9 @@ class MainWindow(QMainWindow):
             if excluded:
                 self.positions.table = None
                 self.positions._show()
-            self._refresh_summary()
         else:
             self.positions.set_supplier(d.values.get("Lieferant", ""))
+        self._refresh_summary()
 
     def _sync_table_overlay(self) -> None:
         t = self.positions.table
@@ -844,6 +866,7 @@ class MainWindow(QMainWindow):
         if d.values.get(key, "") == val.strip():
             return
         self.session.set_value(row, key, val)
+        self.btn_learn.setEnabled(bool(d.changed()))
         self.model.refresh()
         self.table.selectRow(row)
         self._show_target(d)
@@ -885,6 +908,15 @@ class MainWindow(QMainWindow):
         self.table.selectRow(row + 1)
         self.show_doc(row + 1)
         self.say("Getrennt; der hintere Teil wurde neu erkannt.")
+
+    def learn_corrections(self) -> None:
+        row = self.current()
+        if row < 0:
+            return
+        msgs = self.session.learn_doc(row)
+        self.say("Gelernt:\n  " + "\n  ".join(msgs))
+        self._fill_choices()
+        self.show_doc(row)
 
     def reanalyze(self) -> None:
         row = self.current()
@@ -939,7 +971,71 @@ class MainWindow(QMainWindow):
         self.model.refresh()
         self._update_title()
 
+    # ------------------------------------------------------------ Fenster merken
+    @staticmethod
+    def _layout_path():
+        from app.settings import data_dir
+        return data_dir() / "fenster.json"
+
+    def save_layout(self) -> None:
+        import json
+        data = {"geometrie": bytes(self.saveGeometry().toBase64()).decode("ascii"),
+                "spalten": self.split.sizes(), "rechts": self.right.sizes(), "unten": self.central.sizes(),
+                "liste": [self.table.columnWidth(c) for c in range(len(COLUMNS))]}
+        try:
+            self._layout_path().write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            pass
+
+    def restore_layout(self) -> None:
+        """Groesse/Position wie beim letzten Mal; zu gross oder ausserhalb des Bildschirms -> anpassen."""
+        import json
+        from PySide6.QtCore import QByteArray
+        try:
+            data = json.loads(self._layout_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if data.get("geometrie"):
+            self.restoreGeometry(QByteArray.fromBase64(data["geometrie"].encode("ascii")))
+        self._pending_sizes = [(w, data[key]) for key, w in
+                               (("spalten", self.split), ("rechts", self.right), ("unten", self.central))
+                               if isinstance(data.get(key), list) and len(data[key]) == w.count()
+                               and sum(data[key]) > 0]
+        for c, width in enumerate(data.get("liste", [])[:len(COLUMNS)]):
+            if isinstance(width, int) and width > 10:
+                self.table.setColumnWidth(c, width)
+        self.fit_to_screen()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        # Aufteilung erst setzen, wenn das Fenster seine Groesse hat (sonst verteilt Qt neu)
+        for w, sizes in getattr(self, "_pending_sizes", []):
+            w.setSizes(sizes)
+        self._pending_sizes = []
+
+    def fit_to_screen(self) -> None:
+        from PySide6.QtGui import QGuiApplication
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
+        geo = self.frameGeometry()
+        screen = next((s for s in screens if s.availableGeometry().intersects(geo)), None) \
+            or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        if self.isMaximized():
+            return
+        w, h = min(self.width(), avail.width() - 20), min(self.height(), avail.height() - 40)
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+        geo = self.frameGeometry()
+        # linke obere Ecke (Titelleiste) immer sichtbar
+        x = max(avail.x(), min(geo.x(), avail.right() - geo.width() + 1))
+        y = max(avail.y(), min(geo.y(), avail.bottom() - geo.height() + 1))
+        if (x, y) != (geo.x(), geo.y()):
+            self.move(x, y)
+
     def closeEvent(self, e) -> None:
+        self.save_layout()
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
             self.thread.wait(5000)

@@ -160,12 +160,51 @@ def find_table_area(words: list[Word]) -> tuple[float, float, float, float] | No
         body = lines[i + 1:end]
         if not any(re.search(r"\d", _line_text(b)) for b in body):
             continue
-        x0 = min(w.x0 for b in [ln] + body for w in b)
-        x1 = max(w.x1 for b in [ln] + body for w in b)
-        y0 = min(w.y0 for w in ln)
+        top = [ln]
+        # mehrzeilige Kopfzeile: Zeile(n) direkt darueber, die zu den Spalten passen ('Teilsteuer' / '(100%)')
+        for k in range(i - 1, max(i - 3, -1), -1):
+            above = lines[k]
+            if not _head_above(above, top[0]):
+                break
+            top.insert(0, above)
+        x0 = min(w.x0 for b in top + body for w in b)
+        x1 = max(w.x1 for b in top + body for w in b)
+        y0 = min(w.y0 for w in top[0])
         y1 = max(w.y1 for w in body[-1]) if body else max(w.y1 for w in ln)
         return (x0, y0, x1, y1)
     return None
+
+
+def _head_above(above: list[Word], head: list[Word]) -> bool:
+    """Gehoert die Zeile direkt ueber der Kopfzeile noch zum Kopf?"""
+    gap = min(w.y0 for w in head) - max(w.y1 for w in above)
+    h = max(w.h for w in head)
+    if gap > 0.8 * h or len(above) > 8 or _END.match(_line_text(above)):
+        return False
+    if any(_HEAD_WORDS.match(w.text.strip(":")) for w in above):
+        return True
+    centers = [(w.x0 + w.x1) / 2 for w in head]
+    return all(any(abs((w.x0 + w.x1) / 2 - c) < 25 for c in centers) for w in above) and len(above) >= 2
+
+
+_DATA = re.compile(r"\d+[.,']\d{2}\b|\b\d{1,2}\.\d{1,2}\.\d{2,4}\b")
+
+
+def _data_like(cells: list[str]) -> bool:
+    """Zeile mit Werten (Betrag, Datum oder Zahlen in mehreren Spalten) - kein Kopf."""
+    if any(_DATA.search(c) for c in cells):
+        return True
+    return sum(1 for c in cells if re.fullmatch(r"[\d.,'%()\s-]+", c) and re.search(r"\d", c)) >= 2
+
+
+def _join(x: str, y: str) -> str:
+    if x.endswith("-") and y[:1].islower():
+        return x[:-1] + y                          # 'Einzel-' + 'preis' -> 'Einzelpreis'
+    return (x + " " + y).strip()
+
+
+def _join_cells(a: list[str], b: list[str]) -> list[str]:
+    return [_join(x, y) for x, y in zip(a, b)]
 
 
 # ---------------------------------------------------------------- 2. Spalten
@@ -212,13 +251,39 @@ def _cells(ln: list[Word], bounds: list[float]) -> list[str]:
 
 def extract_table(words: list[Word], area, bounds: list[float] | None = None, header: bool = True,
                   merge_wrapped: bool = True) -> Table:
-    """Tabelle im Bereich lesen. header=True: erste Zeile sind Spaltenkoepfe."""
+    """Tabelle im Bereich lesen.
+
+    header=True: die obersten Zeilen ohne Werte (hoechstens 3) bilden zusammen die Spaltenkoepfe
+    ('Preis' / 'in CHF'). Mehrzeilige Positionen: Gibt es eine Spalte, die nur am Anfang jeder Position
+    gefuellt ist (Pos., Datum), beginnt dort eine neue Position und alle Zeilen bis zur naechsten werden
+    Zelle fuer Zelle angehaengt; sonst werden reine Text-Folgezeilen an die Beschreibung gehaengt.
+    """
     inside = [w for w in words if _in(w, area)]
     bounds = sorted(bounds if bounds is not None else propose_columns(words, area))
     lines = group_lines(inside)
     rows = [_cells(ln, bounds) for ln in lines]
-    head = rows.pop(0) if header and rows else [""] * (len(bounds) + 1)
-    if merge_wrapped and rows:
+    head = [""] * (len(bounds) + 1)
+    if header and rows:
+        head = rows.pop(0)
+        prev_line = lines.pop(0)
+        extra = 0
+        # weitere Kopfzeilen (hoechstens 2): dicht darunter, ohne Werte, danach folgen noch Wertezeilen
+        while (extra < 2 and len(rows) > 1 and not _data_like(rows[0])
+               and any(_data_like(r) for r in rows[1:])
+               and min(w.y0 for w in lines[0]) - max(w.y1 for w in prev_line) <= 0.6 * prev_line[0].h):
+            head = _join_cells(head, rows.pop(0))
+            prev_line = lines.pop(0)
+            extra += 1
+    anchor = _anchor_column(rows) if merge_wrapped else None
+    if anchor is not None:
+        merged: list[list[str]] = []
+        for r in rows:
+            if r[anchor] or not merged:
+                merged.append(list(r))
+            else:
+                merged[-1] = _join_cells(merged[-1], r)
+        rows = merged
+    elif merge_wrapped and rows:
         # Spalten, die in den meisten Zeilen gefuellt sind (Betrag, Menge ...) = "Pflichtspalten"
         filled = [sum(1 for r in rows if r[k]) for k in range(len(head))]
         text_col = max(range(len(head)), key=lambda k: sum(len(r[k]) for r in rows))
@@ -234,6 +299,26 @@ def extract_table(words: list[Word], area, bounds: list[float] | None = None, he
                 merged.append(r)
         rows = merged
     return Table(tuple(area), bounds, head, rows)
+
+
+def _anchor_column(rows: list[list[str]]) -> int | None:
+    """Spalte, die nur am Anfang jeder Position gefuellt ist (kurze Werte wie '1', '2.1', '28.05.26')."""
+    if len(rows) < 3:
+        return None
+    n = len(rows[0])
+    for k in range(n):
+        vals = [r[k] for r in rows]
+        filled = [v for v in vals if v]
+        if not vals[0] or len(filled) == len(vals) or len(filled) < 2:
+            continue
+        if all(len(v) <= 12 and re.search(r"\d", v) for v in filled):
+            # die Zeilen ohne Anker duerfen keine eigenen Betraege haben, sonst sind es eigene Positionen
+            others = [r for r in rows if not r[k]]
+            if any(_DATA.search(c) for r in others for c in r[k + 1:]) and len(others) > len(filled):
+                continue
+            return k
+        return None                       # erste gefuellte Spalte ist kein Anker -> keine Ankerlogik
+    return None
 
 
 def auto_table(words: list[Word]) -> Table | None:

@@ -37,10 +37,23 @@ eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
    Originale, deren Dokumente alle abgelegt sind. **Rueckgaengig** nimmt das letzte Ablegen zurueck.
 5. Schalter **XML neben PDF speichern**: beim Ablegen eine .xml-Datei mit gleichem Namen neben das PDF
    (siehe "Angaben als XML").
-6. Lernen: Wird ein Lieferant auf einen bestehenden Ordner korrigiert, merkt sich das Programm den
-   erkannten Namen als weiteren Namen dieses Ordners (`lieferanten.json`).
+6. **Korrekturen lernen** (Knopf rechts, aktiv sobald etwas geaendert ist): merkt die Aenderungen fuer
+   diesen Lieferanten in `gelernt.json` - danach erkennt *Neu erkennen* und jede spaetere Erkennung sie
+   von selbst:
+   - Lieferant: erkannter Name wird weiterer Name des Ordners (`lieferanten.json`), IBAN -> Lieferant
+   - Typ, Leistungsart, Leistung: Regel "wenn erkannt X, dann Y" je Lieferant
+   - Nummer, Datum, Leistungsdatum, Betrag: die Beschriftung vor dem Wert (z. B. "Kunden-Nr.",
+     "Lieferung", "Total inkl. MWST"); kuenftig wird der Wert dahinter gelesen
+   Ohne Knopfdruck wird nichts gelernt. `gelernt.json` kann von Hand bearbeitet werden.
+7. Fenster: Groesse, Position und Aufteilung werden gemerkt (`fenster.json`); passt das Fenster nicht
+   mehr auf den Bildschirm (anderer Bildschirm, Laptop), wird es angepasst.
 
-**Positionen** (Reiter rechts): Tabelle der angezeigten Seite wird automatisch gesucht (blauer Rahmen,
+**Positionen**: Unten rechts stehen immer alle Positionen des Dokuments (auch beim Reiter *Angaben*).
+Zum Anpassen *Bearbeiten…* bzw. Reiter *Positionen bearbeiten*.
+Mehrzeilige Spaltenkoepfe ("Einzel-" / "preis", "Betrag" / "in CHF") und mehrzeilige Positionen werden
+zusammengefuehrt: hat die Tabelle eine Spalte wie Pos. oder Datum, beginnt dort jede Position und die
+Zeilen darunter gehoeren dazu.
+Im Reiter *Positionen bearbeiten*: Tabelle der angezeigten Seite wird automatisch gesucht (blauer Rahmen,
 rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen; *Spalten setzen* = Klick setzt
 eine Grenze, Linie ziehen verschiebt, Rechtsklick entfernt. In der ersten Rasterzeile jeder Spalte eine
 Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
@@ -48,9 +61,9 @@ Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen s
 *Fuer <Lieferant> merken* speichert Spaltenaufteilung und Rollen (`tabellen_vorlagen.json`); die naechste
 Rechnung dieses Lieferanten wird damit automatisch gleich aufgeteilt.
 
-Unten im Reiter: **Alle Positionen des Dokuments** - alle Seiten zusammen, so wie sie in die XML gehen,
+Unten rechts: **Positionen** - alle Seiten zusammen, so wie sie in die XML gehen,
 mit Seitennummer. Je Seite steht, woher die Tabelle kommt (von Hand, Vorlage, automatisch, keine,
-Zahlschein). *Diese Seite: keine Tabelle* verwirft eine falsch erkannte Tabelle (*Automatisch erkennen*
+Zahlschein). *Seite ohne Tabelle* verwirft eine falsch erkannte Tabelle (*Automatisch erkennen*
 holt sie zurueck). *Alle kopieren* legt alle Positionen in die Zwischenablage. Summenkontrolle: die Summe
 der Spalte mit Rolle *Betrag* wird mit dem Betrag des Dokuments verglichen (Differenz z. B. MwSt).
 

@@ -1749,9 +1749,20 @@ def test_session_learns_supplier_alias(tmp_path, monkeypatch):
     s.analyze(s.collect(src))
     assert s.docs[0].values["Lieferant"] != "Swisscom"
     s.set_value(0, "Lieferant", "Swisscom")
-    s.file([0])
-    assert s.docs[0].status == "abgelegt" and s.learned
-    assert any("Muster Telecom" in a for a in load_supplier_settings()["Swisscom"]["aliase"])
+    s.set_value(0, "Leistung", "Mobile Abo")
+    s.set_value(0, "Typ", "Rechnung")
+    msgs = s.learn_doc(0)
+    assert any("Muster Telecom" in a for a in load_supplier_settings()["Swisscom"]["aliase"]), msgs
+    # neu erkennen: Lieferant und Leistung kommen jetzt von selbst
+    s.reanalyze(0)
+    d = s.docs[0]
+    assert d.values["Lieferant"] == "Swisscom" and d.values["Leistung"] == "Mobile Abo" and not d.changed()
+    # und auch bei einer neuen Rechnung desselben Absenders
+    make_pdf(src / "y.pdf", ["Muster Telecom GmbH\nHerr\nMarkus Zürcher\nRechnung Nr. 56\n"
+                             "Rechnungsdatum: 02.01.2027\nTotal CHF 20.00"])
+    s2 = Session(use_ocr=False)
+    s2.analyze([src / "y.pdf"])
+    assert s2.docs[0].values["Lieferant"] == "Swisscom" and s2.docs[0].values["Leistung"] == "Mobile Abo"
 
 
 # ---------------------------------------------------------------- Oberflaeche (ohne Bildschirm)
@@ -2061,3 +2072,116 @@ def test_gui_types_preload_and_document_positions(tmp_path, monkeypatch):
     w.positions.auto()                                  # zurueckholen
     assert s.positions_for(s.docs[2])
     w.close()
+
+
+def test_position_table_multiline_header_and_rows(tmp_path):
+    from app.pdf.tables import page_words, auto_table
+    doc = fitz.open()
+    p = doc.new_page()
+    def row(y, cells):
+        for x, t in cells:
+            p.insert_text((x, y), t, fontsize=10)
+    row(60, [(50, "Muster AG")])
+    row(118, [(300, "Anzahl"), (360, "Einzel-"), (450, "Betrag")])
+    row(130, [(50, "Pos"), (80, "Bezeichnung"), (300, "Std."), (360, "preis"), (450, "in CHF")])
+    row(150, [(50, "1"), (80, "Heizungsservice"), (310, "1"), (360, "180.00"), (450, "180.00")])
+    row(162, [(80, "Brennerkontrolle,")])
+    row(174, [(80, "Reinigung Kessel"), (300, "inkl. Messung")])
+    row(192, [(50, "2"), (80, "Kleinmaterial"), (310, "3"), (365, "12.50"), (455, "37.50")])
+    row(210, [(50, "3"), (80, "Fahrspesen"), (310, "1"), (365, "45.00"), (455, "45.00")])
+    row(222, [(80, "Pauschale Region")])
+    row(245, [(300, "Total CHF"), (450, "262.50")])
+    pdf = tmp_path / "m.pdf"
+    doc.save(str(pdf))
+    t = auto_table(page_words(pdf, 1, use_ocr=False))
+    assert t.header == ["Pos", "Bezeichnung", "Anzahl Std.", "Einzelpreis", "Betrag in CHF"]
+    assert t.rows == [["1", "Heizungsservice Brennerkontrolle, Reinigung Kessel", "1 inkl. Messung", "180.00", "180.00"],
+                      ["2", "Kleinmaterial", "3", "12.50", "37.50"],
+                      ["3", "Fahrspesen Pauschale Region", "1", "45.00", "45.00"]]
+
+
+def test_learn_labels_and_iban(tmp_path, monkeypatch):
+    """Nummer/Datum/Betrag: Beschriftung lernen; IBAN -> Lieferant."""
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    text = ("Kleinfirma\nHerr\nMarkus Zürcher\nRechnung\nAuftrag 77-1\nKunden-Nr. K-4471\n"
+            "Erstellt am 03.12.2026\nLieferung 28.11.2026\nZwischensumme 100.00\nSumme fällig 108.10\n"
+            "Zahlbar an IBAN CH93 0076 2011 6238 5295 7")
+    make_pdf(src / "a.pdf", [text])
+    s = Session(use_ocr=False)
+    s.analyze([src / "a.pdf"])
+    d = s.docs[0]
+    s.set_value(0, "Lieferant", "Swisscom")
+    assert d.values["Nummer"] == "K-4471" and d.values["Datum"] == "2026.12.03"
+    # dieser Absender: Auftragsnummer, Lieferdatum und Zwischensumme sind gewollt
+    s.set_value(0, "Nummer", "77-1")
+    s.set_value(0, "Datum", "2026.11.28")
+    s.set_value(0, "Betrag", "100.00")
+    msgs = s.learn_doc(0)
+    assert any("nach 'Auftrag'" in m for m in msgs) and any("nach 'Lieferung'" in m for m in msgs), msgs
+    assert any("nach 'Zwischensumme'" in m for m in msgs) and any("IBAN" in m for m in msgs), msgs
+    # andere Rechnung desselben Absenders, anderer Name im Kopf, gleiche IBAN und Beschriftungen
+    make_pdf(src / "b.pdf", [text.replace("Kleinfirma", "Kleinfirma Service").replace("77-1", "81-4")
+                             .replace("28.11.2026", "02.01.2027").replace("100.00", "50.00")])
+    s2 = Session(use_ocr=False)
+    s2.analyze([src / "b.pdf"])
+    v = s2.docs[0].values
+    assert v["Lieferant"] == "Swisscom" and v["Nummer"] == "81-4"
+    assert v["Datum"] == "2027.01.02" and v["Betrag"] == "50.00"
+
+
+def test_gui_learn_summary_and_window_memory(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    _table_pdf(src / "Scan 3.pdf")
+    w = MainWindow(use_ocr=False)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    # Positionen sind auch auf dem Reiter 'Angaben' sichtbar
+    w.table.selectRow(2)
+    app.processEvents()
+    end = time.time() + 5
+    while time.time() < end and w.all_grid.rowCount() == 0:
+        app.processEvents()
+        time.sleep(0.02)
+    assert w.tabs.currentIndex() == 0 and w.all_grid.rowCount() == 3
+    # Korrektur lernen, neu erkennen -> kommt von selbst
+    assert not w.btn_learn.isEnabled()
+    w.inputs["Lieferant"].setCurrentText("Heizung Muster")
+    w._edited("Lieferant")
+    w.inputs["Leistung"].setText("Heizungsservice")
+    w._edited("Leistung")
+    assert w.btn_learn.isEnabled()
+    w.learn_corrections()
+    assert "Gelernt" in w.log.toPlainText()
+    w.reanalyze()
+    d = s.docs[2]
+    assert d.values["Lieferant"] == "Heizung Muster" and d.values["Leistung"] == "Heizungsservice"
+    assert not d.changed()
+    # Fenster merken und wiederherstellen; zu gross -> auf den Bildschirm anpassen
+    w.resize(w.minimumSizeHint().width(), 600)       # Testbildschirm ist nur 800x800 gross
+    w.move(10, 30)
+    w.split.setSizes([200, 300, 400])
+    app.processEvents()
+    sizes = w.split.sizes()
+    w.close()
+    w2 = MainWindow(use_ocr=False)
+    w2.show()
+    app.processEvents()
+    got = w2.split.sizes()
+    assert w2.height() == 600 and got[0] == sizes[0] and got[2] == sizes[2]   # Mitte nimmt den Rest
+    avail = QGuiApplication.primaryScreen().availableGeometry()
+    w2.resize(avail.width() + 800, avail.height() + 800)
+    w2.fit_to_screen()
+    assert w2.width() <= max(avail.width(), w2.minimumSizeHint().width()) and w2.height() <= avail.height()
+    assert w2.frameGeometry().top() >= avail.top() and w2.frameGeometry().left() >= avail.left()
+    w2.close()
