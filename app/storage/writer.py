@@ -49,8 +49,9 @@ class WriteResult:
 
 
 class Writer:
-    def __init__(self, root: str | Path | None = None):
+    def __init__(self, root: str | Path | None = None, local=None):
         self.root = Path(root) if root else None   # Standard-Ablage; file(root=...) fuer andere
+        self.local = local                         # Datei -> lokale Kopie (Netzlaufwerk), siehe localcache
         self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.protocol = protocols_dir() / f"ablage_{self.stamp}.csv"
         self._done = self._already_filed()
@@ -76,8 +77,12 @@ class Writer:
 
     def _sha_of(self, source: Path) -> str:
         if source not in self._source_sha:
-            self._source_sha[source] = file_sha256(source)
+            self._source_sha[source] = file_sha256(self.read_path(source))
         return self._source_sha[source]
+
+    def read_path(self, source: Path) -> Path:
+        """Zum Lesen: lokale Kopie (Netzlaufwerk), sonst das Original. Protokolliert wird das Original."""
+        return self.local(Path(source)) if self.local else Path(source)
 
     # ------------------------------------------------------------ ablegen
     def file(self, source: Path, page_from: int, page_to: int, folder: list[str], filename: str,
@@ -96,7 +101,7 @@ class Writer:
         if prev and Path(prev).exists():
             return WriteResult("bereits abgelegt", Path(prev), "gleiche Seiten dieser Datei schon abgelegt")
         target_dir = base.joinpath(*folder)
-        dup = find_duplicate(source, page_from, page_to, target_dir, filename)
+        dup = find_duplicate(self.read_path(source), page_from, page_to, target_dir, filename)
         if dup:
             self._log("duplikat", source, src_sha, pages, dup, "")
             return WriteResult("Duplikat", dup, "gleiches Dokument liegt schon in der Ablage")
@@ -107,7 +112,7 @@ class Writer:
             for d in created:
                 self._log("ordner angelegt", source, src_sha, pages, d, "")
             target = _free_name(target_dir / filename)
-            src = pymupdf.open(str(source))
+            src = pymupdf.open(str(self.read_path(source)))
             try:
                 out = pymupdf.open()
                 out.insert_pdf(src, from_page=page_from - 1, to_page=page_to - 1)
@@ -149,7 +154,7 @@ class Writer:
             target = _free_name(target_dir / filename)
             out = pymupdf.open()
             for src, a, b in parts:
-                with pymupdf.open(str(src)) as doc:
+                with pymupdf.open(str(self.read_path(Path(src)))) as doc:
                     out.insert_pdf(doc, from_page=a - 1, to_page=b - 1)
             out.save(str(target), garbage=3, deflate=True)
             out.close()

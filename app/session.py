@@ -9,6 +9,8 @@ Zielordner und Dateiname werden danach neu berechnet. Ablegen und Rueckgaengig w
 """
 from __future__ import annotations
 
+import copy
+import itertools
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +54,9 @@ class Part:
         return self.page_to - self.page_from + 1
 
 
+_UID = itertools.count(1)
+
+
 @dataclass
 class Doc:
     parts: list[Part]
@@ -67,6 +72,7 @@ class Doc:
     path: Path | None = None
     xml: Path | None = None
     tables: dict = field(default_factory=dict)   # {(pdf, seite): Table} - in der Oberflaeche bearbeitet
+    uid: int = field(default_factory=lambda: next(_UID))   # bleibt bei Kopien fuer Rueckgaengig gleich
 
     @property
     def filed(self) -> bool:
@@ -126,6 +132,10 @@ class Session:
         self.last_protocol: Path | None = None
         self.learned: list[str] = []
         self._words: dict[tuple[Path, int], list] = {}
+        from app.pdf.localcache import LocalCopies
+        self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
+        self.local.cleanup()
+        self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -148,9 +158,16 @@ class Session:
         return sorted(pdfs, key=natural_key)
 
     # ------------------------------------------------------------ Erkennen
-    def analyze_pdf(self, pdf: Path) -> list[Doc]:
-        """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an)."""
-        pages = read_pdf(pdf, self.settings, use_ocr=self.use_ocr)
+    def local_path(self, pdf: Path) -> Path:
+        """Datei zum Lesen (lokale Kopie bei Netzlaufwerk)."""
+        return self.local.get(pdf)
+
+    def analyze_pdf(self, pdf: Path, progress=None) -> list[Doc]:
+        """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an).
+
+        progress(seite, seiten) nach jeder gelesenen Seite.
+        """
+        pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
         self.pages[pdf] = pages
         out = []
         for i, seg in enumerate(propose_segments(pages, self.settings.eigene_namen), 1):
@@ -180,6 +197,8 @@ class Session:
         """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
         virt, n = [], 0
         for p in parts:
+            if p.pdf not in self.pages:               # z. B. nach Profilwechsel: Datei noch einmal lesen
+                self.pages[p.pdf] = read_pdf(self.local_path(p.pdf), self.settings, use_ocr=self.use_ocr)
             for no in range(p.page_from, p.page_to + 1):
                 n += 1
                 src = self.pages[p.pdf][no - 1]
@@ -231,10 +250,83 @@ class Session:
     def category_names(self) -> list[str]:
         return sorted(self.categories, key=str.casefold)
 
+    # ------------------------------------------------------------ Rueckgaengig (alle Aktionen)
+    UNDO_FILES = ("gelernt.json", "lieferanten.json", "tabellen_vorlagen.json", "dokumenttypen.json")
+    UNDO_MAX = 100
+
+    @staticmethod
+    def _snap(d: Doc) -> Doc:
+        c = copy.copy(d)
+        c.values, c.detected, c.confidence = dict(d.values), dict(d.detected), dict(d.confidence)
+        c.parts = [Part(p.pdf, p.page_from, p.page_to) for p in d.parts]
+        c.tables = {k: copy.deepcopy(t) for k, t in d.tables.items()}
+        return c
+
+    def checkpoint(self, label: str, kind: str = "zustand") -> None:
+        """Zustand vor einer Aktion merken (Liste, Werte, Positionen, gelernte Dateien)."""
+        from app.settings import data_dir
+        files = {}
+        for name in self.UNDO_FILES:
+            p = data_dir() / name
+            try:
+                files[name] = p.read_text(encoding="utf-8") if p.exists() else None
+            except OSError:
+                pass
+        self.undo_stack.append({"label": label, "kind": kind, "docs": [self._snap(d) for d in self.docs],
+                                "files": files, "protocol": None})
+        del self.undo_stack[:-self.UNDO_MAX]
+
+    def undo_label(self) -> str:
+        return self.undo_stack[-1]["label"] if self.undo_stack else ""
+
+    def undo(self, ask=None) -> list[str]:
+        """Letzte Aktion rueckgaengig machen. Beim Ablegen: Dateien loeschen, Originale zurueckholen."""
+        from app.settings import data_dir
+        if not self.undo_stack:
+            return ["Nichts rückgängig zu machen."]
+        e = self.undo_stack.pop()
+        msgs = [f"Rückgängig: {e['label']}"]
+        still_filed: dict[int, Doc] = {}
+        if e["kind"] == "ablage":
+            if e["protocol"] and Path(e["protocol"]).exists():
+                msgs += undo(Path(e["protocol"]), ask=ask)
+            # was nicht zurueckgenommen werden konnte (z. B. Datei geoeffnet), bleibt abgelegt
+            still_filed = {d.uid: d for d in self.docs if d.filed and d.path and d.path.exists()}
+            self.last_protocol = next((x["protocol"] for x in reversed(self.undo_stack)
+                                       if x["kind"] == "ablage" and x["protocol"]), None)
+        else:
+            for name, content in e["files"].items():
+                p = data_dir() / name
+                try:
+                    cur = p.read_text(encoding="utf-8") if p.exists() else None
+                    if cur != content:
+                        if content is None:
+                            p.unlink()
+                        else:
+                            p.write_text(content, encoding="utf-8")
+                except OSError:
+                    pass
+            self.doctypes = load_doctypes()
+            self.supplier_settings = load_supplier_settings()
+            self.aliases = supplier_aliases(self.supplier_settings)
+        self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
+        from app.storage.naming import FS
+        FS.clear()
+        self.replan()
+        return msgs
+
+    def set_checked(self, i: int, on: bool) -> None:
+        d = self.docs[i]
+        if d.filed or d.checked == on:
+            return
+        self.checkpoint("Abhaken" if on else "Haken entfernen")
+        d.checked = on
+
     def set_value(self, i: int, key: str, value: str) -> None:
         d = self.docs[i]
-        if d.filed or d.values.get(key, "") == value:
+        if d.filed or d.values.get(key, "") == value.strip():
             return
+        self.checkpoint(f"{key} ändern")
         if key == "Typ" and value.strip() and value.strip() not in self.doctypes:
             from app.recognition.doctype import add_doctype
             if add_doctype(value):                     # neuer Typ: dauerhaft in dokumenttypen.json
@@ -250,6 +342,7 @@ class Session:
         prev, cur = self.docs[i - 1], self.docs[i]
         if prev.filed or cur.filed:
             raise ValueError("abgelegte Dokumente koennen nicht mehr zusammengefuehrt werden")
+        self.checkpoint("Zusammenführen")
         for p in cur.parts:
             last = prev.parts[-1]
             if last.pdf == p.pdf and last.page_to + 1 == p.page_from:
@@ -266,6 +359,8 @@ class Session:
         if not (0 <= i < len(self.docs)):
             raise IndexError(i)
         j = max(0, min(j, len(self.docs) - 1))
+        if i != j:
+            self.checkpoint("Verschieben")
         d = self.docs.pop(i)
         self.docs.insert(j, d)
         self.replan()
@@ -279,6 +374,8 @@ class Session:
         pdf = self.docs[i].parts[0].pdf
         block = [k for k, d in enumerate(self.docs) if d.parts[0].pdf == pdf]
         a, b = block[0], block[-1]
+        if block == list(range(a, b + 1)) and (step < 0 < a or step > 0 and b < len(self.docs) - 1):
+            self.checkpoint("Datei verschieben")
         if block != list(range(a, b + 1)):           # Datei nicht zusammenhaengend: nur dieses Dokument
             return self.move(i, i + step)
         docs = self.docs
@@ -311,9 +408,10 @@ class Session:
         if d.filed or not 0 < at < len(pages):
             raise ValueError("Trennen nur innerhalb eines offenen Dokuments")
         front, back = self._parts_of(pages[:at]), self._parts_of(pages[at:])
+        new = self._doc_from_row(back, self._analyze_parts(back))     # zuerst: scheitert das, bleibt alles
+        self.checkpoint("Trennen")
         d.parts = front
         d.checked = False
-        new = self._doc_from_row(back, self._analyze_parts(back))
         for key in pages[at:]:
             if key in d.tables:
                 new.tables[key] = d.tables.pop(key)
@@ -334,7 +432,9 @@ class Session:
         """Werte des Dokuments aus dem Text neu erkennen (verwirft Korrekturen)."""
         d = self.docs[i]
         new = self._doc_from_row(d.parts, self._analyze_parts(d.parts))
+        self.checkpoint("Neu erkennen")
         new.tables = d.tables
+        new.uid = d.uid
         self.docs[i] = new
         self.replan()
 
@@ -344,7 +444,7 @@ class Session:
         from app.pdf.tables import page_words
         key = (pdf, page_no)
         if key not in self._words:
-            self._words[key] = page_words(pdf, page_no, self.settings, self.use_ocr)
+            self._words[key] = page_words(self.local_path(pdf), page_no, self.settings, self.use_ocr)
         return self._words[key]
 
     def _slip_only(self, pdf: Path, no: int) -> bool:
@@ -432,7 +532,8 @@ class Session:
             return ["Nichts abzulegen (Dokumente zuerst abhaken)."]
         msgs = []
         missing = {r.ablage for r in self.profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()}
-        writer = Writer()
+        self.checkpoint("Ablegen", kind="ablage")
+        writer = Writer(local=self.local_path)
         for i in todo:
             d = self.docs[i]
             if not d.root or not d.target:
@@ -458,7 +559,11 @@ class Session:
                         + (f" -> {d.path}" if d.path else ""))
         if archive:
             msgs += self._archive(writer)
-        self.last_protocol = writer.protocol if writer.protocol.exists() else self.last_protocol
+        if writer.protocol.exists():
+            self.last_protocol = writer.protocol
+            self.undo_stack[-1]["protocol"] = writer.protocol
+        from app.storage.naming import FS
+        FS.clear()                                     # neue Ordner/Dateien in der Ablage
         self.replan()
         return msgs
 
@@ -469,6 +574,7 @@ class Session:
         """
         from app.recognition.learned import learn
         d = self.docs[i]
+        self.checkpoint("Korrekturen lernen")
         msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""))
         self.supplier_settings = load_supplier_settings()
         self.aliases = supplier_aliases(self.supplier_settings)
@@ -494,13 +600,15 @@ class Session:
         return msgs
 
     def undo_last(self, ask=None) -> list[str]:
-        if not self.last_protocol:
+        """Letztes Ablegen rueckgaengig machen (samt allem, was danach geaendert wurde)."""
+        if not any(e["kind"] == "ablage" for e in self.undo_stack):
             return ["In dieser Sitzung wurde noch nichts abgelegt."]
-        msgs = undo(self.last_protocol, ask=ask)
-        for d in self.docs:
-            if d.status == "abgelegt" and d.path and not d.path.exists():
-                d.status, d.path, d.xml, d.message = "offen", None, None, "rueckgaengig gemacht"
-        self.replan()
+        msgs: list[str] = []
+        while self.undo_stack:
+            kind = self.undo_stack[-1]["kind"]
+            msgs += self.undo(ask=ask)
+            if kind == "ablage":
+                break
         return msgs
 
 

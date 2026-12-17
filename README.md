@@ -35,7 +35,8 @@ Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--pr
 (Eingang einstellen: `python -m app.cli --profil NAME --einstellen eingang="C:\Scans"`). Ohne
 eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
 
-1. **Erkennen**: liest alle PDFs im Eingang. Die Liste steht in der Reihenfolge der Verarbeitung:
+1. **Erkennen**: liest alle PDFs im Eingang; unten rechts steht "Seite 5 von 30 aus Datei 1 von 2", der
+   Balken zaehlt alle Seiten aller Dateien. Die Liste steht in der Reihenfolge der Verarbeitung:
    Dateien nach Namen ("Scan 2" vor "Scan 10"), darin nach Seiten. Dokumente einer Datei haben die
    gleiche Hintergrundfarbe, so sieht man Blaetter, die in mehreren Scans erfasst wurden.
 2. Vorschau in der Mitte: alle Dokumente der Liste als ein Seitenstreifen, mit dem Mausrad scrollen -
@@ -61,7 +62,13 @@ eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
    Dokumente einer Datei als Block) - z. B. um zwei Blaetter aus nicht benachbarten Scans nebeneinander
    zu stellen und dann zusammenzufuehren.
 4. **✓ Geprueft – naechstes** (Strg+Enter) hakt ab; **Abgehakte ablegen** legt ab und archiviert
-   Originale, deren Dokumente alle abgelegt sind. **Rueckgaengig** nimmt das letzte Ablegen zurueck.
+   Originale, deren Dokumente alle abgelegt sind. Kann ein Dokument nicht gespeichert werden, zeigt eine
+   Meldung den betroffenen Ordner, den Grund und wo man es korrigiert (meist Datei > Profile verwalten >
+   Empfaenger > Ablage).
+   **Rueckgaengig** (Strg+Z, Tooltip nennt die Aktion) nimmt Schritt fuer Schritt alles zurueck: Werte,
+   Abhaken, Zusammenfuehren, Trennen, Verschieben, Neu erkennen, Korrekturen lernen (gelernt.json usw.),
+   Aenderungen an Positionen (Bereich, Spalten, Rollen, Zeilen, Zellen, Vorlage) und das Ablegen (Dateien
+   loeschen, Originale aus dem Archiv zurueck).
 5. Schalter **XML neben PDF speichern**: beim Ablegen eine .xml-Datei mit gleichem Namen neben das PDF
    (siehe "Angaben als XML").
 6. **Korrekturen lernen** (Knopf rechts, aktiv sobald etwas geaendert ist): merkt die Aenderungen fuer
@@ -105,6 +112,11 @@ mit Seitennummer. Je Seite steht, woher die Tabelle kommt (von Hand, Vorlage, au
 Zahlschein). *Seite ohne Tabelle* verwirft eine falsch erkannte Tabelle (*Automatisch erkennen*
 holt sie zurueck). *Alle kopieren* legt alle Positionen in die Zwischenablage. Summenkontrolle: die Summe
 der Spalte mit Rolle *Betrag* wird mit dem Betrag des Dokuments verglichen (Differenz z. B. MwSt).
+
+Netzlaufwerke: PDFs auf einem Netzlaufwerk (N:\, \\server\...) werden beim Erkennen einmal lokal
+kopiert (`%APPDATA%\rechnungs-sortierer\cache`, alte Kopien nach 7 Tagen geloescht); Vorschau, Positionen
+und Ablegen lesen die Kopie. Massgeblich bleibt das Original (Protokoll, Archiv, Rueckgaengig). Auch die
+Ordner der Ablage werden zwischengespeichert, statt bei jeder Aenderung neu gelesen.
 
 Geschwindigkeit: Seitenbilder des aktuellen und der naechsten Dokumente werden im Hintergrund vorgeladen
 (auch die Woerter fuer Positionen und *aus PDF*); Positionen werden nur gelesen, wenn der Reiter offen ist.

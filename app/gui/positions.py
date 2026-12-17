@@ -12,12 +12,29 @@ from app.pdf.tables import (ROLES, Table, auto_table, carry_layout, delete_templ
                             load_templates, page_words, save_template, table_for)
 
 
+def _edit(label: str):
+    """Bearbeitung durch den Benutzer: vorher 'beforeEdit' melden (fuer Rueckgaengig), nur einmal je Aktion."""
+    def deco(fn):
+        def wrapper(self, *a, **k):
+            if self._edit_depth == 0:
+                self.beforeEdit.emit(label)
+            self._edit_depth += 1
+            try:
+                return fn(self, *a, **k)
+            finally:
+                self._edit_depth -= 1
+        wrapper.__name__ = fn.__name__
+        return wrapper
+    return deco
+
+
 class PositionsPanel(QWidget):
     """Arbeitet mit der PageView zusammen: Bereich/Linien dort, Ergebnis hier im Raster."""
 
     tableChanged = Signal()           # Bereich/Grenzen fuer die Vorschau neu zeichnen
     modeChanged = Signal(str)         # 'none' | 'area' | 'columns'
     message = Signal(str)
+    beforeEdit = Signal(str)          # vor jeder Aenderung durch den Benutzer (Rueckgaengig)
 
     def __init__(self, settings, use_ocr: bool = True, parent=None, words_provider=None):
         super().__init__(parent)
@@ -28,6 +45,7 @@ class PositionsPanel(QWidget):
         self.supplier = ""
         self._cache: dict[tuple[Path, int], list] = {}
         self._loaded: tuple[Path, int] | None = None
+        self._edit_depth = 0
 
         self.source = QLabel("")
         self.btn_auto = QPushButton("Automatisch")
@@ -112,6 +130,14 @@ class PositionsPanel(QWidget):
         self.btn_del.clicked.connect(self.delete)
 
     # ------------------------------------------------------------ Laden
+    def show_table(self, pdf: Path, page_no: int, supplier: str, table: Table | None) -> None:
+        """Gespeicherte (von Hand bearbeitete) Tabelle eines Dokuments anzeigen."""
+        self.set_supplier(supplier)
+        self._loaded = (pdf, page_no)
+        self.words = self.words_for(pdf, page_no)
+        self.table = table
+        self._show()
+
     def words_for(self, pdf: Path, page_no: int) -> list:
         if self.words_provider:
             return self.words_provider(pdf, page_no)
@@ -141,11 +167,13 @@ class PositionsPanel(QWidget):
             self.table = table_for(self.words, self.supplier)
         self._show()
 
+    @_edit("Positionen automatisch")
     def auto(self) -> None:
         self.table = auto_table(self.words)
         self._show()
 
     # ------------------------------------------------------------ Aenderungen aus der Vorschau
+    @_edit("Tabellenbereich")
     def set_area(self, area: tuple) -> None:
         self._warn_rows()
         bounds = self.table.bounds if self.table else None
@@ -165,6 +193,7 @@ class PositionsPanel(QWidget):
             self.message.emit("Hinweis: Zeilen wurden aus dem PDF neu gelesen - Zeilenkorrekturen bitte erst "
                               "nach den Spalten machen.")
 
+    @_edit("Spaltengrenzen")
     def set_bounds(self, bounds: list[float]) -> None:
         if not self.table:
             return
@@ -249,6 +278,7 @@ class PositionsPanel(QWidget):
         """Korrektur im Raster sofort in die Tabelle uebernehmen (gilt fuer Kopieren und XML)."""
         if self._filling or not self.table or it.row() < 1:
             return
+        self.beforeEdit.emit("Zelle ändern")
         k = self._col(it.column())
         r = self.table.rows[it.row() - 1]
         while len(r) <= k:
@@ -263,6 +293,7 @@ class PositionsPanel(QWidget):
         order = getattr(self, "_order", None) or list(range(len(self.table.header)))
         return order[j] if 0 <= j < len(order) else j
 
+    @_edit("Spalte einfügen")
     def insert_column(self, at: int, name: str = "") -> None:
         """Leere Spalte an Anzeige-Position at einfuegen (z. B. fuer Kostenstelle, Notiz)."""
         if not self.table:
@@ -276,6 +307,7 @@ class PositionsPanel(QWidget):
         self.table.source = "von Hand"
         self._show()
 
+    @_edit("Spalte umbenennen")
     def rename_column(self, k: int, name: str = "") -> None:
         if not name:
             from PySide6.QtWidgets import QInputDialog
@@ -286,6 +318,7 @@ class PositionsPanel(QWidget):
         self.table.source = "von Hand"
         self._show()
 
+    @_edit("Spalte löschen")
     def delete_column(self, k: int) -> None:
         """Von Hand eingefuegte Spalte entfernen (PDF-Spalten: 'ignorieren')."""
         t = self.table
@@ -303,6 +336,7 @@ class PositionsPanel(QWidget):
         t.source = "von Hand"
         self._show()
 
+    @_edit("Spalte verschieben")
     def _column_moved(self, logical: int, old_visual: int, new_visual: int) -> None:
         """Spalte im Raster per Ziehen verschoben -> Reihenfolge der Tabelle (gilt fuer Kopieren/XML)."""
         if not self.table:
@@ -311,6 +345,7 @@ class PositionsPanel(QWidget):
         self.table.source = "von Hand"
         self._show()
 
+    @_edit("Positionsbeginn")
     def _anchor_chosen(self, idx: int) -> None:
         if not self.table:
             return
@@ -322,10 +357,12 @@ class PositionsPanel(QWidget):
         self.table.source = "von Hand"
         self._show()
 
+    @_edit("Zeile löschen")
     def delete_row(self, i: int) -> None:
         del self.table.rows[i]
         self._edited_rows()
 
+    @_edit("Zeilen zusammenführen")
     def merge_row_up(self, i: int) -> None:
         """Zeile i an die Zeile darueber anhaengen (umgebrochene Position)."""
         if i <= 0:
@@ -335,10 +372,12 @@ class PositionsPanel(QWidget):
         del self.table.rows[i]
         self._edited_rows()
 
+    @_edit("Zeile einfügen")
     def insert_row(self, i: int) -> None:
         self.table.rows.insert(i, [""] * len(self.table.header))
         self._edited_rows()
 
+    @_edit("Zeile teilen")
     def split_row(self, i: int) -> None:
         """Zeile in zwei teilen: in jeder Zelle wandert die zweite Haelfte der Woerter nach unten."""
         row = self.table.rows[i]
@@ -351,6 +390,7 @@ class PositionsPanel(QWidget):
         self.table.rows[i:i + 1] = [top, bottom]
         self._edited_rows()
 
+    @_edit("Spalten zusammenführen")
     def merge_columns(self, k: int) -> None:
         """Spalte k mit der rechten Nachbarspalte im PDF zusammenfuehren (Grenze dazwischen entfernen)."""
         if not self.table or k < 0 or k >= len(self.table.bounds) or k + 1 >= self.table.pdf_cols():
@@ -401,6 +441,7 @@ class PositionsPanel(QWidget):
         c.setEnabled(pdf)
         m.exec(self.grid.horizontalHeader().mapToGlobal(pos))
 
+    @_edit("Spaltenrolle")
     def _set_role(self, k: int, idx: int) -> None:
         if self.table:
             self.table.roles[k] = ROLES[idx]

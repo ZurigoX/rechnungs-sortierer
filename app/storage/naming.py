@@ -163,6 +163,43 @@ def match_type_folder(name: str, existing: list[str]) -> str | None:
     return None
 
 
+class FsCache:
+    """Zwischenspeicher fuer Ordnerlisten und Existenz-Pruefungen der Ablage.
+
+    Auf Netzlaufwerken ist jeder Zugriff langsam; beim Neuberechnen aller Ziele (nach jeder Aenderung)
+    wuerde sonst jedes Mal die Ablage neu gelesen. Eintraege gelten 'ttl' Sekunden; nach dem Ablegen
+    wird der Speicher geleert.
+    """
+
+    def __init__(self, ttl: float = 120.0):
+        self.ttl = ttl
+        self._d: dict[tuple[str, str], tuple[float, object]] = {}
+
+    def get(self, kind: str, path: Path, fn):
+        import time
+        key = (kind, str(path))
+        hit = self._d.get(key)
+        now = time.monotonic()
+        if hit and now - hit[0] < self.ttl:
+            return hit[1]
+        val = fn()
+        self._d[key] = (now, val)
+        return val
+
+    def clear(self) -> None:
+        self._d.clear()
+
+
+FS = FsCache()
+
+
+def _listdir(path: Path) -> list[str]:
+    try:
+        return [d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")]
+    except OSError:
+        return []
+
+
 class NamePlanner:
     """Verhindert gleiche Zielnamen und nutzt bestehende Ordner der Ablage."""
 
@@ -178,12 +215,11 @@ class NamePlanner:
         self.suppliers = {_folder_key(k): v for k, v in (suppliers or {}).items() if isinstance(v, dict)}
 
     def _subdirs(self, path: Path) -> list[str]:
-        if path not in self._dirs:
-            try:
-                self._dirs[path] = [d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")]
-            except OSError:
-                self._dirs[path] = []
-        return self._dirs[path]
+        return FS.get("dirs", path, lambda: _listdir(path))
+
+    @staticmethod
+    def _is_dir(path: Path) -> bool:
+        return FS.get("isdir", path, path.is_dir)
 
     def _keep_type_folder(self, target: Target) -> bool:
         """Typ-Unterordner nur, wenn fuer diesen Lieferanten so bestimmt."""
@@ -197,7 +233,7 @@ class NamePlanner:
         # auto: hat der Lieferanten-Ordner schon Unterordner, die nach einem Dokumenttyp heissen?
         cur = self.root
         for part in target.folder[:target.type_part]:
-            hit = match_folder(part, self._subdirs(cur)) if cur.is_dir() else None
+            hit = match_folder(part, self._subdirs(cur)) if self._is_dir(cur) else None
             if not hit:
                 return False
             cur = cur / hit
@@ -217,7 +253,7 @@ class NamePlanner:
             target.new_folders = None          # ohne Ablage: unbekannt, ob der Ordner existiert
             return target
         cur, parts, new = self.root, [], []
-        exists = self.root.is_dir()
+        exists = self._is_dir(self.root)
         for i, part in enumerate(target.folder):
             matcher = match_type_folder if i == type_idx else match_folder
             hit = matcher(part, self._subdirs(cur)) if exists else None
@@ -235,7 +271,10 @@ class NamePlanner:
     def _exists(self, rel: str) -> bool:
         if rel.lower() in self.used:
             return True
-        return bool(self.root) and (self.root / Path(*PureWindowsPath(rel).parts)).exists()
+        if not self.root:
+            return False
+        p = self.root / Path(*PureWindowsPath(rel).parts)
+        return FS.get("exists", p, p.exists)
 
     def reserve(self, target: Target) -> Target:
         self.resolve_folders(target)

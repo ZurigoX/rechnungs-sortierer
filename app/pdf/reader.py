@@ -71,7 +71,8 @@ def _join_spaced(line: str) -> str:
 
 
 def read_pdf(path: str | Path, settings: Settings | None = None,
-             use_ocr: bool = True) -> list[PageContent]:
+             use_ocr: bool = True, progress=None) -> list[PageContent]:
+    """Text aller Seiten (bei Bedarf per Texterkennung). progress(seite, seiten) nach jeder Seite."""
     settings = settings or Settings.load()
     try:
         doc = fitz.open(str(path))
@@ -81,7 +82,10 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         raise PdfProblem("PDF ist passwortgeschuetzt")
 
     pages: list[PageContent] = []
+    total = doc.page_count
     for page in doc:
+        if progress:
+            progress(len(pages), total)          # Seite len(pages)+1 wird jetzt gelesen
         text = page_text_by_lines(page)
         if len(text.strip()) >= settings.min_text_chars:
             pages.append(PageContent(page.number + 1, text, "text"))
@@ -99,4 +103,6 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         except OcrUnavailable:
             pages.append(PageContent(page.number + 1, text, "ocr_failed"))
     doc.close()
+    if progress:
+        progress(total, total)
     return pages

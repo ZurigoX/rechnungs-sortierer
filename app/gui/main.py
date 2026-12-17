@@ -147,7 +147,7 @@ class DocModel(QAbstractTableModel):
             d = self.s.docs[index.row()]
             if d.filed:
                 return False
-            d.checked = Qt.CheckState(value) == Qt.CheckState.Checked
+            self.s.set_checked(index.row(), Qt.CheckState(value) == Qt.CheckState.Checked)
             self.dataChanged.emit(index, index)
             self.checkedChanged.emit()
             return True
@@ -208,22 +208,41 @@ class ListDelegate(QStyledItemDelegate):
 class AnalyzeThread(QThread):
     fileDone = Signal(list, int, int, str)
     fileFailed = Signal(str, str)
+    pageProgress = Signal(int, int, int, int, int, int, str)   # Seite, Seiten, Datei, Dateien, gesamt fertig, gesamt, Name
+    status = Signal(str)
 
     def __init__(self, session: Session, pdfs: list[Path]):
         super().__init__()
         self.session, self.pdfs, self.stop = session, pdfs, False
 
     def run(self) -> None:
+        import pymupdf
+        n = len(self.pdfs)
+        counts = []
+        for k, pdf in enumerate(self.pdfs, 1):
+            if self.session.local._is_remote(pdf):
+                self.status.emit(f"Datei {k} von {n} wird vom Netzlaufwerk geholt: {pdf.name}")
+            try:
+                with pymupdf.open(str(self.session.local_path(pdf))) as d:
+                    counts.append(d.page_count)
+            except Exception:
+                counts.append(1)
+        total, done = sum(counts), 0
         for k, pdf in enumerate(self.pdfs, 1):
             if self.stop:
                 break
+            pages = counts[k - 1]
+
+            def prog(i, _total, k=k, base=done, pages=pages, name=pdf.name):
+                self.pageProgress.emit(min(i + 1, pages), pages, k, n, base + i, total, name)
             try:
-                docs = self.session.analyze_pdf(pdf)
+                docs = self.session.analyze_pdf(pdf, progress=prog)
                 self.fileDone.emit(docs, k, len(self.pdfs), pdf.name)
             except PdfProblem as e:
                 self.fileFailed.emit(pdf.name, str(e))
             except Exception as e:  # eine kaputte Datei darf den Lauf nicht beenden
                 self.fileFailed.emit(pdf.name, f"{type(e).__name__}: {e}")
+            done += pages
 
 
 # ---------------------------------------------------------------- Hauptfenster
@@ -242,7 +261,8 @@ class MainWindow(QMainWindow):
         self.model = DocModel(self.session)
         self.images = ImageCache(60)
         self._docs = DocCache()
-        self.preloader = Preloader(self.images, lambda pdf, no: self.session.words_for(pdf, no))
+        self.preloader = Preloader(self.images, lambda pdf, no: self.session.words_for(pdf, no),
+                                   lambda pdf: self.session.local_path(pdf))
         self.preloader.start()
         self._build()
         self._load_profile_combo()
@@ -282,9 +302,12 @@ class MainWindow(QMainWindow):
         m_file.addSeparator()
         m_file.addAction("Beenden", self.close)
         tb.insertAction(self.act_open, self.act_profiles)
+        self.lbl_progress = QLabel()
+        self.lbl_progress.hide()
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
         self.progress.hide()
+        self.statusBar().addPermanentWidget(self.lbl_progress)
         self.statusBar().addPermanentWidget(self.progress)
 
         # Liste
@@ -329,6 +352,7 @@ class MainWindow(QMainWindow):
         # Vorschau
         self.view = PageView()
         self.view.image_provider = self._image
+        self.view.path_mapper = lambda pdf: self.session.local_path(pdf)
         self.lbl_page = QLabel()
         from PySide6.QtWidgets import QSizePolicy
         self.lbl_page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # kleine Bildschirme
@@ -481,6 +505,9 @@ class MainWindow(QMainWindow):
         self.act_run.triggered.connect(self.run)
         self.act_file.triggered.connect(self.file_checked)
         self.act_undo.triggered.connect(self.undo)
+        self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.positions.beforeEdit.connect(lambda label: self.session.checkpoint(label))
+        self.positions.tableChanged.connect(self._update_undo)
         self.cb_profile.activated.connect(self._profile_changed)
         self.table.selectionModel().currentRowChanged.connect(lambda cur, _prev: self.show_doc(cur.row()))
         self.btn_prev.clicked.connect(lambda: self.view.goto(self.view.current - 1))
@@ -581,7 +608,7 @@ class MainWindow(QMainWindow):
     def _image(self, pdf: Path, no: int):
         img = self.images.get((pdf, no))
         if img is None:
-            img = render_image(self._docs.get(pdf), no)
+            img = render_image(self._docs.get(self.session.local_path(pdf)), no)
             self.images.put((pdf, no), img)
         return img
 
@@ -615,7 +642,7 @@ class MainWindow(QMainWindow):
             row = self.current()
             if row >= 0:
                 d = self.session.docs[row]
-                self.positions.load(*d.pages[self.page_index], d.values.get("Lieferant", ""))
+                self._load_positions()
                 self._refresh_summary()
         self._sync_table_overlay()
 
@@ -657,10 +684,28 @@ class MainWindow(QMainWindow):
         for k in range(len(cols)):
             self.all_grid.setColumnWidth(k, min(self.all_grid.columnWidth(k), 260))
 
+    def _load_positions(self, force: bool = False) -> None:
+        """Positionen der angezeigten Seite: von Hand bearbeitete Tabelle des Dokuments, sonst Vorlage/automatisch."""
+        row = self.current()
+        if row < 0 or row >= len(self.session.docs):
+            return
+        d = self.session.docs[row]
+        if not d.pages:
+            return
+        key = d.pages[min(max(self.page_index, 0), len(d.pages) - 1)]
+        sup = d.values.get("Lieferant", "")
+        if key in d.tables:                       # gespeichert: von Hand bearbeitet oder 'ohne Tabelle'
+            self.positions.show_table(*key, sup, d.tables[key])
+        else:
+            self.positions.load(*key, sup, force=force or self.positions._loaded == key
+                                and self.positions.table is not None and self.positions.table.source == "von Hand")
+        self._sync_table_overlay()
+
     def no_table_here(self) -> None:
         row = self.current()
         if row < 0:
             return
+        self.session.checkpoint("Seite ohne Tabelle")
         key = self.session.docs[row].pages[self.page_index]       # angezeigte Seite
         self.session.docs[row].tables[key] = None
         if self.positions._loaded == key:
@@ -686,7 +731,7 @@ class MainWindow(QMainWindow):
         """Von Hand angepasste Tabelle beim Dokument merken (gilt fuer XML); sonst wird beim Ablegen
         mit dem dann gewaehlten Lieferanten (Vorlage) bzw. automatisch neu erkannt."""
         row, t, key = self.current(), self.positions.table, self.positions._loaded
-        if row < 0 or not key:
+        if row < 0 or not key or key not in self.session.docs[row].pages:
             return
         tables = self.session.docs[row].tables
         if t is not None and t.source == "von Hand":
@@ -708,15 +753,26 @@ class MainWindow(QMainWindow):
         self.say("XML-Dateien werden beim Ablegen " + ("mitgespeichert." if on else "nicht mehr gespeichert."))
 
     # ------------------------------------------------------------ Profile, Export, Import
+    def _stop_thread(self) -> None:
+        """Laufendes Erkennen beenden (z. B. vor einem Profilwechsel)."""
+        if self.thread and self.thread.isRunning():
+            self.thread.stop = True
+            self.thread.wait(60000)
+            QApplication.processEvents()
+        self.progress.hide()
+        self.lbl_progress.hide()
+        self.act_run.setText("Erkennen")
+
     def _reload_session(self, profile: str | None) -> None:
         """Einstellungen neu laden; die aktuelle Liste (Korrekturen) bleibt erhalten."""
+        self._stop_thread()
         old = self.session
         try:
             new = Session(profile=profile or None, use_ocr=self.use_ocr, ablage=self.ablage)
         except KeyError:
             new = Session(use_ocr=self.use_ocr, ablage=self.ablage)
         new.docs, new.pages, new._words = old.docs, old.pages, old._words
-        new.last_protocol = old.last_protocol
+        new.last_protocol, new.undo_stack, new.local = old.last_protocol, old.undo_stack, old.local
         same_input = Path(old.profile.eingang or ".") == Path(new.profile.eingang or ".")
         if old.input_dir and new.profile.name == old.profile.name and same_input:
             new.input_dir = old.input_dir             # z. B. per 'Ordner wählen' gewaehlter Eingang bleibt
@@ -814,6 +870,7 @@ class MainWindow(QMainWindow):
                 self, "Profil wechseln", "Die aktuelle Liste wird geleert. Weiter?") != QMessageBox.StandardButton.Yes:
             self.cb_profile.setCurrentText(self.session.profile.name)
             return
+        self._stop_thread()
         self.session = Session(profile=name, use_ocr=self.use_ocr, ablage=self.ablage)
         self.model.s = self.session
         self.model.refresh()
@@ -833,6 +890,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Rechnungs-Sortierer – {prof} – {len(docs)} Dokumente, "
                             f"{n_chk} abgehakt, {n_filed} abgelegt")
         self.act_file.setText(f"Abgehakte ablegen ({n_chk})")
+        self._update_undo()
 
     # ------------------------------------------------------------ Erkennen
     def choose_folder(self) -> None:
@@ -867,12 +925,16 @@ class MainWindow(QMainWindow):
             return
         self.lbl_input.setText(f"  Eingang: {s.input_dir}")
         self.say(f"Erkenne {len(pdfs)} Datei(en) aus {s.input_dir} (Reihenfolge nach Dateinamen)…")
-        self.progress.setRange(0, len(pdfs))
+        self.progress.setRange(0, 0)                   # bis die Seiten gezaehlt sind: laufender Balken
         self.progress.setValue(0)
         self.progress.show()
+        self.lbl_progress.setText("Seiten werden gezählt …")
+        self.lbl_progress.show()
         self.act_run.setText("Abbrechen")
         self.thread = AnalyzeThread(s, pdfs)
         self.thread.fileDone.connect(self._file_done)
+        self.thread.pageProgress.connect(self._page_progress)
+        self.thread.status.connect(self.lbl_progress.setText)
         self.thread.fileFailed.connect(lambda name, err: self.say(f"FEHLER {name}: {err}"))
         self.thread.finished.connect(self._run_finished)
         self.thread.start()
@@ -892,18 +954,29 @@ class MainWindow(QMainWindow):
             self.say("Kein Eingangsordner eingestellt - 'Ordner wählen…' und dann 'Erkennen', oder dauerhaft: "
                      "python -m app.cli --profil NAME --einstellen eingang=\"C:\\...\"")
 
+    def _page_progress(self, page: int, pages: int, k: int, n: int, done: int, total: int, name: str) -> None:
+        if self.sender() is not self.thread:
+            return
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(done)
+        self.lbl_progress.setText(f"Seite {page} von {pages} aus Datei {k} von {n}")
+        self.lbl_progress.setToolTip(name)
+
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
+        if self.sender() is not self.thread or self.thread.session is not self.session:
+            return                                  # Lauf eines frueheren Profils: verwerfen
         first = len(self.session.docs) == 0
         self.model.append(docs)
         self.rebuild_preview()
-        self.progress.setValue(k)
-        self.statusBar().showMessage(f"{k}/{n}: {name}")
         if first and self.session.docs:
             self.table.selectRow(0)
         self._update_title()
 
     def _run_finished(self) -> None:
+        if self.sender() is not None and self.sender() is not self.thread:
+            return
         self.progress.hide()
+        self.lbl_progress.hide()
         self.act_run.setText("Erkennen")
         n = len(self.session.docs)
         unsure = sum(1 for d in self.session.docs if d.unsure())
@@ -1024,6 +1097,9 @@ class MainWindow(QMainWindow):
         if self._syncing or not (0 <= g < len(self._gp)):
             return
         row, k = self._gp[g]
+        if row >= len(self.session.docs) or k >= len(self.session.docs[row].pages):
+            self.rebuild_preview()                   # Vorschau passte nicht mehr zur Liste
+            return
         if row != self.current():
             self._syncing = True                 # Liste folgt der Vorschau
             try:
@@ -1040,11 +1116,7 @@ class MainWindow(QMainWindow):
         self.btn_next.setEnabled(g < len(self._gp) - 1)
         self.btn_split.setEnabled(not d.filed and k > 0)
         if self._pos_visible():                 # Positionen nur lesen, wenn der Reiter offen ist
-            excluded = (pdf, no) in d.tables and d.tables[(pdf, no)] is None
-            self.positions.load(pdf, no, d.values.get("Lieferant", ""))
-            if excluded:
-                self.positions.table = None
-                self.positions._show()
+            self._load_positions()
         else:
             self.positions.set_supplier(d.values.get("Lieferant", ""))
         self._refresh_summary()
@@ -1084,6 +1156,7 @@ class MainWindow(QMainWindow):
         if d.values.get(key, "") == val.strip():
             return
         self.session.set_value(row, key, val)
+        self._update_undo()
         self.btn_learn.setEnabled(bool(d.changed()))
         self.model.refresh()
         self.table.selectRow(row)
@@ -1095,9 +1168,7 @@ class MainWindow(QMainWindow):
         row = self.current()
         if row < 0:
             return
-        d = self.session.docs[row]
-        if not d.filed:
-            d.checked = True
+        self.session.set_checked(row, True)
         self.model.refresh()
         self._update_title()
         nxt = next((i for i in range(row + 1, len(self.session.docs)) if not self.session.docs[i].filed), row)
@@ -1116,6 +1187,7 @@ class MainWindow(QMainWindow):
         self.table.selectRow(row - 1)
         self.show_doc(row - 1)
         self.say("Zusammengeführt.")
+        self._update_undo()
 
     def split_here(self) -> None:
         row = self.current()
@@ -1130,6 +1202,7 @@ class MainWindow(QMainWindow):
         self.table.selectRow(row + 1)
         self.show_doc(row + 1)
         self.say("Getrennt; der hintere Teil wurde neu erkannt.")
+        self._update_undo()
 
     def split_at(self, gpage: int) -> None:
         row, k = self._gp[gpage]
@@ -1159,6 +1232,7 @@ class MainWindow(QMainWindow):
         self._after_move(new)
 
     def _after_move(self, new: int) -> None:
+        self._update_undo()
         self.model.refresh()
         self.page_index = 0
         self._start = []
@@ -1227,8 +1301,12 @@ class MainWindow(QMainWindow):
         if not n:
             self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
             return
+        before = {d.uid for d in self.session.docs if d.status == "Fehler"}
         msgs = self.session.file()
         self.say("\n".join(msgs))
+        failed = [d for d in self.session.docs if d.status == "Fehler" and (d.uid not in before or d.checked)]
+        if failed:
+            self._show_file_errors(failed)
         for line in self.session.learned:
             self.say("Gelernt: " + line)
         self.session.learned.clear()
@@ -1238,6 +1316,30 @@ class MainWindow(QMainWindow):
         row = self.current()
         if row >= 0:
             self.show_doc(row)
+
+    def _show_file_errors(self, failed: list) -> None:
+        """Nicht abgelegte Dokumente: betroffener Ordner, Grund und wo man es korrigiert."""
+        lines = []
+        for d in failed[:12]:
+            folder = d.root.joinpath(*d.target.folder) if d.root and d.target else None
+            rec = d.values.get("Empfaenger") or "?"
+            msg = d.message or ""
+            if "keine Ablage" in msg:
+                hint = (f"Für Empfänger '{rec}' ist keine Ablage eingestellt → Datei › Profile verwalten › "
+                        f"Profil '{self.session.profile.name}' › Empfänger '{rec}' › Ablage.")
+            elif "gibt es nicht" in msg:
+                hint = (f"Ordner anlegen oder Pfad ändern → Datei › Profile verwalten › Profil "
+                        f"'{self.session.profile.name}' › Empfänger '{rec}' › Ablage.")
+            elif "Permission" in msg or "Zugriff" in msg or "denied" in msg.lower():
+                hint = "Keine Schreibrechte im Ordner → Berechtigung prüfen oder eine andere Ablage wählen."
+            else:
+                hint = ("Ordner erreichbar? (Netzlaufwerk verbunden, Pfad richtig) → sonst unter Datei › Profile "
+                        "verwalten die Ablage ändern.")
+            lines.append(f"• {d.label}\n   Ordner: {folder or d.root or '(keiner)'}\n   Grund: {msg}\n   {hint}")
+        more = f"\n… und {len(failed) - 12} weitere" if len(failed) > 12 else ""
+        QMessageBox.warning(self, "Nicht abgelegt",
+                            f"{len(failed)} Dokument(e) konnten nicht gespeichert werden:\n\n"
+                            + "\n\n".join(lines) + more)
 
     def _ask(self, kind: str, path: Path) -> str:
         if kind == "gesperrt":
@@ -1256,15 +1358,37 @@ class MainWindow(QMainWindow):
         return ""
 
     def undo(self) -> None:
-        if not self.session.last_protocol:
-            self.say("In dieser Sitzung wurde noch nichts abgelegt.")
+        """Letzte Aktion rueckgaengig (Werte, Abhaken, Zusammenfuehren, Trennen, Verschieben, Positionen,
+        Lernen, Ablegen)."""
+        s = self.session
+        if not s.undo_stack:
+            self.say("Nichts rückgängig zu machen.")
             return
-        if QMessageBox.question(self, "Rückgängig", "Letztes Ablegen rückgängig machen?") \
-                != QMessageBox.StandardButton.Yes:
+        top = s.undo_stack[-1]
+        if top["kind"] == "ablage" and QMessageBox.question(
+                self, "Rückgängig", "Letztes Ablegen rückgängig machen? Abgelegte Dateien werden gelöscht und "
+                                    "die Originale aus dem Archiv zurückgeholt.") != QMessageBox.StandardButton.Yes:
             return
-        self.say("\n".join(self.session.undo_last(ask=self._ask)))
+        row, page = self.current(), max(self.page_index, 0)
+        self.say("\n".join(s.undo(ask=self._ask)))
         self.model.refresh()
+        self._start = []
+        self.rebuild_preview()
+        if s.docs:
+            row = min(max(row, 0), len(s.docs) - 1)
+            self.table.selectRow(row)
+            self.show_doc(row)
+            self.goto_page(min(page, len(s.docs[row].pages) - 1))
+            self._load_positions(force=True)
+        else:
+            self.show_doc(-1)
+        self._fill_choices()
         self._update_title()
+
+    def _update_undo(self) -> None:
+        label = self.session.undo_label()
+        self.act_undo.setEnabled(bool(label))
+        self.act_undo.setToolTip(f"Rückgängig: {label} (Strg+Z)" if label else "Nichts rückgängig zu machen")
 
     # ------------------------------------------------------------ Fenster merken
     @staticmethod

@@ -79,9 +79,10 @@ class Preloader(QThread):
 
     done = Signal(str, object, int)          # Art, Datei, Seite
 
-    def __init__(self, cache: ImageCache, words_for=None):
+    def __init__(self, cache: ImageCache, words_for=None, path_mapper=None):
         super().__init__()
         self.cache, self.words_for = cache, words_for
+        self.path_mapper = path_mapper            # pdf -> lokale Kopie (Netzlaufwerk)
         self._queue: list[tuple[str, Path, int]] = []
         self._cv = threading.Condition()
         self._stop = False
@@ -123,7 +124,8 @@ class Preloader(QThread):
                 if kind == "bild":
                     if (pdf, no) in self.cache:
                         continue
-                    self.cache.put((pdf, no), render_image(self._docs.get(pdf), no))
+                    src = self.path_mapper(pdf) if self.path_mapper else pdf
+                    self.cache.put((pdf, no), render_image(self._docs.get(src), no))
                 elif kind == "woerter" and self.words_for:
                     self.words_for(pdf, no)
                 self.done.emit(kind, pdf, no)

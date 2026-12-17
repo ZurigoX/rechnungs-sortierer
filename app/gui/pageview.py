@@ -60,6 +60,7 @@ class PageView(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setBackgroundBrush(QColor("#7a7f87"))
         self.image_provider = None        # (pdf, seite) -> QImage
+        self.path_mapper = None           # pdf -> lokale Kopie (Netzlaufwerk)
         self.pages: list[tuple[Path, int]] = []
         self._offs: list[float] = []      # y-Anfang jeder Seite in der Szene
         self._sizes: list[tuple[float, float]] = []
@@ -92,7 +93,7 @@ class PageView(QGraphicsView):
         self._offs, self._sizes, self._banner_y = [], [], []
         y, wmax = 0.0, 0.0
         for k, (pdf, no) in enumerate(self.pages):
-            w, h = page_size(pdf, no)
+            w, h = page_size(self.path_mapper(pdf) if self.path_mapper else pdf, no)
             wmax = max(wmax, w * SCALE)
             if k in starts:
                 self._banner_y.append((y, self.groups.index(starts[k])))
@@ -132,7 +133,10 @@ class PageView(QGraphicsView):
             return
         pdf, no = self.pages[k]
         img = self.image_provider(pdf, no) if self.image_provider else None
-        pix = QPixmap.fromImage(img) if img is not None else render_page(pdf, no)
+        if img is not None:
+            pix = QPixmap.fromImage(img)
+        else:
+            pix = render_page(self.path_mapper(pdf) if self.path_mapper else pdf, no)
         it = self.scene().addPixmap(pix)
         it.setPos(0, self._offs[k])
         it.setZValue(0)

@@ -2462,3 +2462,145 @@ def test_gui_export_app_and_profiles_reload(tmp_path, monkeypatch):
     w._reload_session("P")
     assert len(w.session.docs) == 3 and w.session.docs[0].values["Leistung"] == "Test"
     w.close()
+
+
+def test_session_split_robust_and_undo_all_actions(tmp_path, monkeypatch):
+    from app.session import Session
+    from app.settings import data_dir
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    labels = lambda: [d.label for d in s.docs]
+    start = labels()
+    # Trennen, obwohl die Seiten nicht mehr im Speicher sind (z. B. nach Profilwechsel) -> liest neu
+    s.pages.clear()
+    s.split(0, 1)
+    assert labels() == ["scan 1.pdf S.1", "scan 1.pdf S.2", "Scan 2.pdf S.1", "Scan 10.pdf S.1"]
+    # Rueckgaengig Schritt fuer Schritt
+    s2 = Session(use_ocr=False)
+    s2.analyze(s2.collect(src))
+    s2.set_value(1, "Leistung", "Halbtax")
+    s2.set_checked(1, True)
+    s2.move(2, 0)
+    s2.merge_with_previous(1)
+    s2.learn_doc(0)
+    assert (data_dir() / "gelernt.json").exists()
+    assert s2.undo_label() == "Korrekturen lernen"
+    s2.undo()
+    assert not (data_dir() / "gelernt.json").exists()          # Gelerntes wieder weg
+    s2.undo()                                                  # Zusammenfuehren
+    assert len(s2.docs) == 3
+    s2.undo()                                                  # Verschieben
+    assert [d.parts[0].pdf.name for d in s2.docs] == ["scan 1.pdf", "Scan 2.pdf", "Scan 10.pdf"]
+    s2.undo()                                                  # Abhaken
+    assert not s2.docs[1].checked and s2.docs[1].values["Leistung"] == "Halbtax"
+    s2.undo()                                                  # Wert
+    assert s2.docs[1].values["Leistung"] == "Halbtax-Abo" and not s2.undo_stack
+    # Ablegen und rueckgaengig ueber denselben Stapel
+    s2.set_checked(0, True)
+    s2.file()
+    assert s2.docs[0].status == "abgelegt" and s2.undo_label() == "Ablegen"
+    path = s2.docs[0].path
+    s2.undo()
+    assert not path.exists() and s2.docs[0].status == "offen" and s2.docs[0].checked
+    assert len(list(src.glob("*.pdf"))) == 3
+
+
+def test_split_failure_keeps_state(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    before = [d.label for d in s.docs]
+    def boom(parts):
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(s, "_analyze_parts", boom)
+    with pytest.raises(RuntimeError):
+        s.split(0, 1)
+    assert [d.label for d in s.docs] == before and not s.undo_stack
+
+
+def test_network_files_are_read_from_local_copy(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("RS_NETZ_TEST", str(src))               # Eingang gilt als Netzlaufwerk
+    s = Session(use_ocr=False)
+    pdfs = s.collect(src)
+    s.analyze(pdfs)
+    local = s.local_path(pdfs[1])
+    assert local != pdfs[1] and local.exists() and "cache" in str(local)
+    assert s.words_for(pdfs[1], 1)                             # liest die Kopie
+    s.set_checked(1, True)
+    s.file()
+    d = s.docs[1]
+    assert d.status == "abgelegt"
+    import csv as _csv
+    rows = list(_csv.DictReader(open(s.last_protocol, encoding="utf-8-sig"), delimiter=";"))
+    assert any(r["Quelle"] == str(pdfs[1]) for r in rows)      # Protokoll nennt das Original
+    assert not pdfs[1].exists()                                # Original archiviert (nicht die Kopie)
+
+
+def test_gui_page_progress_errors_and_undo(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import AnalyzeThread, MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    # Fortschritt je Seite: 'Seite x von y aus Datei k von n'
+    th = AnalyzeThread(w.session, w.session.collect(src))
+    seen = []
+    th.pageProgress.connect(lambda *a: seen.append(a))
+    th.run()
+    texts = [f"Seite {a[0]} von {a[1]} aus Datei {a[2]} von {a[3]}" for a in seen]
+    assert "Seite 1 von 2 aus Datei 1 von 3" in texts and "Seite 2 von 2 aus Datei 1 von 3" in texts
+    assert "Seite 1 von 1 aus Datei 3 von 3" in texts and seen[-1][4] == seen[-1][5] == 4
+    w.run(wait=True)
+    assert "Datei" in w.lbl_progress.text() or not w.lbl_progress.isVisible()
+    # Fehler beim Ablegen: Ablage verschwunden -> Meldung mit Ordner und Hinweis
+    import shutil
+    shutil.rmtree(abl)
+    w.session.set_checked(1, True)
+    w.file_checked()
+    assert warnings and "Profile verwalten" in warnings[0] and str(abl) in warnings[0]
+    # Rueckgaengig in der Oberflaeche: Haken, dann Wert
+    w.table.selectRow(2)
+    w.inputs["Leistung"].setText("Halbtax")
+    w._edited("Leistung")
+    assert "Leistung ändern" in w.act_undo.toolTip()
+    w.undo()
+    assert w.session.docs[2].values["Leistung"] == "Halbtax-Abo"
+    # Positionen bearbeiten -> rueckgaengig
+    w.close()
+
+
+def test_gui_positions_undo(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    _table_pdf(src / "Scan 3.pdf")
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(2)
+    app.processEvents()
+    w.tabs.setCurrentWidget(w.pos_tab)
+    app.processEvents()
+    p = w.positions
+    assert len(p.table.rows) == 3
+    p.delete_row(0)
+    assert len(p.table.rows) == 2 and "Zeile löschen" in w.act_undo.toolTip()
+    # anderes Dokument und zurueck: bearbeitete Tabelle bleibt
+    w.table.selectRow(1)
+    app.processEvents()
+    w.table.selectRow(2)
+    app.processEvents()
+    assert len(w.positions.table.rows) == 2
+    w.undo()
+    assert len(w.positions.table.rows) == 3
+    w.close()
