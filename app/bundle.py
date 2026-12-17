@@ -1,0 +1,97 @@
+"""Ganze App exportieren: Installationspaket fuer einen anderen Rechner - auf Wunsch mit allen Benutzerdaten.
+
+    python -m app.cli --app-export [ZIEL.zip]          (mit Daten)
+    python -m app.cli --app-export ZIEL.zip --ohne-daten
+    Oberflaeche: Datei > Ganze App exportieren…
+
+Das Paket entpacken, Installieren.bat doppelklicken. Liegt ein Datenpaket darin
+(rechnungs-sortierer-daten_*.zip), uebernimmt der Installer es automatisch.
+
+Inhalt:
+    Rechnungs-Sortierer-Installer/
+        Installieren.bat, LIESMICH.txt
+        installer/                 install.ps1, uninstall.ps1
+        programm/                  app/, requirements.txt, README.md, start_gui.bat, Daten_exportieren.bat
+        rechnungs-sortierer-daten_JJJJ-MM-TT.zip   (nur mit Daten)
+Funktioniert aus dem Entwicklungsordner und aus einer installierten Version.
+"""
+from __future__ import annotations
+
+import tempfile
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from app import __version__
+
+APP_DIR = Path(__file__).resolve().parent
+ROOT = APP_DIR.parent
+TOP = "Rechnungs-Sortierer-Installer"
+PROGRAM_FILES = ["requirements.txt", "README.md", "start_gui.bat", "Daten_exportieren.bat"]
+
+LIESMICH = """Rechnungs-Sortierer {version} - Installation auf einem neuen Rechner
+=====================================================================
+
+AUF DEM ALTEN RECHNER (Daten mitnehmen)
+  1. Im Programmordner "Daten_exportieren.bat" doppelklicken
+     (bei installierter Version: Startmenue > Rechnungs-Sortierer > Daten exportieren).
+  2. Auf dem Desktop liegt jetzt  rechnungs-sortierer-daten_JJJJ-MM-TT.zip
+     (Einstellungen, Profile, Empfaenger, Gelerntes, Vorlagen, Protokolle).
+
+AUF DEM NEUEN RECHNER
+  1. Dieses Paket entpacken (Rechtsklick > Alle extrahieren).
+  2. Die Datei rechnungs-sortierer-daten_....zip in denselben Ordner wie Installieren.bat legen.
+  3. Installieren.bat doppelklicken. Es braucht eine Internetverbindung und keine Administratorrechte.
+     Falls Windows "Der Computer wurde durch Windows geschuetzt" meldet:
+     "Weitere Informationen" > "Trotzdem ausfuehren".
+     Liegt das Datenpaket schon im Paket (Export "Ganze App" mit Daten), ist Schritt 2 nicht noetig.
+  4. Fragen mit Enter beantworten (Standard) oder j/n eingeben:
+     - Tesseract (Texterkennung fuer Scans) installieren: ja
+     - Datenpaket uebernehmen: ja
+     - Ollama/KI: nur wenn gewuenscht (ca. 5 GB)
+  5. Am Ende listet der Installer Ordner aus den Einstellungen auf, die es auf diesem Rechner nicht gibt
+     (Eingang, Ablage, Archiv ...). Diese anlegen oder die Pfade aendern, z. B. in
+     Startmenue > Rechnungs-Sortierer Kommandozeile:
+        python -m app.cli --profil NAME --empfaenger "Vorname Name" ablage="D:\\Ablage"
+        python -m app.cli --profil NAME --einstellen eingang="D:\\Scans"
+
+Installiert nach:   %LOCALAPPDATA%\\Programs\\Rechnungs-Sortierer
+Benutzerdaten:      %APPDATA%\\rechnungs-sortierer
+Start:              Desktop-Symbol "Rechnungs-Sortierer"
+Aktualisieren:      neues Paket entpacken, Installieren.bat - Daten bleiben erhalten
+Entfernen:          Einstellungen > Apps > Rechnungs-Sortierer > Deinstallieren
+Protokoll:          %TEMP%\\rechnungs-sortierer-installation.log
+"""
+
+
+def default_target(with_data: bool = True) -> Path:
+    desk = Path.home() / "Desktop"
+    base = desk if desk.is_dir() else Path.home()
+    kind = "Komplett" if with_data else "Installer"
+    return base / f"Rechnungs-Sortierer-{kind}_{__version__.split()[0]}_{datetime.now():%Y-%m-%d}.zip"
+
+
+def build(target: Path | None = None, with_data: bool = True) -> Path:
+    """Installationspaket schreiben. Liefert den Pfad."""
+    target = Path(target) if target else default_target(with_data)
+    if target.is_dir():
+        target = target / default_target(with_data).name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        inst = APP_DIR / "installer"
+        z.write(inst / "Installieren.bat", f"{TOP}/Installieren.bat")
+        for f in ("install.ps1", "uninstall.ps1"):
+            z.write(inst / f, f"{TOP}/installer/{f}")
+        z.writestr(f"{TOP}/LIESMICH.txt", "\ufeff" + LIESMICH.format(version=__version__).replace("\n", "\r\n"))
+        for f in PROGRAM_FILES:
+            if (ROOT / f).exists():
+                z.write(ROOT / f, f"{TOP}/programm/{f}")
+        for p in sorted(APP_DIR.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+                z.write(p, f"{TOP}/programm/app/{p.relative_to(APP_DIR).as_posix()}")
+        if with_data:
+            from app.datenpaket import export_data
+            with tempfile.TemporaryDirectory() as tmp:
+                data = export_data(Path(tmp) / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip")
+                z.write(data, f"{TOP}/{data.name}")
+    return target

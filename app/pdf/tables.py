@@ -49,11 +49,45 @@ class Table:
     roles: list[str] = field(default_factory=list)  # Bedeutung je Spalte (ROLES), "" = Spaltenkopf behalten
     anchor: int | None = None                      # None automatisch, -1 jede Zeile, k = Spalte k
     source: str = "automatisch"                     # "automatisch", "Vorlage <Lieferant>", "von Hand"
+    n_pdf: int = -1                                 # Spalten aus dem PDF (-1 = alle); dahinter von Hand eingefuegte
+    order: list[int] | None = None                  # Reihenfolge der Spalten (Indizes), None = wie im PDF
+
+    def pdf_cols(self) -> int:
+        return len(self.header) if self.n_pdf < 0 else self.n_pdf
+
+    def display_order(self) -> list[int]:
+        """Spalten in der angezeigten/ausgegebenen Reihenfolge (Indizes in header)."""
+        n = len(self.header)
+        o = [k for k in (self.order or []) if 0 <= k < n]
+        return list(dict.fromkeys(o)) + [k for k in range(n) if k not in o]
 
     def columns(self) -> list[int]:
-        """Spalten, die ausgegeben werden (ohne 'ignorieren')."""
+        """Spalten, die ausgegeben werden (ohne 'ignorieren'), in der gewaehlten Reihenfolge."""
         roles = self.roles + [""] * (len(self.header) - len(self.roles))
-        return [k for k in range(len(self.header)) if roles[k] != IGNORE]
+        return [k for k in self.display_order() if roles[k] != IGNORE]
+
+    def insert_column(self, at: int, name: str = "Neu") -> int:
+        """Leere Spalte (von Hand, nicht aus dem PDF) an Anzeige-Position at einfuegen. Liefert ihren Index."""
+        order = self.display_order()
+        if self.n_pdf < 0:
+            self.n_pdf = len(self.header)
+        k = len(self.header)
+        self.header.append(name)
+        self.roles = (self.roles + [""] * k)[:k] + [""]
+        for r in self.rows:
+            r.extend([""] * (k + 1 - len(r)))
+        order.insert(max(0, min(at, len(order))), k)
+        self.order = order
+        return k
+
+    def move_column(self, frm: int, to: int) -> None:
+        """Spalte von Anzeige-Position frm nach to verschieben."""
+        order = self.display_order()
+        order.insert(to, order.pop(frm))
+        self.order = order
+
+    def manual_columns(self) -> list[int]:
+        return list(range(self.pdf_cols(), len(self.header)))
 
     def output_header(self) -> list[str]:
         roles = self.roles + [""] * (len(self.header) - len(self.roles))
@@ -363,10 +397,37 @@ def save_template(supplier: str, table: Table, words: list[Word], header: bool =
     data = load_templates()
     data[supplier] = {"kopf": head_text, "kopfzeile": header, "x0": round(table.area[0], 1),
                       "x1": round(table.area[2], 1), "grenzen": [round(b, 1) for b in table.bounds],
-                      "rollen": list(table.roles), "anker": table.anchor}
+                      "rollen": list(table.roles), "anker": table.anchor,
+                      "reihenfolge": table.order,
+                      "zusatzspalten": [table.header[k] for k in table.manual_columns()]}
     p = templates_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def carry_layout(old: Table | None, new: Table) -> Table:
+    """Nach neuem Lesen aus dem PDF: Rollen, eingefuegte Spalten und Reihenfolge der alten Tabelle uebernehmen."""
+    if old is None:
+        return new
+    old_pdf, new_pdf = old.pdf_cols(), len(new.header)
+    roles = (old.roles + [""] * len(old.header))[:len(old.header)]
+    new.roles = (roles[:min(old_pdf, new_pdf)] + [""] * new_pdf)[:new_pdf]
+    manual = old.manual_columns()
+    if manual:
+        new.n_pdf = new_pdf
+        same_rows = len(new.rows) == len(old.rows)
+        for k in manual:
+            new.header.append(old.header[k])
+            new.roles.append(roles[k])
+            for i, r in enumerate(new.rows):
+                r.extend([""] * (len(new.header) - 1 - len(r)))
+                r.append(old.rows[i][k] if same_rows and k < len(old.rows[i]) else "")
+    if old.order is not None:
+        if old_pdf == new_pdf:
+            new.order = list(old.order)                           # gleiche Spalten: Reihenfolge bleibt
+        else:
+            new.order = list(range(new_pdf)) + [new_pdf + i for i in range(len(manual))]
+    return new
 
 
 def delete_template(supplier: str) -> None:
@@ -407,7 +468,19 @@ def apply_template(words: list[Word], tpl: dict) -> Table | None:
         return None
     area = (x0, min(w.y0 for w in body[0]), x1, max(w.y1 for w in body[-1]))
     t = extract_table(words, area, tpl["grenzen"], header=tpl.get("kopfzeile", True), anchor=tpl.get("anker"))
-    t.roles = list(tpl.get("rollen", []))
+    n = len(t.header)
+    t.roles = (list(tpl.get("rollen", [])) + [""] * n)[:n]
+    extra = tpl.get("zusatzspalten") or []
+    if extra:
+        t.n_pdf = n
+        roles_extra = list(tpl.get("rollen", []))[n:n + len(extra)]
+        for i, name in enumerate(extra):
+            t.header.append(name)
+            t.roles.append(roles_extra[i] if i < len(roles_extra) else "")
+            for r in t.rows:
+                r.extend([""] * (len(t.header) - len(r)))
+    if tpl.get("reihenfolge"):
+        t.order = [k for k in tpl["reihenfolge"] if 0 <= k < len(t.header)]
     return t
 
 

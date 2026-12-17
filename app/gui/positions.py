@@ -8,8 +8,8 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from app.pdf.tables import (ROLES, Table, auto_table, delete_template, extract_table, load_templates,
-                            page_words, save_template, table_for)
+from app.pdf.tables import (ROLES, Table, auto_table, carry_layout, delete_template, extract_table,
+                            load_templates, page_words, save_template, table_for)
 
 
 class PositionsPanel(QWidget):
@@ -30,21 +30,26 @@ class PositionsPanel(QWidget):
         self._loaded: tuple[Path, int] | None = None
 
         self.source = QLabel("")
-        self.btn_auto = QPushButton("Automatisch erkennen")
-        self.btn_area = QPushButton("Bereich aufziehen")
+        self.btn_auto = QPushButton("Automatisch")
+        self.btn_auto.setToolTip("Tabelle automatisch erkennen (verwirft Anpassungen dieser Seite)")
+        self.btn_area = QPushButton("Bereich")
+        self.btn_area.setToolTip("Tabellenbereich in der Vorschau aufziehen")
         self.btn_area.setCheckable(True)
-        self.btn_cols = QPushButton("Spalten setzen")
+        self.btn_cols = QPushButton("Spalten")
         self.btn_cols.setCheckable(True)
         self.btn_cols.setToolTip("Klick in den Bereich: neue Grenze · Linie ziehen: verschieben · "
                                  "Rechtsklick auf Linie: entfernen")
-        self.chk_head = QCheckBox("Erste Zeile ist Kopfzeile")
+        self.chk_head = QCheckBox("Kopfzeile")
+        self.chk_head.setToolTip("Die obersten Zeilen ohne Werte sind Spaltenköpfe")
         self.chk_head.setChecked(True)
-        self.chk_out_head = QCheckBox("Kopfzeile mitkopieren")
+        self.chk_out_head = QCheckBox("Kopf mitkopieren")
         self.chk_out_head.setChecked(True)
         self.btn_copy = QPushButton("Kopieren")
         self.btn_copy.setToolTip("Tabulator-getrennt in die Zwischenablage (in Excel einfuegen)")
-        self.btn_save = QPushButton("Für Lieferant merken")
+        self.btn_save = QPushButton("Vorlage merken")
+        self.btn_save.setMinimumWidth(60)
         self.btn_del = QPushButton("Vorlage löschen")
+        self.btn_del.setMinimumWidth(60)
         self.grid = QTableWidget()
         self.grid.setAlternatingRowColors(True)
         self.grid.itemChanged.connect(self._cell_edited)
@@ -53,6 +58,14 @@ class PositionsPanel(QWidget):
         hh = self.grid.horizontalHeader()
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         hh.customContextMenuRequested.connect(self._col_menu)
+        hh.setSectionsMovable(True)                    # Spalten per Drag & Drop umstellen
+        hh.setToolTip("Spaltenkopf ziehen = Reihenfolge ändern · Rechtsklick = Spalte einfügen, umbenennen, "
+                      "zusammenführen, ignorieren")
+        hh.sectionMoved.connect(self._column_moved)
+        self.btn_add_col = QPushButton("+ Spalte")
+        self.btn_add_col.setToolTip("Leere Spalte am Ende einfügen (Rechtsklick auf einen Spaltenkopf: an "
+                                    "bestimmter Stelle)")
+        self.btn_add_col.clicked.connect(lambda: self.insert_column(len(self.table.header) if self.table else 0))
         self.cb_anchor = QComboBox()
         self.cb_anchor.setToolTip("Woran erkennt man, dass eine neue Position beginnt? (mehrzeilige Positionen)")
         self.cb_anchor.activated.connect(self._anchor_chosen)
@@ -66,6 +79,7 @@ class PositionsPanel(QWidget):
         mid.addWidget(self.chk_head)
         mid.addWidget(self.chk_out_head)
         mid.addStretch(1)
+        mid.addWidget(self.btn_add_col)
         anc = QHBoxLayout()
         anc.addWidget(QLabel("Neue Position beginnt bei:"))
         anc.addWidget(self.cb_anchor, 1)
@@ -80,9 +94,11 @@ class PositionsPanel(QWidget):
         lay.addWidget(self.source)
         lay.addWidget(self.grid, 1)
         lay.addLayout(bottom)
-        hint = QLabel("Rolle je Spalte in der ersten Rasterzeile wählen ('ignorieren' wird nicht kopiert). "
-                      "Rechtsklick auf eine Zeile: löschen, zusammenführen, einfügen, teilen. Rechtsklick auf "
-                      "einen Spaltenkopf: mit Nachbarspalte zusammenführen. Zellen per Doppelklick ändern.")
+        hint = QLabel("Rechtsklick: Zeile/Spalte bearbeiten · Spaltenkopf ziehen: Reihenfolge")
+        hint.setToolTip("Rolle je Spalte in der ersten Rasterzeile wählen ('ignorieren' wird nicht kopiert).\n"
+                        "Rechtsklick auf eine Zeile: löschen, zusammenführen, einfügen, teilen.\n"
+                        "Rechtsklick auf einen Spaltenkopf: Spalte einfügen, umbenennen, zusammenführen.\n"
+                        "Spaltenkopf ziehen: Reihenfolge ändern. Zellen per Doppelklick ändern.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666")
         lay.addWidget(hint)
@@ -107,7 +123,9 @@ class PositionsPanel(QWidget):
     def set_supplier(self, supplier: str) -> None:
         """Lieferant geaendert: nur Vorlagen-Knoepfe anpassen, die Tabelle bleibt wie eingestellt."""
         self.supplier = supplier or ""
-        self.btn_save.setText(f"Für {self.supplier} merken" if self.supplier else "Für Lieferant merken")
+        self.btn_save.setText("Vorlage merken")
+        self.btn_save.setToolTip(f"Spalten, Rollen und Reihenfolge für {self.supplier or 'den Lieferanten'} merken "
+                                 "- gilt dann für dessen nächste Rechnungen")
         self.btn_save.setEnabled(bool(self.supplier))
         self.btn_del.setEnabled(bool(self.supplier) and self.supplier in load_templates())
 
@@ -133,10 +151,11 @@ class PositionsPanel(QWidget):
         bounds = self.table.bounds if self.table else None
         if bounds is not None:
             bounds = [b for b in bounds if area[0] < b < area[2]]
-        roles = self.table.roles if self.table else []
         anchor = self.table.anchor if self.table else None
-        self.table = extract_table(self.words, area, bounds, header=self.chk_head.isChecked(), anchor=anchor)
-        self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
+        old = self.table
+        self.table = carry_layout(old, extract_table(self.words, area, bounds, header=self.chk_head.isChecked(),
+                                                     anchor=anchor))
+        self.table.source = "von Hand"
         self.btn_area.setChecked(False)
         self._show()
 
@@ -150,12 +169,13 @@ class PositionsPanel(QWidget):
         if not self.table:
             return
         self._warn_rows()
-        roles, anchor = self.table.roles, self.table.anchor
+        anchor = self.table.anchor
         if anchor is not None and anchor > len(bounds):
             anchor = None
-        self.table = extract_table(self.words, self.table.area, bounds, header=self.chk_head.isChecked(),
-                                   anchor=anchor)
-        self.table.roles, self.table.source = roles[:len(self.table.header)], "von Hand"
+        old = self.table
+        self.table = carry_layout(old, extract_table(self.words, old.area, bounds, header=self.chk_head.isChecked(),
+                                                     anchor=anchor))
+        self.table.source = "von Hand"
         self._show()
 
     def _reextract(self) -> None:
@@ -193,40 +213,104 @@ class PositionsPanel(QWidget):
                                 + [f"Spalte {k + 1}: {h or ''}" for k, h in enumerate(t.header)])
         self.cb_anchor.setCurrentIndex(0 if t.anchor is None else 1 if t.anchor < 0 else t.anchor + 2)
         self.source.setText(f"{len(t.rows)} Zeilen, {n} Spalten · Quelle: {t.source}")
+        order = t.display_order()                    # Rasterspalte j zeigt Tabellenspalte order[j]
+        self._order = order
+        manual = set(t.manual_columns())
+        hh = self.grid.horizontalHeader()
+        hh.blockSignals(True)
         self.grid.setColumnCount(n)
+        for j in range(n):                            # Ziehen vom letzten Mal zuruecksetzen
+            if hh.visualIndex(j) != j:
+                hh.moveSection(hh.visualIndex(j), j)
+        hh.blockSignals(False)
         self.grid.setRowCount(len(t.rows) + 1)
-        self.grid.setHorizontalHeaderLabels([h or f"Spalte {k + 1}" for k, h in enumerate(t.header)])
+        self.grid.setHorizontalHeaderLabels([(t.header[k] or f"Spalte {k + 1}") + (" ✎" if k in manual else "")
+                                             for k in order])
         self.grid.setVerticalHeaderLabels(["Rolle"] + [str(i) for i in range(1, len(t.rows) + 1)])
-        for k in range(n):
+        for j, k in enumerate(order):
             cb = QComboBox()
             cb.addItems([r or "(Kopf behalten)" for r in ROLES])
             cb.setCurrentIndex(ROLES.index(t.roles[k]) if t.roles[k] in ROLES else 0)
             cb.currentIndexChanged.connect(lambda idx, k=k: self._set_role(k, idx))
-            self.grid.setCellWidget(0, k, cb)
+            self.grid.setCellWidget(0, j, cb)
         for i, r in enumerate(t.rows, 1):
-            for k in range(n):
+            for j, k in enumerate(order):
                 it = QTableWidgetItem(r[k] if k < len(r) else "")
                 if t.roles[k] == "ignorieren":
                     f = QFont()
                     f.setStrikeOut(True)
                     it.setFont(f)
-                self.grid.setItem(i, k, it)
+                self.grid.setItem(i, j, it)
         self.grid.resizeColumnsToContents()
-        for k in range(n):
-            self.grid.setColumnWidth(k, min(max(self.grid.columnWidth(k), 90), 260))
+        for j in range(n):
+            self.grid.setColumnWidth(j, min(max(self.grid.columnWidth(j), 90), 260))
 
     def _cell_edited(self, it) -> None:
         """Korrektur im Raster sofort in die Tabelle uebernehmen (gilt fuer Kopieren und XML)."""
         if self._filling or not self.table or it.row() < 1:
             return
+        k = self._col(it.column())
         r = self.table.rows[it.row() - 1]
-        while len(r) <= it.column():
+        while len(r) <= k:
             r.append("")
-        r[it.column()] = it.text()
+        r[k] = it.text()
         self.table.source = "von Hand"
         self.tableChanged.emit()
 
     # ------------------------------------------------------------ Zeilen und Spalten korrigieren
+    def _col(self, j: int) -> int:
+        """Rasterspalte -> Spalte der Tabelle."""
+        order = getattr(self, "_order", None) or list(range(len(self.table.header)))
+        return order[j] if 0 <= j < len(order) else j
+
+    def insert_column(self, at: int, name: str = "") -> None:
+        """Leere Spalte an Anzeige-Position at einfuegen (z. B. fuer Kostenstelle, Notiz)."""
+        if not self.table:
+            return
+        if not name:
+            from PySide6.QtWidgets import QInputDialog
+            name, ok = QInputDialog.getText(self, "Spalte einfügen", "Name der neuen Spalte:", text="Neu")
+            if not ok:
+                return
+        self.table.insert_column(at, name.strip() or "Neu")
+        self.table.source = "von Hand"
+        self._show()
+
+    def rename_column(self, k: int, name: str = "") -> None:
+        if not name:
+            from PySide6.QtWidgets import QInputDialog
+            name, ok = QInputDialog.getText(self, "Spalte umbenennen", "Spaltenkopf:", text=self.table.header[k])
+            if not ok:
+                return
+        self.table.header[k] = name.strip()
+        self.table.source = "von Hand"
+        self._show()
+
+    def delete_column(self, k: int) -> None:
+        """Von Hand eingefuegte Spalte entfernen (PDF-Spalten: 'ignorieren')."""
+        t = self.table
+        if k not in t.manual_columns():
+            return
+        order = [i if i < k else i - 1 for i in t.display_order() if i != k]
+        del t.header[k]
+        del t.roles[k]
+        for r in t.rows:
+            if k < len(r):
+                del r[k]
+        t.order = order
+        if t.n_pdf >= len(t.header):
+            t.n_pdf = -1
+        t.source = "von Hand"
+        self._show()
+
+    def _column_moved(self, logical: int, old_visual: int, new_visual: int) -> None:
+        """Spalte im Raster per Ziehen verschoben -> Reihenfolge der Tabelle (gilt fuer Kopieren/XML)."""
+        if not self.table:
+            return
+        self.table.move_column(old_visual, new_visual)
+        self.table.source = "von Hand"
+        self._show()
+
     def _anchor_chosen(self, idx: int) -> None:
         if not self.table:
             return
@@ -268,8 +352,8 @@ class PositionsPanel(QWidget):
         self._edited_rows()
 
     def merge_columns(self, k: int) -> None:
-        """Spalte k mit der rechten Nachbarspalte zusammenfuehren (Grenze dazwischen entfernen)."""
-        if not self.table or k >= len(self.table.bounds):
+        """Spalte k mit der rechten Nachbarspalte im PDF zusammenfuehren (Grenze dazwischen entfernen)."""
+        if not self.table or k < 0 or k >= len(self.table.bounds) or k + 1 >= self.table.pdf_cols():
             return
         roles = self.table.roles
         bounds = [b for j, b in enumerate(self.table.bounds) if j != k]
@@ -295,17 +379,26 @@ class PositionsPanel(QWidget):
     def _col_menu(self, pos) -> None:
         if not self.table:
             return
-        k = self.grid.horizontalHeader().logicalIndexAt(pos)
-        if k < 0:
+        j = self.grid.horizontalHeader().logicalIndexAt(pos)
+        if j < 0:
             return
+        k = self._col(j)
+        pdf = k < self.table.pdf_cols()
         m = QMenu(self)
-        a = m.addAction("Mit rechter Spalte zusammenführen", lambda: self.merge_columns(k))
-        a.setEnabled(k < len(self.table.bounds))
-        b = m.addAction("Mit linker Spalte zusammenführen", lambda: self.merge_columns(k - 1))
-        b.setEnabled(k > 0)
+        m.addAction("Leere Spalte links einfügen…", lambda: self.insert_column(j))
+        m.addAction("Leere Spalte rechts einfügen…", lambda: self.insert_column(j + 1))
+        m.addAction("Spalte umbenennen…", lambda: self.rename_column(k))
+        d = m.addAction("Eingefügte Spalte löschen", lambda: self.delete_column(k))
+        d.setEnabled(not pdf)
+        m.addSeparator()
+        a = m.addAction("Mit rechter Spalte im PDF zusammenführen", lambda: self.merge_columns(k))
+        a.setEnabled(pdf and k < len(self.table.bounds))
+        b = m.addAction("Mit linker Spalte im PDF zusammenführen", lambda: self.merge_columns(k - 1))
+        b.setEnabled(pdf and k > 0)
         m.addAction("Spalte ignorieren", lambda: self._set_role(k, ROLES.index("ignorieren")))
         m.addAction("Spalte teilen… (Linie im PDF setzen)", lambda: self.btn_cols.setChecked(True))
-        m.addAction("Neue Position beginnt bei dieser Spalte", lambda: self._anchor_chosen(k + 2))
+        c = m.addAction("Neue Position beginnt bei dieser Spalte", lambda: self._anchor_chosen(k + 2))
+        c.setEnabled(pdf)
         m.exec(self.grid.horizontalHeader().mapToGlobal(pos))
 
     def _set_role(self, k: int, idx: int) -> None:
@@ -318,12 +411,6 @@ class PositionsPanel(QWidget):
     def tsv(self) -> str:
         if not self.table:
             return ""
-        # Korrekturen im Raster uebernehmen
-        for i, r in enumerate(self.table.rows, 1):
-            for k in range(len(r)):
-                it = self.grid.item(i, k)
-                if it is not None:
-                    r[k] = it.text()
         return self.table.to_tsv(self.chk_out_head.isChecked())
 
     def copy(self) -> None:

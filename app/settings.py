@@ -31,9 +31,10 @@ def find_tesseract() -> str:
     found = shutil.which("tesseract")
     if found:
         return found
-    if Path(DEFAULT_TESSERACT).exists():
-        return DEFAULT_TESSERACT
-    return ""
+    candidates = [DEFAULT_TESSERACT, r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"]
+    if os.environ.get("LOCALAPPDATA"):
+        candidates.append(str(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR" / "tesseract.exe"))
+    return next((c for c in candidates if Path(c).exists()), "")
 
 
 _OLD_NAME_DEFAULTS = {
@@ -100,8 +101,8 @@ class Settings:
         for attr, old_default in _OLD_NAME_DEFAULTS.items():
             if getattr(s, attr) == old_default:
                 setattr(s, attr, getattr(cls(), attr))
-        if not s.tesseract_cmd:
-            s.tesseract_cmd = find_tesseract()
+        if not s.tesseract_cmd or not Path(s.tesseract_cmd).exists():
+            s.tesseract_cmd = find_tesseract()    # z. B. nach Umzug auf einen neuen Rechner
         return s
 
     def save(self) -> None:

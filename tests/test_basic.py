@@ -2287,3 +2287,178 @@ def test_session_move_file_blocks(tmp_path, monkeypatch):
     new = s.move_file(0, +1)                    # und wieder hinter 'scan 1'
     assert names()[0] == ("scan 1.pdf", 1) and new == 1
     assert s.move(3, 0) == 0 and names()[0] == ("Scan 10.pdf", 1)
+
+
+def test_data_export_import(tmp_path, monkeypatch):
+    """Datenpaket: alter Rechner -> neuer Rechner, inkl. Sicherung und Pfadpruefung."""
+    import zipfile
+    from app.cli import main
+    old, new = tmp_path / "alt", tmp_path / "neu"
+    monkeypatch.setenv("RS_DATA_DIR", str(old))
+    abl = tmp_path / "Ablage"
+    abl.mkdir()
+    assert main(["--profil", "Familie", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    assert main(["--profil", "Familie", "--einstellen", f"eingang={tmp_path / 'gibtsnicht'}"]) == 0
+    (old / "gelernt.json").write_text('{"SBB": {"Leistung": [{"wenn": "", "dann": "Halbtax"}]}}', encoding="utf-8")
+    (old / "protokolle").mkdir(exist_ok=True)
+    (old / "protokolle" / "ablage_1.csv").write_text("x", encoding="utf-8")
+    (old / "fehler.log").write_text("alt", encoding="utf-8")
+    pkg = tmp_path / "daten.zip"
+    assert main(["--daten-export", str(pkg)]) == 0
+    names = zipfile.ZipFile(pkg).namelist()
+    assert "settings.json" in names and "gelernt.json" in names and "protokolle/ablage_1.csv" in names
+    assert "fehler.log" not in names
+    # neuer Rechner mit eigenen (anderen) Daten -> werden gesichert
+    monkeypatch.setenv("RS_DATA_DIR", str(new))
+    new.mkdir()
+    (new / "gelernt.json").write_text("{}", encoding="utf-8")
+    from app.datenpaket import import_data
+    msgs = import_data(pkg)
+    assert any("gesichert" in m for m in msgs) and list(tmp_path.glob("neu-sicherung_*.zip"))
+    assert any("gibtsnicht" in m for m in msgs)                  # fehlender Eingang wird gemeldet
+    assert "Halbtax" in (new / "gelernt.json").read_text(encoding="utf-8")
+    st = Settings.load()
+    assert st.aktives_profil == "Familie" and st.profile["Familie"]["empfaenger"][0]["ablage"] == str(abl)
+    bad = tmp_path / "x.zip"
+    zipfile.ZipFile(bad, "w").writestr("a.txt", "x")
+    assert main(["--daten-import", str(bad)]) == 2
+
+
+def test_installer_package(tmp_path, monkeypatch):
+    import zipfile
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "gelernt.json").write_text("{}", encoding="utf-8")
+    target = tmp_path / "komplett.zip"
+    assert main(["--app-export", str(target)]) == 0
+    z = zipfile.ZipFile(target)
+    names = z.namelist()
+    top = "Rechnungs-Sortierer-Installer/"
+    for n in ("Installieren.bat", "LIESMICH.txt", "installer/install.ps1", "installer/uninstall.ps1",
+              "programm/requirements.txt", "programm/app/gui/main.py", "programm/app/datenpaket.py",
+              "programm/app/installer/install.ps1", "programm/Daten_exportieren.bat"):
+        assert top + n in names, n
+    data = [n for n in names if n.startswith(top + "rechnungs-sortierer-daten_")]
+    assert len(data) == 1                                       # Datenpaket liegt neben Installieren.bat
+    assert any("standard_historie" in n for n in names)
+    assert not any("__pycache__" in n or "/tests/" in n or n.endswith(".pdf") for n in names)
+    ps = z.read(top + "installer/install.ps1")
+    assert ps.startswith(b"\xef\xbb\xbf") and b"\r\n" in ps          # Windows PowerShell 5.1: UTF-8 mit BOM
+    # ohne Daten
+    assert main(["--app-export", str(tmp_path / "ohne.zip"), "--ohne-daten"]) == 0
+    assert not [n for n in zipfile.ZipFile(tmp_path / "ohne.zip").namelist() if "daten_" in n]
+
+def test_positions_insert_and_reorder_columns(tmp_path, monkeypatch):
+    app = _qt()
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app.gui.positions import PositionsPanel
+    from app.pdf.tables import load_templates, page_words, table_for
+    pdf = tmp_path / "t.pdf"
+    _table_pdf(pdf)
+    p = PositionsPanel(Settings(), use_ocr=False)
+    p.load(pdf, 1, "Heizung Muster")
+    # Spalte einfuegen (zwischen Bezeichnung und Menge), Wert eintragen
+    p.insert_column(2, "Kostenstelle")
+    t = p.table
+    assert t.output_header()[:3] == ["Pos", "Bezeichnung", "Kostenstelle"] and t.manual_columns() == [5]
+    p.grid.item(1, 2).setText("Haus")
+    assert t.rows[0][5] == "Haus" and p.tsv().splitlines()[1].split("\t")[2] == "Haus"
+    # Drag & Drop: Betrag (Anzeige 5) ganz nach vorne
+    hh = p.grid.horizontalHeader()
+    hh.moveSection(5, 0)
+    assert p.table.output_header()[0] == "Betrag" and hh.visualIndex(0) == 0     # Raster neu aufgebaut
+    assert p.tsv().splitlines()[1].split("\t")[:2] == ["180.00", "1"]
+    # Spaltengrenzen aendern: eingefuegte Spalte (inkl. Wert) und Reihenfolge bleiben
+    p.set_bounds(list(p.table.bounds))
+    assert p.table.output_header()[0] == "Betrag" and "Kostenstelle" in p.table.output_header()
+    assert p.table.rows[0][p.table.header.index("Kostenstelle")] == "Haus"
+    # Vorlage merken -> naechste Rechnung hat dieselbe Spalte (leer) und Reihenfolge
+    p.save()
+    tpl = load_templates()["Heizung Muster"]
+    assert tpl["zusatzspalten"] == ["Kostenstelle"] and tpl["reihenfolge"][0] == 4
+    t2 = table_for(page_words(pdf, 1, use_ocr=False), "Heizung Muster")
+    assert t2.output_header()[0] == "Betrag" and "Kostenstelle" in t2.output_header()
+    # eingefuegte Spalte wieder loeschen
+    k = p.table.header.index("Kostenstelle")
+    p.delete_column(k)
+    assert "Kostenstelle" not in p.table.header and p.table.output_header()[0] == "Betrag"
+
+
+def test_profiles_dialog(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app.cli import main
+    from app.gui.profiles_dialog import ProfilesDialog
+    from app.profiles import load_profiles
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl = tmp_path / "Ablage"
+    abl.mkdir()
+    assert main(["--profil", "Familie", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    d = ProfilesDialog()
+    assert d.active == "Familie" and d.current_profile().name == "Familie"
+    # Profil-Angaben und Empfaenger aendern
+    d.ed_in.setText(str(tmp_path / "Scans"))
+    d.ed_in.editingFinished.emit()
+    d.ed_addr.setPlainText("Baumgartenweg 1, 5300 Turgi\nBrühlstrasse 17, 5412 Gebenstorf")
+    d.ed_names.setPlainText("M. Zürcher")
+    d.new_recipient()
+    d.ed_rname.setText("Anna Zürcher")
+    d.ed_rname.editingFinished.emit()
+    d.ed_rabl.setText(str(tmp_path / "Anna"))
+    d.ed_rabl.editingFinished.emit()
+    d.move_recipient(-1)                                  # Anna zuerst
+    # neues Profil, kopieren, umbenennen, loeschen, aktiv setzen
+    d.new_profile("Firma")
+    d.ed_rname.setText("Muster GmbH")
+    d.ed_rname.editingFinished.emit()
+    d.ed_rabl.setText(str(abl))
+    d.ed_rabl.editingFinished.emit()
+    d.copy_profile("Firma alt")
+    d.rename_profile("Firma 2020")
+    assert set(d.profiles) == {"Familie", "Firma", "Firma 2020"}
+    d.delete_profile(confirm=False)
+    assert set(d.profiles) == {"Familie", "Firma"}
+    d.lst_prof.setCurrentRow(1)                           # Firma
+    d.set_active()
+    # Fehler: Empfaenger ohne Namen -> nicht speichern
+    d.new_recipient()
+    errors, missing = d.problems()
+    assert errors and any("Namen" in e for e in errors)
+    d.delete_recipient()
+    errors, missing = d.problems()
+    assert not errors and tmp_path / "Anna" in missing and tmp_path / "Scans" in missing
+    d.accept()                                            # fehlende Ordner werden angelegt
+    assert (tmp_path / "Anna").is_dir() and (tmp_path / "Scans").is_dir()
+    st = Settings.load()
+    prof = load_profiles(st)
+    assert st.aktives_profil == "Firma" and set(prof) == {"Familie", "Firma"}
+    fam = prof["Familie"]
+    assert fam.eingang == str(tmp_path / "Scans") and [r.name for r in fam.empfaenger] == ["Anna Zürcher", "Markus Zürcher"]
+    markus = fam.empfaenger[1]
+    assert markus.adressen == ["Baumgartenweg 1, 5300 Turgi", "Brühlstrasse 17, 5412 Gebenstorf"]
+    assert markus.namen == ["M. Zürcher"] and prof["Firma"].empfaenger[0].name == "Muster GmbH"
+
+
+def test_gui_export_app_and_profiles_reload(tmp_path, monkeypatch):
+    app = _qt()
+    import zipfile
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    target = tmp_path / "app.zip"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.export_app()
+    names = zipfile.ZipFile(target).namelist()
+    assert any(n.endswith("Installieren.bat") for n in names) and any("rechnungs-sortierer-daten_" in n for n in names)
+    # Profile neu laden: Liste und Korrekturen bleiben
+    w.session.set_value(0, "Leistung", "Test")
+    w._reload_session("P")
+    assert len(w.session.docs) == 3 and w.session.docs[0].values["Leistung"] == "Test"
+    w.close()

@@ -645,6 +645,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kein-archiv", action="store_true", help="Originale nach dem Ablegen nicht verschieben")
     ap.add_argument("--einstellen", nargs="+", metavar="SCHLUESSEL=WERT",
                     help="Einstellungen speichern: ablage=..., archiv=..., eingang=..., name=...")
+    ap.add_argument("--daten-export", nargs="?", const="", metavar="ZIEL.zip",
+                    help="Benutzerdaten (Einstellungen, Gelerntes, Vorlagen, Protokolle) als ZIP sichern "
+                         "(ohne Ziel: auf den Desktop)")
+    ap.add_argument("--daten-import", metavar="PAKET.zip", help="Datenpaket von einem anderen Rechner einspielen")
+    ap.add_argument("--app-export", nargs="?", const="", metavar="ZIEL.zip",
+                    help="Ganze App als Installationspaket fuer einen anderen Rechner (mit Benutzerdaten; "
+                         "ohne Ziel: auf den Desktop)")
+    ap.add_argument("--ohne-daten", action="store_true", help="mit --app-export: ohne Benutzerdaten")
+    ap.add_argument("--version", action="store_true", help="Programmversion anzeigen")
     ap.add_argument("--positionen", action="store_true",
                     help="Positionstabellen erkennen und tabulator-getrennt ausgeben (zum Einfuegen in Excel)")
     ap.add_argument("--profil", help="Profil fuer diesen Lauf (sonst das aktive); mit --einstellen/--empfaenger: "
@@ -669,6 +678,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel mit Lieferanten-Ordnern (sonst aus Einstellungen)")
     ap.add_argument("--text", action="store_true", help="erkannten Text ausgeben")
     args = ap.parse_args(argv)
+    if args.version:
+        from app import __version__
+        print(f"Rechnungs-Sortierer {__version__}")
+        return 0
+    if args.app_export is not None:
+        from app.bundle import build
+        path = build(Path(args.app_export) if args.app_export else None, with_data=not args.ohne_daten)
+        print(f"Installationspaket gespeichert: {path}")
+        print("Auf dem anderen Rechner entpacken und Installieren.bat doppelklicken.")
+        return 0
+    if args.daten_export is not None:
+        from app.datenpaket import export_data
+        path = export_data(Path(args.daten_export) if args.daten_export else None)
+        print(f"Datenpaket gespeichert: {path}")
+        print("Auf dem neuen Rechner neben Installieren.bat legen (oder: --daten-import PFAD).")
+        return 0
+    if args.daten_import:
+        from app.datenpaket import import_data
+        try:
+            for m in import_data(Path(args.daten_import)):
+                print(m)
+        except (OSError, ValueError) as e:
+            print(f"FEHLER: {e}")
+            return 2
+        return 0
     if args.profile:
         _print_profiles(Settings.load())
         return 0

@@ -3,7 +3,24 @@
 Lokales Windows-Programm: PDFs erkennen, aufteilen und in die bestehende Lieferanten-Ordnerstruktur
 ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySide6) und Kommandozeile.
 
-## Einrichtung (einmalig)
+## Installation auf einem neuen Rechner (mit Benutzerdaten)
+1. Alter Rechner: `Daten_exportieren.bat` (bzw. `python -m app.cli --daten-export`) -> auf dem Desktop
+   liegt `rechnungs-sortierer-daten_JJJJ-MM-TT.zip` (Einstellungen, Profile, Empfaenger, Gelerntes,
+   Tabellen-Vorlagen, Lieferanten/Kategorien/Typen, Protokolle, Sprachdaten).
+   Einfacher: in der Oberflaeche **Datei > Ganze App exportieren…** (oder `python -m app.cli --app-export`)
+   schreibt EIN Installationspaket mit Programm UND Benutzerdaten (Schritt 1 und 2 in einem).
+2. Installationspaket ohne Daten: `python installer/paket_bauen.py` bzw. `--app-export ZIEL --ohne-daten`.
+3. Neuer Rechner: Paket entpacken (Daten-ZIP liegt schon darin oder daneben legen), `Installieren.bat`
+   doppelklicken. Der
+   Installer (PowerShell, ohne Administratorrechte, Protokoll in `%TEMP%`) installiert bei Bedarf Python
+   3.13 und Tesseract (winget), richtet `.venv` ein, laedt deutsche/englische Sprachdaten, uebernimmt das
+   Datenpaket, installiert auf Wunsch Ollama, legt Desktop-/Startmenue-Verknuepfungen und einen Eintrag
+   unter *Apps* (Deinstallieren) an. Ziel: `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`.
+   Danach meldet er Ordner aus den Einstellungen, die es auf dem neuen Rechner nicht gibt.
+Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
+(bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
+
+## Einrichtung fuer die Entwicklung (einmalig)
     py -3.13 -m venv .venv
     .venv\Scripts\activate            (Eingabeaufforderung; in PowerShell: .venv\Scripts\Activate.ps1)
     pip install -r requirements.txt
@@ -68,8 +85,12 @@ rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen; *Spalt
 eine Grenze, Linie ziehen verschiebt, Rechtsklick entfernt. In der ersten Rasterzeile jeder Spalte eine
 Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
 Korrigieren von Zeilen und Spalten (Reiter *Positionen bearbeiten*):
-- Spalten zuerst: Linien im PDF verschieben/setzen/entfernen (*Spalten setzen*) oder Rechtsklick auf
-  einen Spaltenkopf: *mit rechter/linker Spalte zusammenfuehren*, *ignorieren*, *teilen*.
+- Spalten zuerst: Linien im PDF verschieben/setzen/entfernen (*Spalten*) oder Rechtsklick auf einen
+  Spaltenkopf: *leere Spalte links/rechts einfuegen*, *umbenennen*, *eingefuegte Spalte loeschen*,
+  *mit rechter/linker Spalte im PDF zusammenfuehren*, *ignorieren*, *teilen*. *+ Spalte* fuegt am Ende
+  ein. Eingefuegte Spalten (✎) sind leer und werden von Hand befuellt (z. B. Kostenstelle).
+- Reihenfolge: Spaltenkopf mit der Maus an die gewuenschte Stelle ziehen (Drag & Drop) - gilt fuer
+  Kopieren und XML; wird mit der Vorlage gemerkt (wie eingefuegte Spalten, ohne deren Werte).
 - *Neue Position beginnt bei*: automatisch, jede Zeile, oder eine Spalte (z. B. Pos. oder Datum) - fuer
   mehrzeilige Positionen; wird mit der Vorlage des Lieferanten gemerkt.
 - Danach Zeilen: Rechtsklick auf eine Zeile: *loeschen*, *mit Zeile darueber zusammenfuehren*, *teilen*,
@@ -88,7 +109,13 @@ der Spalte mit Rolle *Betrag* wird mit dem Betrag des Dokuments verglichen (Diff
 Geschwindigkeit: Seitenbilder des aktuellen und der naechsten Dokumente werden im Hintergrund vorgeladen
 (auch die Woerter fuer Positionen und *aus PDF*); Positionen werden nur gelesen, wenn der Reiter offen ist.
 
-Profile und Empfaenger werden (noch) in der Kommandozeile eingerichtet, siehe unten.
+**Datei > Profile verwalten…** (auch Knopf *Profile verwalten*): Profile anlegen, kopieren, umbenennen,
+loeschen, aktiv setzen; je Profil Eingang, Archiv, Ordner fuer Unbekanntes; Empfaenger mit Name, Ablage,
+eigenem Unbekannt-Ordner, weiteren Schreibweisen und Adressen (je Zeile eine; Reihenfolge mit ▲▼ - der
+erste gilt, wenn keiner erkannt wird). Gespeichert wird mit *Speichern*; fehlende Ordner koennen dabei
+angelegt werden. Die aktuelle Liste bleibt erhalten.
+**Datei > Nur Benutzerdaten exportieren/importieren…**: Datenpaket ohne Programm.
+Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
 ## Kurzanleitung Kommandozeile (mit eingerichtetem Profil)

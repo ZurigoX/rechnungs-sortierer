@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPalette, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QStyledItemDelegate,
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
@@ -268,7 +269,19 @@ class MainWindow(QMainWindow):
         self.chk_xml.setChecked(bool(self.session.settings.metadaten_xml))
         tb.addWidget(self.chk_xml)
         self.lbl_input = QLabel()
-        tb.addWidget(self.lbl_input)
+        self.statusBar().addPermanentWidget(self.lbl_input)     # Pfad unten: Werkzeugleiste bleibt schmal
+        # Menue
+        mb = self.menuBar()
+        m_file = mb.addMenu("&Datei")
+        self.act_profiles = m_file.addAction("Profile verwalten…")
+        self.act_profiles.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        m_file.addSeparator()
+        self.act_app_export = m_file.addAction("Ganze App exportieren (für anderen Rechner)…")
+        self.act_data_export = m_file.addAction("Nur Benutzerdaten exportieren…")
+        self.act_data_import = m_file.addAction("Benutzerdaten importieren…")
+        m_file.addSeparator()
+        m_file.addAction("Beenden", self.close)
+        tb.insertAction(self.act_open, self.act_profiles)
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
         self.progress.hide()
@@ -293,14 +306,19 @@ class MainWindow(QMainWindow):
         ll = QVBoxLayout(list_w)
         ll.setContentsMargins(0, 0, 0, 0)
         lbar = QHBoxLayout()
-        self.btn_up = QPushButton("▲ Dokument")
-        self.btn_down = QPushButton("▼ Dokument")
-        self.btn_file_up = QPushButton("▲ Datei")
-        self.btn_file_down = QPushButton("▼ Datei")
+        self.btn_up = QToolButton()
+        self.btn_up.setText("▲")
+        self.btn_down = QToolButton()
+        self.btn_down.setText("▼")
+        self.btn_file_up = QToolButton()
+        self.btn_file_up.setText("▲ Datei")
+        self.btn_file_down = QToolButton()
+        self.btn_file_down.setText("▼ Datei")
         self.btn_up.setToolTip("Dokument eine Zeile nach oben (Strg+↑)")
         self.btn_down.setToolTip("Dokument eine Zeile nach unten (Strg+↓)")
         self.btn_file_up.setToolTip("Alle Dokumente dieser Datei vor die vorherige Datei (Strg+Umschalt+↑)")
         self.btn_file_down.setToolTip("Alle Dokumente dieser Datei hinter die nächste Datei (Strg+Umschalt+↓)")
+        lbar.addWidget(QLabel("Reihenfolge:"))
         for b in (self.btn_up, self.btn_down, self.btn_file_up, self.btn_file_down):
             lbar.addWidget(b)
         lbar.addStretch(1)
@@ -312,26 +330,31 @@ class MainWindow(QMainWindow):
         self.view = PageView()
         self.view.image_provider = self._image
         self.lbl_page = QLabel()
+        from PySide6.QtWidgets import QSizePolicy
+        self.lbl_page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # kleine Bildschirme
+        self.lbl_page.setMinimumWidth(60)
         self.btn_prev = QPushButton("◀")
         self.btn_next = QPushButton("▶")
         self.btn_zin = QPushButton("+")
         self.btn_zout = QPushButton("−")
         self.btn_fit = QPushButton("Breite")
         nav = QHBoxLayout()
-        for w in (self.btn_prev, self.lbl_page, self.btn_next):
+        for w in (self.btn_prev, self.btn_next):
             nav.addWidget(w)
         nav.addStretch(1)
         for w in (self.btn_zout, self.btn_zin, self.btn_fit):
             w.setMaximumWidth(60)
             nav.addWidget(w)
-        self.btn_merge = QPushButton("⤒ Mit vorherigem zusammenführen")
+        for b in (self.btn_prev, self.btn_next, self.btn_zout, self.btn_zin):
+            b.setMaximumWidth(40)
+        self.btn_merge = QPushButton("⤒ Zusammenführen")
         self.btn_merge.setToolTip("Dieses Dokument an das vorherige anhängen - auch aus einer anderen Scan-Datei")
-        self.btn_split = QPushButton("✂ Ab dieser Seite trennen")
+        self.btn_split = QPushButton("✂ Ab hier trennen")
         self.btn_split.setToolTip("Ab der angezeigten Seite ein neues Dokument beginnen")
         tools = QHBoxLayout()
         tools.addWidget(self.btn_merge)
         tools.addWidget(self.btn_split)
-        tools.addStretch(1)
+        tools.addWidget(self.lbl_page, 1)
         mid = QWidget()
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(0, 0, 0, 0)
@@ -358,7 +381,7 @@ class MainWindow(QMainWindow):
                 w.editingFinished.connect(lambda k=key: self._edited(k))
             self.inputs[key] = w
             pick = QToolButton()
-            pick.setText("aus PDF")
+            pick.setText("PDF")
             pick.setToolTip("Wert im PDF markieren: Knopf drücken, dann Bereich in der Vorschau aufziehen "
                             "(Esc = abbrechen)")
             pick.setCheckable(True)
@@ -397,9 +420,9 @@ class MainWindow(QMainWindow):
         title.setWordWrap(True)
         bl.addWidget(title)
         head = QHBoxLayout()
-        self.btn_no_table = QPushButton("Seite ohne Tabelle")
+        self.btn_no_table = QPushButton("Ohne Tabelle")
         self.btn_no_table.setToolTip("Falsch erkannte Tabelle dieser Seite verwerfen (nicht kopieren, nicht in die XML)")
-        self.btn_copy_all = QPushButton("Alle kopieren")
+        self.btn_copy_all = QPushButton("Kopieren")
         self.btn_edit_pos = QPushButton("Bearbeiten…")
         self.btn_edit_pos.setToolTip("Bereich und Spalten der angezeigten Seite anpassen")
         head.addWidget(self.btn_edit_pos)
@@ -451,6 +474,10 @@ class MainWindow(QMainWindow):
 
         # Verbindungen
         self.act_open.triggered.connect(self.choose_folder)
+        self.act_profiles.triggered.connect(self.manage_profiles)
+        self.act_app_export.triggered.connect(self.export_app)
+        self.act_data_export.triggered.connect(self.export_data)
+        self.act_data_import.triggered.connect(self.import_data)
         self.act_run.triggered.connect(self.run)
         self.act_file.triggered.connect(self.file_checked)
         self.act_undo.triggered.connect(self.undo)
@@ -679,6 +706,89 @@ class MainWindow(QMainWindow):
         st.save()
         self.session.settings.metadaten_xml = on
         self.say("XML-Dateien werden beim Ablegen " + ("mitgespeichert." if on else "nicht mehr gespeichert."))
+
+    # ------------------------------------------------------------ Profile, Export, Import
+    def _reload_session(self, profile: str | None) -> None:
+        """Einstellungen neu laden; die aktuelle Liste (Korrekturen) bleibt erhalten."""
+        old = self.session
+        try:
+            new = Session(profile=profile or None, use_ocr=self.use_ocr, ablage=self.ablage)
+        except KeyError:
+            new = Session(use_ocr=self.use_ocr, ablage=self.ablage)
+        new.docs, new.pages, new._words = old.docs, old.pages, old._words
+        new.last_protocol = old.last_protocol
+        same_input = Path(old.profile.eingang or ".") == Path(new.profile.eingang or ".")
+        if old.input_dir and new.profile.name == old.profile.name and same_input:
+            new.input_dir = old.input_dir             # z. B. per 'Ordner wählen' gewaehlter Eingang bleibt
+        new.replan()
+        self.session = new
+        self.model.s = new
+        self.model.refresh()
+        self._load_profile_combo()
+        self.chk_xml.setChecked(bool(new.settings.metadaten_xml))
+        self._start = []
+        row = self.current()
+        if new.docs:
+            self.rebuild_preview()
+            self.table.selectRow(max(row, 0))
+            self.show_doc(max(row, 0))
+        self._update_title()
+
+    def manage_profiles(self) -> None:
+        from app.gui.profiles_dialog import ProfilesDialog
+        dlg = ProfilesDialog(parent=self)
+        if self.session.profile.name in dlg.profiles:
+            names = sorted(dlg.profiles, key=str.casefold)
+            dlg.lst_prof.setCurrentRow(names.index(self.session.profile.name))
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            keep = self.session.profile.name if self.session.profile.name in dlg.profiles else dlg.active
+            self._reload_session(keep)
+            self.say("Profile gespeichert.")
+
+    def export_app(self) -> None:
+        from app.bundle import build, default_target
+        with_data = QMessageBox.question(
+            self, "Ganze App exportieren",
+            "Benutzerdaten mitnehmen?\n(Profile, Empfänger, Gelerntes, Vorlagen, Lieferanten, Kategorien, "
+            "Typen, Protokolle - keine PDFs)") == QMessageBox.StandardButton.Yes
+        path, _ = QFileDialog.getSaveFileName(self, "Installationspaket speichern",
+                                              str(default_target(with_data)), "ZIP (*.zip)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            out = build(Path(path), with_data=with_data)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.say(f"Installationspaket gespeichert: {out}\nAuf dem anderen Rechner entpacken und "
+                 "Installieren.bat doppelklicken.")
+        QMessageBox.information(self, "Ganze App exportieren",
+                                f"Gespeichert:\n{out}\n\nAuf dem anderen Rechner entpacken und "
+                                "Installieren.bat doppelklicken.")
+
+    def export_data(self) -> None:
+        from app.datenpaket import default_export_path, export_data
+        path, _ = QFileDialog.getSaveFileName(self, "Benutzerdaten exportieren", str(default_export_path()),
+                                              "ZIP (*.zip)")
+        if path:
+            self.say(f"Benutzerdaten gespeichert: {export_data(Path(path))}")
+
+    def import_data(self) -> None:
+        from app.datenpaket import import_data
+        path, _ = QFileDialog.getOpenFileName(self, "Benutzerdaten importieren", str(Path.home()), "ZIP (*.zip)")
+        if not path:
+            return
+        if QMessageBox.question(self, "Benutzerdaten importieren",
+                                "Die aktuellen Einstellungen werden ersetzt (vorher gesichert). Weiter?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            msgs = import_data(Path(path))
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Benutzerdaten importieren", str(e))
+            return
+        self.say("\n".join(msgs))
+        self._reload_session(None)
 
     def _load_profile_combo(self) -> None:
         self.cb_profile.clear()
@@ -1182,6 +1292,8 @@ class MainWindow(QMainWindow):
             data = {}
         if data.get("geometrie"):
             self.restoreGeometry(QByteArray.fromBase64(data["geometrie"].encode("ascii")))
+        else:
+            self._default_layout()
         self._pending_sizes = [(w, data[key]) for key, w in
                                (("spalten", self.split), ("rechts", self.right), ("unten", self.central))
                                if isinstance(data.get(key), list) and len(data[key]) == w.count()
@@ -1197,6 +1309,20 @@ class MainWindow(QMainWindow):
         for w, sizes in getattr(self, "_pending_sizes", []):
             w.setSizes(sizes)
         self._pending_sizes = []
+
+    def _default_layout(self) -> None:
+        """Erster Start: Fenster passend zum Bildschirm (auch 1024x768), Aufteilung im Verhaeltnis."""
+        from PySide6.QtGui import QGuiApplication
+        scr = QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        w = min(1500, int(avail.width() * 0.96))
+        h = min(950, int(avail.height() * 0.92))
+        self.resize(w, h)
+        self.move(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - h) // 2)
+        self._pending_sizes = [(self.split, [int(w * 0.30), int(w * 0.36), int(w * 0.34)]),
+                               (self.central, [h - 110, 80])]
 
     def fit_to_screen(self) -> None:
         from PySide6.QtGui import QGuiApplication
