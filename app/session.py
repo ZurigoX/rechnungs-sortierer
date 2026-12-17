@@ -398,6 +398,7 @@ class Session:
         from dataclasses import asdict
         from datetime import datetime
         from app.pdf.pagecache import file_stamp
+        from app.pdf.tables import Table
         files = {}
         for pdf in self.known_files():
             stamp = file_stamp(pdf)
@@ -411,7 +412,9 @@ class Session:
                 "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
                 "values": d.values, "detected": d.detected, "confidence": d.confidence,
                 "checked": d.checked,
-                "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, t in d.tables.items()],
+                "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
+                           for t in ([v] if isinstance(v, Table) else (v or []))]
+                + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
             })
         data = {"version": self.STATE_VERSION, "profil": self.profile.name,
                 "eingang": str(self.input_dir) if self.input_dir else "",
@@ -461,9 +464,13 @@ class Session:
             d.checked = bool(raw.get("checked"))
             for t in raw.get("tables") or []:
                 try:
+                    key = (Path(t["pdf"]), int(t["seite"]))
+                    lst = d.tables.setdefault(key, [])
+                    if t.get("tabelle") is None:
+                        continue                                  # 'keine Tabelle auf dieser Seite'
                     tab = dict(t["tabelle"])
                     tab["area"] = tuple(tab["area"])
-                    d.tables[(Path(t["pdf"]), int(t["seite"]))] = Table(**tab)
+                    lst.append(Table(**tab))
                 except (KeyError, TypeError, ValueError):
                     pass
             docs.append(d)
@@ -758,24 +765,33 @@ class Session:
         pages = self.pages.get(pdf)
         return bool(pages) and len(pages) >= no and is_payment_slip_only(pages[no - 1].text)
 
+    def page_tables(self, d: Doc, pdf: Path, no: int, only_loaded: bool = False):
+        """Tabellen einer Seite: (Liste, Hinweis). Von Hand bearbeitet geht vor, sonst Vorlage/automatisch.
+
+        Gespeichert ist je Seite eine Liste (leer = 'keine Tabelle'); fruehere Fassungen: Table oder None.
+        """
+        from app.pdf.tables import Table, tables_for
+        if (pdf, no) in d.tables:
+            v = d.tables[(pdf, no)]
+            if v is None or v == []:
+                return [], "ausgeschlossen"
+            return ([v] if isinstance(v, Table) else list(v)), ""
+        if self._slip_only(pdf, no):
+            return [], "Zahlschein"
+        if only_loaded and (pdf, no) not in self._words:
+            return [], "wird gelesen …"
+        return tables_for(self.words_for(pdf, no), d.values.get("Lieferant", "")), ""
+
     def positions_for(self, d: Doc) -> list[tuple[Path, int, object]]:
-        """Positionstabellen aller Seiten des Dokuments in der aktuellen Fassung.
+        """Positionstabellen aller Seiten des Dokuments in der aktuellen Fassung (mehrere je Seite moeglich).
 
         In der Oberflaeche bearbeitete Tabellen (Bereich, Spalten, Rollen, Zellen) gehen vor; sonst die
         Vorlage des aktuell gewaehlten Lieferanten, sonst die automatische Erkennung.
         """
-        from app.pdf.tables import table_for
         out = []
         for pdf, no in d.pages:
-            if (pdf, no) in d.tables and d.tables[(pdf, no)] is None:
-                continue                                   # "keine Tabelle auf dieser Seite"
-            t = d.tables.get((pdf, no))
-            if t is None:
-                if self._slip_only(pdf, no):
-                    continue
-                t = table_for(self.words_for(pdf, no), d.values.get("Lieferant", ""))
-            if t is not None and t.rows:
-                out.append((pdf, no, t))
+            tables, _ = self.page_tables(d, pdf, no)
+            out += [(pdf, no, t) for t in tables if t is not None and t.rows]
         return out
 
     def all_positions(self, d: Doc, only_loaded: bool = False) -> tuple[list[str], list[list[str]], list[str]]:
@@ -789,29 +805,21 @@ class Session:
         rows: list[dict] = []
         notes: list[str] = []
         for k, (pdf, no) in enumerate(d.pages, 1):
-            if (pdf, no) in d.tables and d.tables[(pdf, no)] is None:
-                notes.append(f"S.{k}: ausgeschlossen")
+            tables, note = self.page_tables(d, pdf, no, only_loaded)
+            tables = [t for t in tables if t is not None and t.rows]
+            if not tables:
+                notes.append(f"S.{k}: {note or 'keine Tabelle'}")
                 continue
-            t = d.tables.get((pdf, no))
-            if t is None and self._slip_only(pdf, no):
-                notes.append(f"S.{k}: Zahlschein")
-                continue
-            if t is None:
-                if only_loaded and (pdf, no) not in self._words:
-                    notes.append(f"S.{k}: wird gelesen …")
-                    continue
-                t = table_for(self.words_for(pdf, no), d.values.get("Lieferant", ""))
-            if not t or not t.rows:
-                notes.append(f"S.{k}: keine Tabelle")
-                continue
-            notes.append(f"S.{k}: {len(t.rows)} Zeilen ({t.source})")
-            head = t.output_header()
-            head = [h or f"Spalte {i + 1}" for i, h in enumerate(head)]
-            for h in head:
-                if h not in cols:
-                    cols.append(h)
-            for r in t.output_rows(with_header=False):
-                rows.append({"Seite": str(k), **dict(zip(head, r))})
+            for ti, t in enumerate(tables, 1):
+                where = f"{k}" if len(tables) == 1 else f"{k}.{ti}"     # Seite.Tabelle
+                notes.append(f"S.{where}: {len(t.rows)} Zeilen ({t.source})")
+                head = t.output_header()
+                head = [h or f"Spalte {i + 1}" for i, h in enumerate(head)]
+                for h in head:
+                    if h not in cols:
+                        cols.append(h)
+                for r in t.output_rows(with_header=False):
+                    rows.append({"Seite": where, **dict(zip(head, r))})
         out_cols = ["Seite"] + cols
         return out_cols, [[r.get(c, "") for c in out_cols] for r in rows], notes
 

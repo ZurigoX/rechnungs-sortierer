@@ -55,6 +55,7 @@ class PageView(QGraphicsView):
     areaChanged = Signal(int, tuple)      # Seite (0-basiert im Dokument), (x0, y0, x1, y1)
     boundsChanged = Signal(list)          # [x, ...] der Tabellen-Seite
     picked = Signal(int, tuple)           # Seite, Bereich fuer einen Feldwert
+    tableClicked = Signal(int)            # Klick in eine andere Tabelle der Seite (Index)
     currentPageChanged = Signal(int)
     contextRequested = Signal(str, int, object)   # 'seite' (Seite) oder 'balken' (Dokument), Index, Bildschirmpunkt
 
@@ -253,8 +254,11 @@ class PageView(QGraphicsView):
                        (self._offs[k] if k < len(self._offs) else 0) + y * s)
 
     # ------------------------------------------------------------ Tabelle
-    def set_table(self, area: tuple | None, bounds: list[float], visible: bool = True, page: int | None = None) -> None:
+    def set_table(self, area: tuple | None, bounds: list[float], visible: bool = True, page: int | None = None,
+                  others: list | None = None) -> None:
+        """Gewaehlte Tabelle (bearbeitbar) und die uebrigen der Seite (grau, Klick = waehlen)."""
         self.area, self.bounds, self.show_table = area, sorted(bounds), visible
+        self.others = list(others or [])
         if page is not None:
             self.table_page = page
         self._draw_overlay()
@@ -274,9 +278,29 @@ class PageView(QGraphicsView):
             if it.scene():
                 self.scene().removeItem(it)
         self._overlay = []
-        if not (self.show_table and self.area and self.pages and self.table_page < len(self.pages)):
+        if not (self.show_table and self.pages and self.table_page < len(self.pages)):
             return
         tp = self.table_page
+        for i, oa in getattr(self, "others", []):        # weitere Tabellen der Seite: grau gestrichelt
+            a, b = self.to_scene(tp, oa[0], oa[1]), self.to_scene(tp, oa[2], oa[3])
+            r = QGraphicsRectItem(QRectF(a, b))
+            pen = QPen(QColor(110, 110, 110), 2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            r.setPen(pen)
+            r.setBrush(QColor(120, 120, 120, 25))
+            r.setZValue(1)
+            r.setToolTip(f"Tabelle {i + 1} – klicken zum Bearbeiten")
+            self.scene().addItem(r)
+            self._overlay.append(r)
+            lab = QGraphicsSimpleTextItem(f"Tabelle {i + 1}")
+            lab.setBrush(QColor(90, 90, 90))
+            lab.setPos(a.x() + 4, a.y() - 28)
+            lab.setScale(1.6)
+            lab.setZValue(1)
+            self.scene().addItem(lab)
+            self._overlay.append(lab)
+        if not self.area:
+            return
         a, b = self.to_scene(tp, self.area[0], self.area[1]), self.to_scene(tp, self.area[2], self.area[3])
         off = 0.0
         x0, y0, x1, y1 = a.x(), a.y(), b.x(), b.y()
@@ -424,6 +448,14 @@ class PageView(QGraphicsView):
         if self.mode in ("pick", "area") and e.button() == Qt.MouseButton.LeftButton:
             self._drag_page, self._drag_start = self._to_page(e)
             return
+        if e.button() == Qt.MouseButton.LeftButton and self.mode == "none" and getattr(self, "others", None) \
+                and self.show_table and not self._in_table(e, 0):
+            page, p = self._to_page(e)
+            if page == self.table_page:
+                for i, oa in self.others:              # Klick in eine andere Tabelle: diese bearbeiten
+                    if oa[0] <= p.x() <= oa[2] and oa[1] <= p.y() <= oa[3]:
+                        self.tableClicked.emit(i)
+                        return
         if self._table_editable():
             k = self._line_at(e)
             if e.button() == Qt.MouseButton.RightButton and self._table_menu(e):

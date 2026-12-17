@@ -634,6 +634,7 @@ class MainWindow(QMainWindow):
         self.chk_xml.toggled.connect(self._xml_toggled)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop_pick)
         self.view.boundsChanged.connect(self.positions.set_bounds)
+        self.view.tableClicked.connect(self.positions.select)
         from app.pdf.tables import snap_to_gap
         self.view.snap = lambda x, area: snap_to_gap(self.positions.words, area, x)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.check_and_next)
@@ -797,9 +798,10 @@ class MainWindow(QMainWindow):
             return
         self.session.checkpoint("Seite ohne Tabelle")
         key = self.session.docs[row].pages[self.page_index]       # angezeigte Seite
-        self.session.docs[row].tables[key] = None
+        self.session.docs[row].tables[key] = []
         if self.positions._loaded == key:
-            self.positions.table = None
+            self.positions.tables, self.positions.cur = [], -1
+            self.positions.manual = True           # bewusst ohne Tabelle (bleibt so gespeichert)
             self.positions._show()
         self._refresh_summary()
         self.say("Tabelle dieser Seite verworfen ('Automatisch erkennen' holt sie zurück).")
@@ -820,13 +822,14 @@ class MainWindow(QMainWindow):
     def _remember_table(self) -> None:
         """Von Hand angepasste Tabelle beim Dokument merken (gilt fuer XML); sonst wird beim Ablegen
         mit dem dann gewaehlten Lieferanten (Vorlage) bzw. automatisch neu erkannt."""
-        row, t, key = self.current(), self.positions.table, self.positions._loaded
+        row, key = self.current(), self.positions._loaded
         if row < 0 or not key or key not in self.session.docs[row].pages:
             return
         tables = self.session.docs[row].tables
-        if t is not None and t.source == "von Hand":
-            tables[key] = t
-        elif t is not None or tables.get(key, 0) is not None:
+        tl = self.positions.tables
+        if self.positions.manual or any(t.source == "von Hand" for t in tl):
+            tables[key] = list(tl)                 # von Hand: alle Tabellen der Seite merken
+        else:
             tables.pop(key, None)                  # 'Automatisch erkennen' hebt auch 'keine Tabelle' auf
         self._refresh_summary()
 
@@ -1581,7 +1584,8 @@ class MainWindow(QMainWindow):
         page = 0
         if 0 <= row < len(self._start) and self.positions._loaded in self.session.docs[row].pages:
             page = self._start[row] + self.session.docs[row].pages.index(self.positions._loaded)
-        self.view.set_table(t.area if t else None, t.bounds if t else [], visible=on, page=page)
+        others = [(i, x.area) for i, x in enumerate(self.positions.tables) if i != self.positions.cur]
+        self.view.set_table(t.area if t else None, t.bounds if t else [], visible=on, page=page, others=others)
         if not on:
             self.positions.btn_area.setChecked(False)
             self.positions.btn_cols.setChecked(False)

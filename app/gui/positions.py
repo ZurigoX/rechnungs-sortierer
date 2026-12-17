@@ -8,7 +8,7 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from app.pdf.tables import (ROLES, Table, auto_table, carry_layout, delete_template, extract_table,
+from app.pdf.tables import (ROLES, Table, auto_table, auto_tables, carry_layout, delete_template, extract_table,
                             load_templates, page_words, save_template, table_for)
 
 
@@ -41,7 +41,10 @@ class PositionsPanel(QWidget):
         self.settings, self.use_ocr = settings, use_ocr
         self.words_provider = words_provider          # Session.words_for (gemeinsamer Zwischenspeicher)
         self.words: list = []
-        self.table: Table | None = None
+        self.tables: list[Table] = []                  # alle Tabellen der Seite (z. B. Uebersicht + Buchungen)
+        self.cur = -1                                  # gerade bearbeitete Tabelle
+        self.manual = False                            # Tabellen von Hand hinzugefuegt/entfernt
+        self._adding = False
         self.supplier = ""
         self._cache: dict[tuple[Path, int], list] = {}
         self._loaded: tuple[Path, int] | None = None
@@ -53,6 +56,17 @@ class PositionsPanel(QWidget):
         self.btn_area = QPushButton("Bereich")
         self.btn_area.setToolTip("Tabellenbereich in der Vorschau aufziehen")
         self.btn_area.setCheckable(True)
+        self.cb_table = QComboBox()
+        self.cb_table.setToolTip("Mehrere Tabellen auf der Seite (z. B. Übersicht und Buchungen): hier wählen "
+                                 "oder in der Vorschau in die Tabelle klicken")
+        self.cb_table.activated.connect(self.select)
+        self.btn_add_table = QPushButton("+ Tabelle")
+        self.btn_add_table.setToolTip("Weitere Tabelle auf dieser Seite: Bereich in der Vorschau aufziehen")
+        self.btn_add_table.clicked.connect(self.add_table)
+        self.btn_del_table = QPushButton("Tabelle entfernen")
+        self.btn_del_table.setToolTip("Gewählte Tabelle verwerfen (z. B. Fusszeile oder Übersicht, die keine "
+                                      "Positionen enthält)")
+        self.btn_del_table.clicked.connect(lambda: self.delete_table())
         self.btn_cols = QPushButton("Spalten")
         self.btn_cols.setCheckable(True)
         self.btn_cols.setToolTip("Spaltenlinien setzen: einfacher Klick in den Bereich = neue Linie.\n"
@@ -95,6 +109,10 @@ class PositionsPanel(QWidget):
         for w in (self.btn_auto, self.btn_area, self.btn_cols):
             top.addWidget(w)
         top.addStretch(1)
+        tabs_row = QHBoxLayout()
+        tabs_row.addWidget(self.cb_table, 1)
+        tabs_row.addWidget(self.btn_add_table)
+        tabs_row.addWidget(self.btn_del_table)
         mid = QHBoxLayout()
         mid.addWidget(self.chk_head)
         mid.addWidget(self.chk_out_head)
@@ -109,6 +127,7 @@ class PositionsPanel(QWidget):
         bottom.addStretch(1)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
+        lay.addLayout(tabs_row)
         lay.addLayout(mid)
         lay.addLayout(anc)
         lay.addWidget(self.source)
@@ -133,12 +152,68 @@ class PositionsPanel(QWidget):
         self.btn_del.clicked.connect(self.delete)
 
     # ------------------------------------------------------------ Laden
-    def show_table(self, pdf: Path, page_no: int, supplier: str, table: Table | None) -> None:
-        """Gespeicherte (von Hand bearbeitete) Tabelle eines Dokuments anzeigen."""
+    # ------------------------------------------------------------ mehrere Tabellen
+    @property
+    def table(self) -> Table | None:
+        return self.tables[self.cur] if 0 <= self.cur < len(self.tables) else None
+
+    @table.setter
+    def table(self, t: Table | None) -> None:
+        if t is None:                                  # gewaehlte Tabelle entfernen
+            if 0 <= self.cur < len(self.tables):
+                del self.tables[self.cur]
+            self.cur = min(self.cur, len(self.tables) - 1)
+        elif 0 <= self.cur < len(self.tables):
+            self.tables[self.cur] = t
+        else:
+            self.tables.append(t)
+            self.cur = len(self.tables) - 1
+
+    def _set_tables(self, tables) -> None:
+        if tables is None:
+            tables = []
+        elif isinstance(tables, Table):
+            tables = [tables]
+        self.tables = list(tables)
+        # Standard: die Tabelle mit den meisten echten Positionen (Zeilen mit Datum oder Pos.-Nr. und Betrag),
+        # bei Kontoauszuegen also die Buchungen statt der Uebersicht
+        import re as _re
+
+        def score(t: Table) -> tuple:
+            pos = sum(1 for r in t.rows if any(_re.search(r"\b\d{1,2}\.\d{1,2}\.\d{2,4}\b|^\d{1,3}$", c) for c in r)
+                      and any(_re.search(r"\d[.,]\d{2}\b", c) for c in r))
+            return pos, len(t.rows)
+        self.cur = max(range(len(self.tables)), key=lambda i: score(self.tables[i])) if self.tables else -1
+
+    def select(self, idx: int) -> None:
+        if 0 <= idx < len(self.tables) and idx != self.cur:
+            self.cur = idx
+            self._show()
+
+    def add_table(self) -> None:
+        """Weitere Tabelle: Bereich in der Vorschau aufziehen."""
+        self._adding = True
+        self.btn_area.setChecked(True)
+        self.message.emit("Weitere Tabelle: Bereich in der Vorschau aufziehen.")
+
+    @_edit("Tabelle entfernen")
+    def delete_table(self) -> None:
+        if self.table is None:
+            return
+        self.table = None
+        self.manual = True
+        self._show()
+
+    def show_table(self, pdf: Path, page_no: int, supplier: str, table) -> None:
+        """Gespeicherte (von Hand bearbeitete) Tabelle(n) eines Dokuments anzeigen (Liste, Tabelle oder None)."""
         self.set_supplier(supplier)
         self._loaded = (pdf, page_no)
         self.words = self.words_for(pdf, page_no)
-        self.table = table
+        cur = self.cur
+        self._set_tables(table)
+        if isinstance(table, list) and 0 <= cur < len(self.tables):
+            self.cur = cur
+        self.manual = isinstance(table, list)
         self._show()
 
     def words_for(self, pdf: Path, page_no: int) -> list:
@@ -163,22 +238,37 @@ class PositionsPanel(QWidget):
         if not force and pdf is not None and self._loaded == (pdf, page_no):
             return                         # gleiche Seite: eigene Einstellungen behalten
         self._loaded = (pdf, page_no) if pdf is not None else None
+        self.manual = False
         if pdf is None:
-            self.words, self.table = [], None
+            self.words = []
+            self._set_tables([])
         else:
+            from app.pdf.tables import tables_for
             self.words = self.words_for(pdf, page_no)
-            self.table = table_for(self.words, self.supplier)
+            self._set_tables(tables_for(self.words, self.supplier))
         self._show()
 
     @_edit("Positionen automatisch")
     def auto(self) -> None:
-        self.table = auto_table(self.words)
+        self._set_tables(auto_tables(self.words))
+        self.manual = False
         self._show()
 
     # ------------------------------------------------------------ Aenderungen aus der Vorschau
     @_edit("Tabellenbereich")
     def set_area(self, area: tuple) -> None:
         self._warn_rows()
+        if self._adding or self.table is None:          # neue (weitere) Tabelle
+            self._adding = False
+            t = extract_table(self.words, area, header=self.chk_head.isChecked())
+            t.source = "von Hand"
+            self.tables.append(t)
+            self.tables.sort(key=lambda x: x.area[1])
+            self.cur = self.tables.index(t)
+            self.manual = True
+            self.btn_area.setChecked(False)
+            self._show()
+            return
         bounds = self.table.bounds if self.table else None
         if bounds is not None:
             bounds = [b for b in bounds if area[0] < b < area[2]]
@@ -222,7 +312,21 @@ class PositionsPanel(QWidget):
         self.modeChanged.emit(mode if (self.btn_area.isChecked() or self.btn_cols.isChecked()) else "none")
 
     # ------------------------------------------------------------ Anzeige
+    def _fill_tables_combo(self) -> None:
+        self.cb_table.blockSignals(True)
+        self.cb_table.clear()
+        for i, t in enumerate(self.tables, 1):
+            head = " · ".join(h for h in t.header if h)[:40]
+            self.cb_table.addItem(f"Tabelle {i}: {len(t.rows)} Zeilen" + (f" – {head}" if head else ""))
+        if not self.tables:
+            self.cb_table.addItem("keine Tabelle")
+        self.cb_table.setCurrentIndex(max(self.cur, 0))
+        self.cb_table.setEnabled(len(self.tables) > 1)
+        self.cb_table.blockSignals(False)
+        self.btn_del_table.setEnabled(self.table is not None)
+
     def _show(self) -> None:
+        self._fill_tables_combo()
         self._filling = True
         try:
             self._fill()

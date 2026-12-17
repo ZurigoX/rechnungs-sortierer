@@ -38,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.7` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.8` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -135,6 +135,14 @@ Linie aus dem Bereich ziehen oder Rechtsklick > *Spaltenlinie löschen* = entfer
 Luecke zwischen Woertern ein (Umschalt gedrueckt = frei). Mit *Spalten* setzt schon ein einfacher Klick
 eine neue Linie. In der ersten Rasterzeile jeder Spalte eine
 Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
+Tabellen-Ende und mehrere Tabellen: Eine Tabelle endet vor der Total-Zeile, vor der naechsten Kopfzeile,
+vor einem grossen Abstand (z. B. Fusszeile unten auf der Seite) und vor "Seite 1 / 3". Bei
+Konto-Uebersichten (Belastungen/Gutschriften/Kontostand) gehoeren Total-Zeilen zur Tabelle. Hat eine Seite
+mehrere Tabellen (z. B. Kontoauszug: "Ihr Konto auf einen Blick" und die Buchungen), werden alle erkannt:
+Auswahl *Tabelle 1 / 2* im Reiter, oder in der Vorschau in die graue Tabelle klicken. *+ Tabelle* = weitere
+Tabelle aufziehen, *Tabelle entfernen* = verwerfen (z. B. Uebersicht ohne Positionen). Voreingestellt ist die
+Tabelle mit den meisten Positionen (Zeilen mit Datum/Pos.-Nr. und Betrag). In der Gesamtliste und im XML
+steht bei mehreren Tabellen "Seite.Tabelle" (1.1, 1.2).
 Korrigieren von Zeilen und Spalten (Reiter *Positionen bearbeiten*):
 - Spalten zuerst: Linien im PDF verschieben/setzen/entfernen (*Spalten*) oder Rechtsklick auf einen
   Spaltenkopf: *leere Spalte links/rechts einfuegen*, *umbenennen*, *eingefuegte Spalte loeschen*,

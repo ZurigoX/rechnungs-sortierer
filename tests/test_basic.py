@@ -1977,7 +1977,7 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     p._set_role(0, p_roles_index("ignorieren"))
     p.grid.item(2, 1).setText("Kleinmaterial (korrigiert)")
     assert p.table.rows[1][1] == "Kleinmaterial (korrigiert)"
-    assert s.docs[2].tables and next(iter(s.docs[2].tables.values())) is p.table
+    assert s.docs[2].tables and next(iter(s.docs[2].tables.values())) == [p.table]
     s.docs[2].checked = True
     w.file_checked()
     d = s.docs[2]
@@ -2998,7 +2998,7 @@ def test_list_saved_and_restored_without_rereading(tmp_path, monkeypatch):
     assert d0.values["Leistung"] == "Halbtax korrigiert" and d0.detected["Leistung"] != "Halbtax korrigiert"
     assert next(d for d in s.docs if d.label == order[2]).checked
     tabd = next(d for d in s.docs if d.tables)
-    assert list(tabd.tables.values())[0].rows == [["1", "2"]]
+    assert list(tabd.tables.values())[0][0].rows == [["1", "2"]]
     # Vorschlaege/XML: Erkennungsergebnis wird erst bei Bedarf berechnet (aus dem Seiten-Zwischenspeicher)
     assert d0.row.get("supplier") is not None and reads == ["Scan 3.pdf"]
     w.close()
@@ -3861,3 +3861,73 @@ def test_categories_v8_merge_and_learned_rules(tmp_path, monkeypatch):
         kws = [w.strip().lstrip("*").lower() for k in ("lieferanten", "stark", "schwach") for w in c.get(k, [])]
         assert len(kws) == len(set(kws)), name
         assert all(w == w.strip() for k in ("lieferanten", "stark", "schwach", "kontext") for w in c.get(k, [])), name
+
+
+# ---------- mehrere Tabellen je Seite, Tabellenende ----------
+def test_tables_stop_before_footer_and_split_at_new_header(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from bank_pdf import make_statement
+    from app.pdf.tables import auto_tables, find_table_areas, page_words
+    pdf = tmp_path / "konto.pdf"
+    make_statement(pdf)
+    words = page_words(pdf, 1, use_ocr=False)
+    areas = find_table_areas(words)
+    assert len(areas) == 2                                   # Uebersicht und Buchungen getrennt
+    foot_y = next(w.y0 for w in words if w.text == "Formular")
+    assert all(a[3] < foot_y - 20 for a in areas)            # Fusszeile gehoert nicht dazu
+    t1, t2 = auto_tables(words)
+    assert [r[0] for r in t1.rows] == ["Anfangssaldo", "Total Gutschriften", "Total Belastungen", "Schlusssaldo"]
+    assert t1.rows[2][1] == "6 298.20" and t1.rows[3][-1] == "91 086.78"
+    assert len(t2.rows) == 3 and t2.rows[-1][-1] == "94 570.98" and "SALAEREINGANG" in t2.rows[-1][0]
+    assert not any("Formular" in c or "Seite" in c for r in t2.rows for c in r)
+
+
+def test_positions_panel_multiple_tables(tmp_path, monkeypatch):
+    app = _qt()
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from bank_pdf import make_statement
+    from app.gui.main import MainWindow
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    make_statement(src / "Kontoauszug Juli.pdf")
+    w = MainWindow(profile="P", use_ocr=False)
+    w.show()
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(0)
+    w.show_doc(0)
+    w.tabs.setCurrentIndex(1)                                  # Reiter Positionen
+    w._load_positions(force=True)
+    p = w.positions
+    assert len(p.tables) == 2 and p.cur == 1                   # Standard: Buchungen (meiste Zeilen)
+    assert p.cb_table.count() == 2 and p.cb_table.isEnabled()
+    assert w.view.others == [(0, p.tables[0].area)]           # andere Tabelle grau in der Vorschau
+    w.view.tableClicked.emit(0)                                # Klick in die Uebersicht
+    assert p.cur == 0 and len(p.table.rows) == 4
+    # Uebersicht entfernen -> nur noch Buchungen, bleibt beim Dokument gespeichert
+    p.delete_table()
+    assert len(p.tables) == 1 and len(p.table.rows) == 3
+    d = w.session.docs[0]
+    key = d.pages[0]
+    assert len(d.tables[key]) == 1
+    cols, rows, notes = w.session.all_positions(d)
+    assert len(rows) == 3
+    # weitere Tabelle von Hand: Bereich aufziehen
+    p.add_table()
+    assert p._adding and p.btn_area.isChecked()
+    p.set_area(p.tables[0].area[:1] + (90, 560, 156))
+    assert len(p.tables) == 2 and p.cur == 0 and len(d.tables[key]) == 2
+    cols, rows, notes = w.session.all_positions(d)
+    assert {r[0] for r in rows} == {"1.1", "1.2"}             # Seite.Tabelle
+    # gespeichert und wiederhergestellt
+    w.close()
+    w2 = MainWindow(profile="P", use_ocr=False)
+    w2.session.input_dir = src
+    assert w2.session.restore_state() is not None
+    assert len(w2.session.docs[0].tables[key]) == 2
+    w2.close()

@@ -113,7 +113,11 @@ _HEAD_WORDS = re.compile(
     r"^(pos\.?|position|nr\.?|art\.?-?nr\.?|artikel(nr\.?)?|bezeichnung|beschreibung|leistung|text|"
     r"menge|anzahl|anz\.?|stk\.?|stück|einheit|eh|me|preis|einzelpreis|e-preis|ansatz|tarif|"
     r"betrag|total|summe|chf|eur|mwst\.?|mwst-?%|ust\.?|%|rabatt|datum|zeitraum|von|bis|code|"
-    r"tp|tarifziffer|taxpunkte|tpw|faktor)$", re.I)
+    r"tp|tarifziffer|taxpunkte|tpw|faktor|"
+    r"belastung(en)?|gutschrift(en)?|kontostand|saldo|valuta|valutadatum|buchung(sdatum)?|buchungstext|"
+    r"informationen|soll|haben|umsatz|einzahlung(en)?|auszahlung(en)?|lastschrift(en)?)$", re.I)
+_BANK_HEAD = re.compile(r"^(belastung(en)?|gutschrift(en)?|kontostand|saldo|soll|haben)$", re.I)
+_PAGE_FOOT = re.compile(r"\bseite\s+\d+\s*(/|von)\s*\d+\b|\bpage\s+\d+\s*(/|of)\s*\d+\b", re.I)
 _END = re.compile(r"^\s*(total|gesamttotal|rechnungstotal|endbetrag|summe|zwischentotal|gesamtbetrag|"
                   r"rechnungsbetrag|zu\s+bezahlen|zahlbar|mwst[- ]?(nr|zusammenstellung)|empfangsschein)",
                   re.I)
@@ -185,34 +189,70 @@ def _in(w: Word, area) -> bool:
 
 # ---------------------------------------------------------------- 1. Bereich
 def find_table_area(words: list[Word]) -> tuple[float, float, float, float] | None:
-    """Kopfzeile mit mindestens zwei typischen Spaltenkoepfen bis vor die Total-/Summenzeile."""
+    """Erste Tabelle der Seite (siehe find_table_areas)."""
+    areas = find_table_areas(words)
+    return areas[0] if areas else None
+
+
+def _is_head(ln: list[Word]) -> bool:
+    heads = [w for w in ln if _HEAD_WORDS.match(w.text.strip(":"))]
+    return len(heads) >= 2 and len(ln) <= 14 and not _END.match(_line_text(ln)) \
+        and not _data_like([w.text for w in ln])
+
+
+def find_table_areas(words: list[Word]) -> list[tuple[float, float, float, float]]:
+    """Alle Tabellen der Seite: je Kopfzeile (mind. zwei typische Spaltenkoepfe) bis zum Ende der Tabelle.
+
+    Die Tabelle endet vor
+      - der Total-/Summenzeile (bei Konto-Uebersichten mit Belastungen/Gutschriften gehoeren Total-Zeilen dazu),
+      - der naechsten Kopfzeile (dort beginnt die naechste Tabelle),
+      - einem grossen Abstand (z. B. Fusszeile unten auf der Seite),
+      - einer Zeile 'Seite 1 / 3'.
+    """
     lines = group_lines(words)
-    for i, ln in enumerate(lines):
-        heads = [w for w in ln if _HEAD_WORDS.match(w.text.strip(":"))]
-        if len(heads) < 2 or len(ln) > 14 or _END.match(_line_text(ln)):
+    out = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if not _is_head(ln):
+            i += 1
             continue
-        # mindestens eine folgende Zeile muss eine Zahl enthalten (sonst Fliesstext)
+        bank = any(_BANK_HEAD.match(w.text.strip(":")) for w in ln)
+        h = max(w.h for w in ln)
+        gaps: list[float] = []
         end = len(lines)
+        prev_bottom = max(w.y1 for w in ln)
         for j in range(i + 1, len(lines)):
-            if _END.match(_line_text(lines[j])):
+            cur = lines[j]
+            text = _line_text(cur)
+            gap = min(w.y0 for w in cur) - prev_bottom
+            typical = sorted(gaps)[len(gaps) // 2] if len(gaps) >= 2 else h
+            if (_END.match(text) and not bank) or _is_head(cur) or _PAGE_FOOT.search(text) \
+                    or gap > max(3.5 * max(typical, 1.0), 2.5 * h):
                 end = j
                 break
+            gaps.append(max(gap, 0.0))
+            prev_bottom = max(w.y1 for w in cur)
         body = lines[i + 1:end]
         if not any(re.search(r"\d", _line_text(b)) for b in body):
+            i += 1
             continue
         top = [ln]
         # mehrzeilige Kopfzeile: Zeile(n) direkt darueber, die zu den Spalten passen ('Teilsteuer' / '(100%)')
         for k in range(i - 1, max(i - 3, -1), -1):
             above = lines[k]
+            if out and min(w.y0 for w in above) < out[-1][3]:
+                break                                # gehoert schon zur Tabelle davor
             if not _head_above(above, top[0]):
                 break
             top.insert(0, above)
         x0 = min(w.x0 for b in top + body for w in b)
         x1 = max(w.x1 for b in top + body for w in b)
         y0 = min(w.y0 for w in top[0])
-        y1 = max(w.y1 for w in body[-1]) if body else max(w.y1 for w in ln)
-        return (x0, y0, x1, y1)
-    return None
+        y1 = max(w.y1 for w in body[-1])
+        out.append((x0, y0, x1, y1))
+        i = end
+    return out
 
 
 def _head_above(above: list[Word], head: list[Word]) -> bool:
@@ -388,7 +428,8 @@ def _anchor_column(rows: list[list[str]]) -> int | None:
         if all(len(v) <= 12 and re.search(r"\d", v) for v in filled):
             # die Zeilen ohne Anker duerfen keine eigenen Betraege haben, sonst sind es eigene Positionen
             others = [r for r in rows if not r[k]]
-            if any(_DATA.search(c) for r in others for c in r[k + 1:]) and len(others) > len(filled):
+            own = [r for r in others if any(_DATA.search(c) for j, c in enumerate(r) if j != k)]
+            if own and (len(others) > len(filled) or len(own) == len(others)):
                 continue
             return k
         return None                       # erste gefuellte Spalte ist kein Anker -> keine Ankerlogik
@@ -396,8 +437,18 @@ def _anchor_column(rows: list[list[str]]) -> int | None:
 
 
 def auto_table(words: list[Word]) -> Table | None:
-    area = find_table_area(words)
-    return extract_table(words, area) if area else None
+    tables = auto_tables(words)
+    return tables[0] if tables else None
+
+
+def auto_tables(words: list[Word]) -> list[Table]:
+    """Alle Tabellen der Seite (automatisch)."""
+    out = []
+    for area in find_table_areas(words):
+        t = extract_table(words, area)
+        if t.rows:
+            out.append(t)
+    return out
 
 
 # ---------------------------------------------------------------- 4. Ausgabe
@@ -514,6 +565,23 @@ def apply_template(words: list[Word], tpl: dict) -> Table | None:
     if tpl.get("reihenfolge"):
         t.order = [k for k in tpl["reihenfolge"] if 0 <= k < len(t.header)]
     return t
+
+
+def tables_for(words: list[Word], supplier: str = "") -> list[Table]:
+    """Alle Tabellen der Seite: die Vorlage des Lieferanten (falls sie passt) und die uebrigen automatisch."""
+    tpl = load_templates().get(supplier) if supplier else None
+    first = None
+    if tpl:
+        t = apply_template(words, tpl)
+        if t and t.rows:
+            t.source = f"Vorlage {supplier}"
+            first = t
+    autos = auto_tables(words)
+    if first is None:
+        return autos
+    a = first.area
+    others = [t for t in autos if t.area[3] < a[1] - 1 or t.area[1] > a[3] + 1]   # ueberschneidet sich nicht
+    return sorted([first] + others, key=lambda t: t.area[1])
 
 
 def table_for(words: list[Word], supplier: str = "") -> Table | None:
