@@ -197,7 +197,8 @@ class ProfilesDialog(QDialog):
         st = self.settings
         general = st.name_lang if st.dateiname == "lang" else st.name_kurz
         info = QLabel("Wie heissen die abgelegten Dateien? Felder in geschweiften Klammern werden mit den "
-                      "erkannten Angaben gefüllt. <b>Leere Felder werden übersprungen</b> – samt Trennzeichen.")
+                      "erkannten Angaben gefüllt. <b>Leere Felder werden übersprungen</b> – samt Trennzeichen. "
+                      "<b>{Zusatz|Leistung}</b> nimmt den Zusatz, wenn er leer ist die Leistung – nie beide.")
         info.setWordWrap(True)
         lay.addWidget(info)
         self.ed_name = QLineEdit()
@@ -209,6 +210,11 @@ class ProfilesDialog(QDialog):
         m = QMenu(self.btn_field)
         for ph in PLACEHOLDERS:
             m.addAction("{" + ph + "}", lambda ph=ph: self.insert_field(ph))
+        m.addSeparator()
+        alt = m.addAction("{Zusatz|Leistung}  – Zusatz, wenn leer die Leistung",
+                          lambda: self.insert_field("Zusatz|Leistung"))
+        alt.setToolTip("Eines von beiden, nie beide. Allgemein: {A|B} nimmt A, wenn A leer ist B.")
+        m.setToolTipsVisible(True)
         self.btn_field.setMenu(m)
         row = QHBoxLayout()
         row.addWidget(QLabel("Standard:"))

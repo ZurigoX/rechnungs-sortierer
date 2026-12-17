@@ -38,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.8` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.10` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -181,6 +181,9 @@ eigenem Unbekannt-Ordner, weiteren Schreibweisen und Adressen (je Zeile eine; Re
 erste gilt, wenn keiner erkannt wird). Gespeichert wird mit *Speichern*; fehlende Ordner koennen dabei
 angelegt werden. Die aktuelle Liste bleibt erhalten.
 **Datei > Nur Benutzerdaten exportieren/importieren…**: Datenpaket ohne Programm.
+Wohin gespeichert wird, fragt die App jedes Mal und schlaegt den zuletzt gewaehlten Ordner vor (getrennt fuer
+Installationspakete/Setup und fuer Benutzerdaten; gibt es ihn nicht mehr, z. B. USB-Stick abgezogen, den
+Desktop). Auch *Datei > Programm bauen* fragt, wohin Paket und Setup kopiert werden.
 Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
@@ -248,6 +251,18 @@ Rueckgaengig, korrigieren, erneut ablegen.
 - Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
   ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
 
+## Lieferant am Logo
+Steht der Firmenname nur im Logo (Bild oder Grafik, z. B. «UBS»), fehlt er im Text der PDF. Darum:
+- **Gelernte Logos:** Beim Ablegen und bei *Korrekturen lernen* merkt sich die App einen Fingerabdruck der
+  Logos im Briefkopf der ersten Seite fuer den gewaehlten Lieferanten (unempfindlich gegen Groesse und
+  Lage). Das naechste Dokument mit diesem Logo bekommt den Lieferanten sicher (*Warum?*: «Logo im
+  Briefkopf erkannt»). Einmal von Hand waehlen und ablegen genuegt.
+- **Logo-Schriftzug lesen:** Findet die App sonst keinen sicheren Lieferanten, liest sie die Logos per
+  Texterkennung und vergleicht mit den bekannten Lieferanten (Ordner der Ablage, weitere Namen).
+- Unter *Listen > Gelernte Regeln* stehen die Logos als Art *Logo* (Lieferant aendern oder loeschen).
+- Gescannte Seiten (die ganze Seite ist ein Bild) haben keine einzelnen Logo-Grafiken; dort liest die
+  normale Texterkennung den Schriftzug mit.
+
 ## Erkennung mit der Lage auf der Seite
 - **Gelernte Bereiche:** Wird ein Wert (Nummer, Datum, Leistungsdatum, Betrag) mit *PDF* markiert oder
   korrigiert und dann *Korrekturen lernen* gedrueckt, merkt sich die App fuer diesen Lieferanten, WO der Wert
@@ -260,8 +275,11 @@ Rueckgaengig, korrigieren, erneut ablegen.
 
 ## Zusatz im Dateinamen
 Feld *Zusatz*: freier Text fuer den Dateinamen, z. B. die Behandlung beim Arzt ("Knie MRI"). Mit *PDF* aus
-dem Dokument markierbar, wird nicht gelernt. Platzhalter `{Zusatz}` (in den Standardvorlagen nach
-`{Leistung}`; leer = faellt weg).
+dem Dokument markierbar, wird nicht gelernt. Platzhalter `{Zusatz}`.
+
+**Eines von beiden:** `{Zusatz|Leistung}` nimmt den Zusatz, wenn er leer ist die Leistung - nie beide.
+Allgemein: `{A|B|C}` = das erste nicht leere Feld. Die Standardvorlagen nutzen `{Zusatz|Leistung}`
+(`{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}`); eigene Vorlagen eines Profils bleiben, wie sie sind.
 
 ## Listen bearbeiten und Erkennung erklaeren
 Mouseover auf ein Feld (oder einen Spaltenkopf der Liste) erklaert, was hineingehoert.
@@ -406,6 +424,31 @@ dauerhaft mit `--einstellen ki=auto` (ausschalten: `ki=aus` oder einmalig `--ohn
 Voraussetzung: Ollama laeuft, Modell installiert (`ollama pull qwen2.5:7b`). Modell, Adresse und
 Zeitlimit in `settings.json` (`ollama_model`, `ollama_url`, `ollama_timeout`). Am Ende des Laufs steht,
 wie viele Anfragen es gab und ob das Modell auf der GPU oder der CPU lief (wie `ollama ps`).
+
+**In der Oberflaeche:** Menue *KI* - Modus (aus / nur wenn unsicher / bei jedem Dokument), Textmodell,
+Bildmodell, *Verbindung testen*. Knopf **KI fragen (Strg+K)** schickt das aktuelle Dokument an die KI und
+zeigt deren Vorschlag neben den aktuellen Werten; angehakte Felder werden uebernommen (Rueckgaengig moeglich).
+
+**Bildmodell (empfohlen):** `ollama pull qwen2.5vl:7b` (Alternativen `gemma3:12b`, `llama3.2-vision`),
+dann im Menue *KI > Bildmodell* waehlen. Damit sieht die KI die Seite als Bild - auch bei Fotos/Scans ohne
+Text, bei unsicherem Lieferanten oder Dokumenttyp. Sie liefert Typ, Lieferant, Leistungsart, Leistung und
+fuellt fehlende Nummer, Datum und Betrag (Hinweis "KI (Bild)").
+
+**Logo markieren:** Wird beim Lieferanten-Picken ein Bereich ohne Text markiert (Logo), liest zuerst die
+Texterkennung den Schriftzug; klappt das nicht, fragt die App das Bildmodell, wem das Logo gehoert.
+
+**Aus Korrekturen lernen:** Jedes abgelegte bzw. gelernte Dokument wird mit den richtigen Werten in
+`ki_beispiele.jsonl` gemerkt (max. 1000). Bei der naechsten Anfrage bekommt die KI die 3 aehnlichsten
+Beispiele mit (Few-Shot) - das wirkt sofort, ohne Neutraining. Ein-/ausschalten und loeschen im Menue *KI*.
+*Trainingsdaten exportieren…* schreibt die Beispiele als JSONL im Chat-Format; damit laesst sich ausserhalb
+der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in Ollama laden.
+
+## Bedienhinweise
+- **✕ neben jedem Feld** leert den Wert (Rueckgaengig mit Strg+Z).
+- **Leistung** ist eine Auswahlliste mit den Leistungen der gewaehlten Leistungsart (frei editierbar).
+- Aenderungen an den Listen (auch direkt in den JSON-Dateien) aktualisieren die Auswahllisten sofort.
+- Die Vorschau oeffnet PDFs aus dem Speicher, die Dateien bleiben also nicht gesperrt. Ist eine Datei beim
+  Archivieren trotzdem kurz belegt (Virenscanner, Indexdienst), versucht die App es bis zu dreimal erneut.
 
 ## Erkennung pruefen (Sollwerte)
 1. `python -m app.cli "C:\Testordner" --kurz --csv C:\temp\soll.csv`

@@ -854,7 +854,7 @@ def test_old_name_templates_are_migrated():
         p.write_text(json.dumps({"name_kurz": "{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
                                  "name_lang": "{Typ}_{Inhalt}"}), encoding="utf-8")
         st = Settings.load()
-        assert st.name_kurz == "{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"   # alter Standard -> neu
+        assert st.name_kurz == "{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}"   # alter Standard -> neu
         assert st.name_lang == "{Typ}_{Inhalt}"                                 # eigene Vorlage bleibt
     finally:
         Settings().save()
@@ -1795,7 +1795,7 @@ def test_gui_flow(tmp_path, monkeypatch):
     w.table.selectRow(1)
     app.processEvents()
     assert "Scan 2.pdf S.1" in w.lbl_page.text()
-    w.inputs["Leistung"].setText("Halbtax")
+    w.inputs["Leistung"].setCurrentText("Halbtax")
     w._edited("Leistung")
     assert s.docs[1].target.filename.endswith("_Halbtax.pdf") and "Halbtax.pdf" in w.lbl_target.text()
     # zusammenfuehren mit vorherigem, Seite 2 anzeigen, wieder trennen
@@ -2183,7 +2183,7 @@ def test_gui_learn_summary_and_window_memory(tmp_path, monkeypatch):
     assert not w.btn_learn.isEnabled()
     w.inputs["Lieferant"].setCurrentText("Heizung Muster")
     w._edited("Lieferant")
-    w.inputs["Leistung"].setText("Heizungsservice")
+    w.inputs["Leistung"].setCurrentText("Heizungsservice")
     w._edited("Leistung")
     assert w.btn_learn.isEnabled()
     w.learn_corrections()
@@ -2592,7 +2592,7 @@ def test_gui_page_progress_errors_and_undo(tmp_path, monkeypatch):
     assert warnings and "Profile verwalten" in warnings[0] and str(abl) in warnings[0]
     # Rueckgaengig in der Oberflaeche: Haken, dann Wert
     w.table.selectRow(2)
-    w.inputs["Leistung"].setText("Halbtax")
+    w.inputs["Leistung"].setCurrentText("Halbtax")
     w._edited("Leistung")
     assert "Leistung ändern" in w.act_undo.toolTip()
     w.undo()
@@ -3128,7 +3128,12 @@ def test_gui_build_menu(tmp_path, monkeypatch):
     w.act_build_setup.setChecked(False)
     assert Settings.load().bau_setup is False
     # Bauen laeuft als eigener Prozess; Ergebnis wird gemeldet
-    monkeypatch.setattr(bt, "build_command", lambda v, s: [sys.executable, "-c",
+    target = tmp_path / "Pakete"
+    target.mkdir()
+    from PySide6.QtWidgets import QFileDialog
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: asked.append(a[2]) or str(target))
+    monkeypatch.setattr(bt, "build_command", lambda v, s, t=None: [sys.executable, "-c",
                         "print('Programmordner: C:/dist/X'); print('Paket: C:/dist/X.zip')"])
     shown = []
     monkeypatch.setattr(QMessageBox, "show", lambda self: shown.append(self.text()))
@@ -3138,6 +3143,10 @@ def test_gui_build_menu(tmp_path, monkeypatch):
         app.processEvents()
         time.sleep(0.05)
     assert shown and "C:/dist/X.zip" in shown[0] and "Programm gebaut" in w.log.toPlainText()
+    assert Settings.load().ordner_installation == str(target)     # Ordner gemerkt ...
+    w._ask_build_target()
+    assert asked[-1] == str(target)                               # ... und beim naechsten Mal vorgeschlagen
+    assert bt.__dict__["build_command"] is not None
     # im fertigen Programm nicht moeglich (dort: Ganze App exportieren)
     from app import settings as st_mod
     monkeypatch.setattr(bt, "is_frozen", lambda: True)
@@ -3789,10 +3798,10 @@ def test_zusatz_field_in_filename_not_learned(tmp_path, monkeypatch):
     w.inputs["Zusatz"].setText("Knie MRI")
     w._edited("Zusatz")
     d = w.session.docs[1]
-    assert d.target.filename == "2026-002_2026.12.01_Halbtax-Abo_Knie MRI.pdf"
+    assert d.target.filename == "2026-002_2026.12.01_Knie MRI.pdf"            # Zusatz ersetzt die Leistung
     w.inputs["Zusatz"].setText("")
     w._edited("Zusatz")
-    assert d.target.filename == "2026-002_2026.12.01_Halbtax-Abo.pdf"        # leer: faellt weg
+    assert d.target.filename == "2026-002_2026.12.01_Halbtax-Abo.pdf"        # leer: dann die Leistung
     w.inputs["Zusatz"].setText("Knie MRI")
     w._edited("Zusatz")
     w.session.learn_doc(1)
@@ -3931,3 +3940,382 @@ def test_positions_panel_multiple_tables(tmp_path, monkeypatch):
     assert w2.session.restore_state() is not None
     assert len(w2.session.docs[0].tables[key]) == 2
     w2.close()
+
+
+def test_name_alternative_placeholder():
+    from app.storage.naming import render
+    tpl = "{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}"
+    v = {"Nummer": "7", "Datum": "2026.12.01", "Leistung": "Konsultation", "Zusatz": ""}
+    assert render(tpl, v) == "7_2026.12.01_Konsultation"
+    assert render(tpl, {**v, "Zusatz": "Knie MRI"}) == "7_2026.12.01_Knie MRI"          # nie beide
+    assert render(tpl, {**v, "Leistung": ""}) == "7_2026.12.01"                         # beide leer: weg
+    assert render("{Zusatz | Leistung | Leistungsart}", {"Leistungsart": "Gesundheit"}) == "Gesundheit"
+
+
+def test_export_folders_are_remembered(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    stick = tmp_path / "USB-Stick"
+    stick.mkdir()
+    seen = []
+
+    def save_dialog(parent, title, start, flt):
+        seen.append(start)
+        return str(stick / Path(start).name), flt
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", save_dialog)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    w.export_data()
+    assert list(stick.glob("rechnungs-sortierer-daten_*.zip"))
+    w.export_data()
+    assert Path(seen[-1]).parent == stick and Settings.load().ordner_daten == str(stick)
+    import app.bundle as bundle_mod
+    monkeypatch.setattr(bundle_mod, "build", lambda path, with_data=True: path)
+    w.export_app()
+    w.export_app()
+    assert Path(seen[-1]).parent == stick and Settings.load().ordner_installation == str(stick)
+    # Ordner weg (z. B. USB-Stick abgezogen): wieder Desktop/Benutzerordner
+    import shutil
+    shutil.rmtree(stick)
+    w.export_data()
+    assert Path(seen[-1]).parent != stick
+    w.close()
+
+
+# ---------- Lieferant am Logo ----------
+def _logo_png(text="UBS", color=(0.75, 0.1, 0.15)):
+    import pymupdf
+    d = pymupdf.open()
+    p = d.new_page(width=170, height=60)
+    p.draw_rect(pymupdf.Rect(4, 8, 40, 52), color=(0, 0, 0), fill=(0.1, 0.1, 0.1))     # Schluessel-Symbol
+    p.insert_text((48, 46), text, fontsize=38, fontname="tibo", color=color)
+    return p.get_pixmap(dpi=200).tobytes("png")
+
+
+def _bank_letter(path, logo: bytes, nr: str, logo_rect=(60, 40, 230, 100)):
+    import pymupdf
+    d = pymupdf.open()
+    p = d.new_page(width=595, height=842)
+    p.insert_image(pymupdf.Rect(*logo_rect), stream=logo)
+    p.insert_text((300, 60), f"Kundennummer: {nr}", fontsize=10)
+    p.insert_text((300, 74), "Lautend auf: Markus Zürcher", fontsize=10)
+    p.insert_text((60, 200), "Herr Markus Zürcher", fontsize=10)
+    p.insert_text((60, 214), "Baumgartenweg 1, 5300 Turgi", fontsize=10)
+    p.insert_text((60, 300), "Kontoauszug Privatkonto", fontsize=14)
+    p.insert_text((60, 330), "Saldo per 30.06.2026   CHF 1 234.50", fontsize=10)
+    d.save(str(path))
+
+
+def test_logo_regions_and_fingerprint(tmp_path):
+    import pymupdf
+    from app.recognition.logo import distance, graphic_regions, page_logos
+    pdf = tmp_path / "a.pdf"
+    _bank_letter(pdf, _logo_png(), "0882")
+    with pymupdf.open(str(pdf)) as d:
+        regs = graphic_regions(d[0])
+    assert len(regs) == 1 and abs(regs[0][0] - 60) < 1
+    a = page_logos(pdf)[0]
+    # gleiches Logo kleiner und an anderer Stelle: (fast) gleicher Fingerabdruck; anderes Logo: weit weg
+    pdf2 = tmp_path / "b.pdf"
+    _bank_letter(pdf2, _logo_png(), "0999", logo_rect=(50, 30, 186, 78))
+    b = page_logos(pdf2)[0]
+    pdf3 = tmp_path / "c.pdf"
+    _bank_letter(pdf3, _logo_png("PostFinance", (0.9, 0.7, 0.0)), "1")
+    c = page_logos(pdf3)[0]
+    assert distance(a.hash, b.hash) <= 6 < distance(a.hash, c.hash)
+    # gleiche Grafik bei zwei Lieferanten (z. B. Frankier-Stempel): wird nicht mehr verwendet
+    from app.recognition.logo import learned_logo, remember_logos
+    data = {}
+    assert remember_logos([a], "UBS", data) == 1 and learned_logo([b], data)[0] == "UBS"
+    remember_logos([a], "UBS", data)
+    assert list(data["_logos"].values())[0]["anzahl"] == 2
+    remember_logos([a], "Post", data)
+    assert learned_logo([b], data) is None and list(data["_logos"].values())[0]["mehrdeutig"]
+    # Scan (ganze Seite ein Bild): keine Logo-Bereiche
+    scan = tmp_path / "scan.pdf"
+    d = pymupdf.open()
+    pg = d.new_page()
+    pg.insert_image(pg.rect, stream=_logo_png())
+    d.save(str(scan))
+    assert page_logos(scan) == []
+
+
+def test_supplier_learned_from_logo_when_filing(tmp_path, monkeypatch):
+    from app.recognition.learned import load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "UBS").mkdir()
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _bank_letter(src / "auszug1.pdf", _logo_png(), "088208127645")
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    d = s.docs[0]
+    assert d.values["Lieferant"] != "UBS"                     # Schriftzug nur im Logo-Bild
+    s.set_value(0, "Lieferant", "UBS")
+    s.set_checked(0, True)
+    s.file(archive=False)
+    assert d.status == "abgelegt"
+    logos = load_learned()["_logos"]
+    assert [v["lieferant"] for v in logos.values()] == ["UBS"]
+    # naechster Auszug: Logo etwas kleiner/verschoben -> UBS erkannt
+    _bank_letter(src / "auszug2.pdf", _logo_png(), "088208127645", logo_rect=(50, 30, 186, 78))
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze([src / "auszug2.pdf"])
+    d2 = s2.docs[0]
+    assert d2.values["Lieferant"] == "UBS" and d2.row["supplier"].source == "gelernt (Logo)"
+    from app.explain import explain
+    e = {x.key: x for x in explain(d2.row, d2.values, d2.detected, s2.doctypes, s2.categories)}["Lieferant"]
+    assert "Logo" in e.reason and e.learned
+    # in der Regel-Liste sichtbar, Umbenennen zieht mit, Loeschen entfernt
+    from app import lists
+    assert any(r["art"] == "Logo" and r["dann"] == "UBS" for r in lists.learned_rules())
+    lists.save_learned_rules(lists.learned_rules())
+    assert [v["lieferant"] for v in load_learned()["_logos"].values()] == ["UBS"]
+    lists.rename_supplier("UBS", "UBS Switzerland AG")
+    assert [v["lieferant"] for v in load_learned()["_logos"].values()] == ["UBS Switzerland AG"]
+    lists.delete_supplier("UBS Switzerland AG")
+    assert not load_learned().get("_logos")
+
+
+def test_supplier_from_logo_text_ocr(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    if not Settings.load().tesseract_cmd:
+        pytest.skip("Tesseract fehlt")
+    (abl / "UBS").mkdir()
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _bank_letter(src / "auszug.pdf", _logo_png(), "088208127645")
+    s = Session(profile="P", use_ocr=True)
+    s.analyze(s.collect(src))
+    d = s.docs[0]
+    assert d.values["Lieferant"] == "UBS" and d.row["supplier"].source == "Logo (Schriftzug)"
+
+
+# ---------- KI (Ollama, hier nachgebildet), Logo per Markieren, Listen-Datei, Archiv-Sperre ----------
+class _FakeOllama:
+    """Kleiner HTTP-Server wie Ollama: /api/tags und /api/chat (Antwort einstellbar)."""
+
+    def __init__(self, answer: dict, models=("qwen2.5:7b", "qwen2.5vl:7b")):
+        import http.server
+        import json as _json
+        import threading
+        self.answer, self.requests = answer, []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, obj):
+                body = _json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self._send({"models": [{"name": m} for m in models]})
+
+            def do_POST(self):
+                data = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append(data)
+                ans = outer.answer(data) if callable(outer.answer) else outer.answer
+                self._send({"message": {"role": "assistant", "content": _json.dumps(ans)}})
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def _ki_settings(url, vision="qwen2.5vl:7b"):
+    st = Settings.load()
+    st.ollama_url, st.ollama_vision_model, st.ki_modus = url, vision, "auto"
+    st.save()
+    return st
+
+
+def test_ki_vision_reads_document_without_text(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "UBS").mkdir()
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    import pymupdf
+    d = pymupdf.open()                                         # nur ein Bild (Foto), kein Text
+    pg = d.new_page()
+    pg.insert_image(pg.rect, stream=_logo_png())
+    d.save(str(src / "foto.pdf"))
+    srv = _FakeOllama({"dokumenttyp": "Kontoauszug", "ersteller": "UBS Switzerland AG", "leistung": "",
+                       "kategorie": "Bank & Karten", "nummer": "", "datum": "30.06.2026", "betrag": "",
+                       "sicherheit": 0.9})
+    try:
+        _ki_settings(srv.url)
+        s = Session(profile="P", use_ocr=False)
+        s.analyze(s.collect(src))
+        doc = s.docs[0]
+        req = srv.requests[-1]
+        assert req["model"] == "qwen2.5vl:7b" and req["messages"][1]["images"]      # Seitenbild geschickt
+        assert "UBS" in req["messages"][1]["content"]                               # bekannte Lieferanten
+        assert doc.values["Lieferant"] == "UBS" and doc.values["Typ"] == "Kontoauszug"
+        assert doc.values["Datum"] == "2026.06.30" and doc.row["fields"]["Datum"].hint == "KI (Bild)"
+    finally:
+        srv.close()
+
+
+def test_ki_learns_from_corrections_via_examples(tmp_path, monkeypatch):
+    import json
+    from app.llm import examples
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    d = s.docs[1]
+    s.set_value(1, "Leistung", "Halbtax-Abo 2. Klasse")
+    s.set_checked(1, True)
+    s.file(archive=False)
+    ex = examples.load()
+    assert len(ex) == 1 and ex[0]["werte"]["Leistung"] == "Halbtax-Abo 2. Klasse"
+    assert examples.similar(d.row["text"], "SBB")[0]["werte"]["Lieferant"] == "SBB"
+    out = tmp_path / "train.jsonl"
+    assert examples.export_training(out, s.category_names(), s.doctype_names()) == 1
+    msg = json.loads(out.read_text(encoding="utf-8").splitlines()[0])["messages"]
+    assert [m["role"] for m in msg] == ["system", "user", "assistant"]
+    assert json.loads(msg[2]["content"])["leistung"] == "Halbtax-Abo 2. Klasse"
+    # naechste Anfrage an die KI enthaelt das Beispiel
+    srv = _FakeOllama({"dokumenttyp": "Rechnung", "ersteller": "SBB", "leistung": "Halbtax-Abo 2. Klasse",
+                       "kategorie": "ÖV", "nummer": "2026-002", "datum": "01.12.2026", "betrag": "190",
+                       "sicherheit": 0.8})
+    try:
+        _ki_settings(srv.url, vision="")
+        s2 = Session(profile="P", use_ocr=False)
+        s2.analyze(s2.collect(src))
+        g = s2.ask_ki(1)
+        req = srv.requests[-1]
+        assert "Beispiele bereits geprüfter Dokumente" in req["messages"][1]["content"]
+        assert "images" not in req["messages"][1]                                    # ohne Bildmodell: nur Text
+        assert g.name == "Halbtax-Abo 2. Klasse" and g.amount == "190.00" and g.date == "2026.12.01"
+    finally:
+        srv.close()
+
+
+def test_gui_ki_button_and_logo_pick_and_clear(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "UBS").mkdir()
+    _bank_letter(src / "zz_ubs.pdf", _logo_png(), "088208127645")
+    srv = _FakeOllama(lambda req: {"name": "UBS Switzerland AG", "sicherheit": 0.9} if "name" in
+                      req["format"]["properties"] else
+                      {"dokumenttyp": "Rechnung", "ersteller": "SBB", "leistung": "GA 2. Klasse", "kategorie": "ÖV",
+                       "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.7})
+    try:
+        _ki_settings(srv.url)
+        w = MainWindow(profile="P", use_ocr=False)
+        w.session.input_dir = src
+        w.run(wait=True)
+        w._update_ki_menu()
+        assert w.act_ki_vision.text() == "Bildmodell: qwen2.5vl:7b…" and w.ki_actions["auto"].isChecked()
+
+        def wait(pred, sec=10):
+            end = time.time() + sec
+            while time.time() < end and not pred():
+                app.processEvents()
+                time.sleep(0.05)
+        # KI fragen: Vorschlag uebernehmen
+        w.table.selectRow(1)
+        w.show_doc(1)
+
+        class Auto:
+            def __init__(self, values, prop, via_image):
+                self.prop = prop
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def chosen(self):
+                return {"Leistung": self.prop["Leistung"]}
+        monkeypatch.setattr(w, "_make_ki_dialog", lambda v, p, i: Auto(v, p, i))
+        w.ask_ki()
+        wait(lambda: w._ki_worker is None)
+        assert w.session.docs[1].values["Leistung"] == "GA 2. Klasse"
+        # Feld leeren
+        w.clear_field("Leistung")
+        assert w.session.docs[1].values["Leistung"] == ""
+        w.undo()
+        assert w.session.docs[1].values["Leistung"] == "GA 2. Klasse"
+        # Logo markieren (kein Text): Texterkennung, sonst Bildmodell
+        row = next(i for i, d in enumerate(w.session.docs) if d.label.startswith("zz_ubs"))
+        w.table.selectRow(row)
+        w.show_doc(row)
+        import app.recognition.logo as logo_mod
+        monkeypatch.setattr(logo_mod, "_ocr", lambda *a, **k: "")          # Schriftzug nicht lesbar
+        w.start_pick("Lieferant")
+        gp = next(i for i, (r, p) in enumerate(w._gp) if r == row)
+        w._picked(gp, (60, 40, 230, 100))
+        wait(lambda: getattr(w, "_logo_worker", None) is None)
+        assert w.session.docs[row].values["Lieferant"] == "UBS"
+        assert any("images" in r["messages"][-1] and "name" in r["format"]["properties"] for r in srv.requests)
+        w.close()
+    finally:
+        srv.close()
+
+
+def test_dropdowns_follow_list_file_changes(tmp_path, monkeypatch):
+    app = _qt()
+    import json
+    from app.gui.main import MainWindow
+    from app.recognition.category import categories_path
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    assert str(categories_path()) in w.list_watcher.files()
+    raw = json.loads(categories_path().read_text(encoding="utf-8"))
+    raw["Haustiere"] = {"stark": ["tierarzt"], "leistungen": {"Impfung": ["impfung"]}}
+    raw["ÖV"]["leistungen"]["Swiss Travel Pass"] = ["travel pass"]
+    categories_path().write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    w._lists_changed_on_disk()                                 # (sonst vom Dateiwaechter ausgeloest)
+    items = lambda k: [w.inputs[k].itemText(i) for i in range(w.inputs[k].count())]
+    assert "Haustiere" in items("Leistungsart")
+    assert w.inputs["Leistungsart"].currentText() == "ÖV" and "Swiss Travel Pass" in items("Leistung")
+    w.close()
+
+
+def test_archive_retries_when_file_briefly_locked(tmp_path, monkeypatch):
+    import shutil
+    from app.storage import writer as wmod
+    from app.storage.writer import Writer
+    from app.gui.preload import DocCache
+    src = tmp_path / "a.pdf"
+    make_pdf(src, ["Rechnung 1"])
+    c = DocCache()
+    doc = c.get(src)
+    assert doc.page_count == 1 and not doc.name                 # aus dem Speicher: Datei nicht offen
+    real, calls, released = shutil.move, [], []
+
+    def flaky(a, b):
+        calls.append(a)
+        if len(calls) == 1:
+            e = PermissionError(13, "Der Prozess kann nicht auf die Datei zugreifen")
+            e.winerror = 32
+            raise e
+        return real(a, b)
+    monkeypatch.setattr(wmod.shutil, "move", flaky)
+    monkeypatch.setattr(Writer, "RETRY_DELAYS", (0.01, 0.01, 0.01))
+    w = Writer(tmp_path / "Ablage")
+    w.release = lambda p: released.append(p)
+    res = w.archive(src, tmp_path / "Archiv")
+    assert res.status == "archiviert" and len(calls) == 2 and released == [src]

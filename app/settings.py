@@ -56,8 +56,10 @@ def find_tesseract() -> str:
 
 _OLD_NAME_DEFAULTS = {         # fruehere Standardvorlagen -> auf die aktuelle umstellen
     "name_lang": ["{Lieferant}_{Typ}_{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
-                  "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"],
-    "name_kurz": ["{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}", "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"],
+                  "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}",
+                  "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"],
+    "name_kurz": ["{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}", "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}",
+                  "{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"],
 }
 
 
@@ -75,11 +77,17 @@ class Settings:
     ocr_languages: str = "deu+eng"
     tesseract_cmd: str = ""    # leer = automatisch suchen
     ollama_model: str = "qwen2.5:7b"
+    # Bildmodell: liest Seitenbilder und Logos (auch ohne Text im Dokument), z. B. qwen2.5vl:7b,
+    # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
+    ollama_vision_model: str = ""
+    ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
     ocr_textebene: bool = True  # abgelegte PDFs durchsuchbar: OCR-Text unsichtbar, kaputte Schriften repariert
     bau_setup: bool = True     # Datei > Programm bauen: zusaetzlich Setup.exe (Inno Setup)
+    ordner_installation: str = ""   # zuletzt gewaehlter Ordner fuer Installationspakete / Setup
+    ordner_daten: str = ""          # zuletzt gewaehlter Ordner fuer Benutzerdaten (Export/Import)
     metadaten_xml: bool = False  # Angaben als .xml neben dem abgelegten PDF speichern
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300
@@ -87,9 +95,9 @@ class Settings:
     # {Leistungsart} {Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}
     # {Leistung} = genauere Leistung (z. B. 'Internet + Festnetz'); {Inhalt} = Leistung, sonst Leistungsart
     ablage_vorlage: str = "{Lieferant}\\{Typ}"
-    # {Zusatz} = freies Feld (z. B. Behandlung beim Arzt), leer = faellt weg
-    name_lang: str = "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"
-    name_kurz: str = "{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"
+    # {Zusatz|Leistung}: steht etwas im Zusatz (z. B. Behandlung beim Arzt), dann der Zusatz, sonst die Leistung
+    name_lang: str = "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}"
+    name_kurz: str = "{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}"
     dateiname: str = "kurz"            # welcher Vorschlag fuer den Zielpfad gilt: "kurz" oder "lang"
     # Unterordner nach Dokumenttyp ({Typ} in ablage_vorlage):
     #   "auto"  = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat (oder lieferanten.json es sagt)

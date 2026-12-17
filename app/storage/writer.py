@@ -56,6 +56,7 @@ class Writer:
         # Durchsuchbar machen (settings.ocr_textebene): Schriften reparieren, Texterkennung als Textebene.
         # words_for(quelle, seite) -> schon erkannte Woerter (Sitzung) oder None (dann hier erkennen, wenn ocr)
         self.settings, self.words_for, self.ocr = settings, words_for, ocr
+        self.release = None                        # (datei) -> eigene offene Dateien freigeben (Vorschau)
         self.searchable: dict = {"schriften": 0, "seiten": 0}
         self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.protocol = protocols_dir() / f"ablage_{self.stamp}.csv"
@@ -242,6 +243,28 @@ class Writer:
         return path
 
     # ------------------------------------------------------------ Original archivieren
+    RETRY_DELAYS = (0.3, 1.0, 2.0)
+
+    def _move_retry(self, source: Path, target: Path) -> None:
+        """Verschieben; ist die Datei kurz gesperrt (eigene Vorschau, Virenscanner, Windows-Suche), die
+        eigenen Dateien freigeben und nach kurzer Pause nochmals versuchen."""
+        import gc
+        import time
+        for delay in (0.0, *self.RETRY_DELAYS):
+            if delay:
+                if self.release:
+                    try:
+                        self.release(source)
+                    except Exception:
+                        pass
+                gc.collect()
+                time.sleep(delay)
+            try:
+                shutil.move(str(source), str(target))
+                return
+            except OSError as e:
+                if not _is_locked(e) or delay == self.RETRY_DELAYS[-1]:
+                    raise
     def archive(self, source: Path, archive_root: Path) -> WriteResult:
         """Original nach archive_root/<Jahr-Monat>/ verschieben (nie ueberschreiben)."""
         try:
@@ -249,7 +272,7 @@ class Writer:
             target_dir = Path(archive_root) / datetime.now().strftime("%Y-%m")
             target_dir.mkdir(parents=True, exist_ok=True)
             target = _free_name(target_dir / source.name)
-            shutil.move(str(source), str(target))
+            self._move_retry(source, target)
         except OSError as e:
             if _is_locked(e):
                 return WriteResult("Fehler", None, "Original ist in einem anderen Programm geoeffnet - "

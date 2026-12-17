@@ -1,13 +1,19 @@
 """KI-Vorschlag ueber lokales Ollama (offline, nichts verlaesst den Rechner).
 
-Nur als Rueckfall, wenn die Regeln unsicher sind. Das Ergebnis ist immer ein Vorschlag
-und wird mit hoechstens 60 % Sicherheit bewertet.
+- Textmodell (settings.ollama_model): liest den Text des Dokuments.
+- Bildmodell (settings.ollama_vision_model, z. B. qwen2.5vl): sieht zusaetzlich das Bild der ersten Seite -
+  versteht so auch Dokumente ohne Text (Scans, Fotos) und erkennt Logos.
+- Beispiele: bereits korrigierte Dokumente (app.llm.examples) werden als Beispiele mitgegeben. So 'lernt' die
+  KI aus den Korrekturen, ohne dass das Modell neu trainiert werden muss.
+Das Ergebnis ist immer ein Vorschlag (hoechstens 60 % Sicherheit, gelb markiert).
 """
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from app.recognition.service import Position, ServiceGuess
 from app.settings import Settings
@@ -29,8 +35,11 @@ PROMPT = """Bestimme fuer das folgende Dokument:
   "Reifenwechsel", "Kreditkartenabrechnung", "Definitive Steuerrechnung 2025". Bei mehreren Leistungen
   die wichtigsten (max. 3) mit " + " verbinden. Leer bei Dokumenten ohne Leistung (z. B. Lebenslauf).
 - "kategorie": genau eine aus dieser Liste: {categories}
+- "nummer": Rechnungs- bzw. Dokumentnummer (nicht Kunden- oder Vertragsnummer), leer wenn keine.
+- "datum": Datum des Dokuments im Format TT.MM.JJJJ, leer wenn unklar.
+- "betrag": zu bezahlender Gesamtbetrag als Zahl mit Punkt (z. B. 56.45), leer wenn keiner.
 - "sicherheit": Zahl von 0 bis 1, wie sicher du bist.
-
+{known}{examples}
 Rechnungspositionen (Text und Betrag):
 {positions}
 
@@ -45,6 +54,10 @@ class OllamaUnavailable(Exception):
     """Server nicht erreichbar oder Modell fehlt - fuer den restlichen Lauf abschalten."""
 
 
+IMAGE_NOTE = ("\nDas Bild zeigt die erste Seite des Dokuments. Nutze es vor allem fuer Logo, Briefkopf und "
+              "Aufbau - auch wenn unten kein oder wenig Text steht.\n")
+
+
 def _schema(categories: list[str], doctypes: list[str]) -> dict:
     return {
         "type": "object",
@@ -53,10 +66,63 @@ def _schema(categories: list[str], doctypes: list[str]) -> dict:
             "ersteller": {"type": "string"},
             "leistung": {"type": "string"},
             "kategorie": {"type": "string", "enum": categories},
+            "nummer": {"type": "string"},
+            "datum": {"type": "string"},
+            "betrag": {"type": "string"},
             "sicherheit": {"type": "number"},
         },
         "required": ["dokumenttyp", "ersteller", "leistung", "kategorie", "sicherheit"],
     }
+
+
+def page_image(pdf: Path, page_no: int = 1, max_px: int = 1400) -> str:
+    """Seite als PNG (Base64) fuer das Bildmodell; laengste Seite hoechstens max_px Pixel."""
+    import pymupdf
+    with pymupdf.open(str(pdf)) as doc:
+        page = doc[page_no - 1]
+        zoom = max_px / max(page.rect.width, page.rect.height)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        return base64.b64encode(pix.tobytes("png")).decode()
+
+
+def region_image(pdf: Path, page_no: int, rect, min_px: int = 300) -> str:
+    """Ausschnitt (z. B. markiertes Logo) als PNG (Base64), mind. min_px breit."""
+    import pymupdf
+    with pymupdf.open(str(pdf)) as doc:
+        page = doc[page_no - 1]
+        r = pymupdf.Rect(rect)
+        zoom = max(2.0, min_px / max(r.width, 1))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=r, alpha=False)
+        return base64.b64encode(pix.tobytes("png")).decode()
+
+
+def _known_block(known: list[str] | None) -> str:
+    if not known:
+        return ""
+    names = ", ".join(sorted(set(known), key=str.casefold)[:200])
+    return ("Bekannte Ersteller (wenn einer passt, genau diesen Namen verwenden): " + names + "\n")
+
+
+def _examples_block(examples: list[dict] | None) -> str:
+    if not examples:
+        return ""
+    out = ["\nBeispiele bereits geprüfter Dokumente (so wurden sie richtig eingeordnet):"]
+    for ex in examples:
+        v = ex.get("werte", {})
+        out.append(f"- Text: \"{ex.get('text', '')[:400]}\"\n  Richtig: " + json.dumps(
+            {"dokumenttyp": v.get("Typ", ""), "ersteller": v.get("Lieferant", ""), "leistung": v.get("Leistung", ""),
+             "kategorie": v.get("Leistungsart", "")}, ensure_ascii=False))
+    return "\n".join(out) + "\n"
+
+
+def list_models(settings: Settings, timeout: int = 5) -> list[str]:
+    """Installierte Ollama-Modelle (fuer die Auswahl)."""
+    try:
+        with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/tags", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url}") from e
+    return sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))
 
 
 def _post(url: str, payload: dict, timeout: int) -> dict:
@@ -66,34 +132,46 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def suggest_service(text: str, categories: list[str], positions: list[Position] | None = None,
-                    settings: Settings | None = None, doctypes: list[str] | None = None) -> ServiceGuess | None:
-    """Fragt Ollama nach Dokumenttyp, Ersteller, Leistung und Kategorie.
+def build_prompt(text: str, categories: list[str], doctypes: list[str], positions=None, known=None,
+                 examples=None, with_image: bool = False) -> str:
+    pos = "\n".join(f"- {p.text}: {p.amount}" for p in (positions or [])[:15]) or "(keine erkannt)"
+    return (PROMPT.format(categories=", ".join(categories), doctypes=", ".join(doctypes), positions=pos,
+                          text=(text or "(kein Text - nur das Bild)")[:MAX_TEXT], known=_known_block(known),
+                          examples=_examples_block(examples))
+            + (IMAGE_NOTE if with_image else ""))
 
+
+def suggest_service(text: str, categories: list[str], positions: list[Position] | None = None,
+                    settings: Settings | None = None, doctypes: list[str] | None = None,
+                    images: list[str] | None = None, known: list[str] | None = None,
+                    examples: list[dict] | None = None) -> ServiceGuess | None:
+    """Fragt Ollama nach Dokumenttyp, Ersteller, Leistung, Kategorie, Nummer, Datum und Betrag.
+
+    images: Seitenbilder (Base64-PNG) fuer das Bildmodell; ohne Bildmodell wird nur der Text geschickt.
     Wirft OllamaUnavailable, wenn Ollama fehlt.
     """
     settings = settings or Settings.load()
     cats = list(categories) + ["Sonstiges"]
     types = list(dict.fromkeys(list(doctypes or ["Rechnung"]) + ["Sonstiges"]))
-    pos = "\n".join(f"- {p.text}: {p.amount}" for p in (positions or [])[:15]) or "(keine erkannt)"
+    vision = bool(images) and bool(getattr(settings, "ollama_vision_model", ""))
+    model = settings.ollama_vision_model if vision else settings.ollama_model
+    user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision)}
+    if vision:
+        user["images"] = list(images)
     payload = {
-        "model": settings.ollama_model,
+        "model": model,
         "stream": False,
         "format": _schema(cats, types),
         "options": {"temperature": 0},
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": PROMPT.format(categories=", ".join(cats), doctypes=", ".join(types),
-                                                      positions=pos, text=text[:MAX_TEXT])},
-        ],
+        "messages": [{"role": "system", "content": SYSTEM}, user],
     }
     url = settings.ollama_url.rstrip("/") + "/api/chat"
     try:
         data = _post(url, payload, settings.ollama_timeout)
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            raise OllamaUnavailable(f"Modell '{settings.ollama_model}' nicht gefunden "
-                                    f"(installieren: ollama pull {settings.ollama_model})") from e
+            raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
+                                    f"(installieren: ollama pull {model})") from e
         if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
             payload["format"] = "json"
             try:
@@ -107,7 +185,45 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
                                 f"(laeuft die Ollama-App?)") from e
     except (TimeoutError, OSError, ValueError):
         return None
-    return parse_answer(data, cats, types)
+    g = parse_answer(data, cats, types)
+    if g:
+        g.via_image = vision
+    return g
+
+
+LOGO_PROMPT = ("Das Bild zeigt einen Ausschnitt eines Briefes oder einer Rechnung (meist ein Firmenlogo). "
+               "Welche Firma, Behoerde oder Organisation ist das? Antworte nur mit JSON: "
+               "{{\"name\": \"...\", \"sicherheit\": 0.0}}. Leer, wenn nicht erkennbar.\n{known}")
+
+
+def identify_logo(image_b64: str, settings: Settings | None = None, known: list[str] | None = None) -> str:
+    """Firma eines Logos (Bildmodell). '' wenn unklar. Wirft OllamaUnavailable."""
+    settings = settings or Settings.load()
+    model = getattr(settings, "ollama_vision_model", "")
+    if not model:
+        raise OllamaUnavailable("Kein Bildmodell eingestellt (Menü KI › Bildmodell)")
+    payload = {"model": model, "stream": False, "options": {"temperature": 0},
+               "format": {"type": "object", "properties": {"name": {"type": "string"},
+                                                            "sicherheit": {"type": "number"}},
+                          "required": ["name"]},
+               "messages": [{"role": "user", "content": LOGO_PROMPT.format(known=_known_block(known)),
+                             "images": [image_b64]}]}
+    try:
+        data = _post(settings.ollama_url.rstrip("/") + "/api/chat", payload, settings.ollama_timeout)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise OllamaUnavailable(f"Modell '{model}' nicht gefunden (installieren: ollama pull {model})") from e
+        return ""
+    except (urllib.error.URLError, ConnectionError) as e:
+        raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url}") from e
+    except (TimeoutError, OSError, ValueError):
+        return ""
+    try:
+        ans = json.loads(data["message"]["content"])
+        name = str(ans.get("name") or "").strip().strip("\"'.")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ""
+    return name if 2 <= len(name) <= 60 and name.lower() not in ("unbekannt", "keine", "none", "-") else ""
 
 
 def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None = None) -> ServiceGuess | None:
@@ -127,14 +243,27 @@ def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None =
     dt = dt if doctypes and dt in doctypes else None
     sup = str(ans.get("ersteller") or "").strip().strip("\"'.")
     sup = sup if 2 <= len(sup) <= 60 and sup.lower() not in empty else None
-    if not (name or dt or sup):
+    def field(key: str, limit: int = 40) -> str:
+        v = str(ans.get(key) or "").strip()
+        return v if v and len(v) <= limit and v.lower() not in empty else ""
+    number, date, amount = field("nummer"), field("datum", 12), field("betrag", 20)
+    import re as _re
+    m = _re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", date)
+    date = f"{m.group(3)}.{int(m.group(2)):02d}.{int(m.group(1)):02d}" if m else ""
+    amount = amount.replace("'", "").replace(" ", "").replace(",", ".")
+    amount = amount if _re.fullmatch(r"-?\d+(\.\d{1,2})?", amount) else ""
+    if amount and "." not in amount:
+        amount += ".00"
+    elif amount and len(amount.split(".")[1]) == 1:
+        amount += "0"
+    if not (name or dt or sup or number or amount):
         return None
     try:
         own = max(0.0, min(1.0, float(ans.get("sicherheit", 0.5))))
     except (TypeError, ValueError):
         own = 0.5
     return ServiceGuess(name, round(min(MAX_CONF, 0.3 + 0.3 * own), 2), "KI (Ollama)", category=cat,
-                        doctype=dt, supplier=sup)
+                        doctype=dt, supplier=sup, number=number, date=date, amount=amount)
 
 
 def processor_info(settings: Settings, timeout: int = 5) -> str:

@@ -158,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("variante", choices=["pyinstaller", "nuitka"])
     ap.add_argument("--setup", action="store_true", help="zusaetzlich Setup.exe mit Inno Setup")
     ap.add_argument("--ohne-tesseract", action="store_true", help="Texterkennung nicht mitpacken")
+    ap.add_argument("--ziel", help="Paket (ZIP) und Setup zusaetzlich in diesen Ordner kopieren")
     args = ap.parse_args(argv)
     DIST.mkdir(exist_ok=True)
     out = build_pyinstaller() if args.variante == "pyinstaller" else build_nuitka()
@@ -165,11 +166,18 @@ def main(argv: list[str] | None = None) -> int:
         add_tesseract(out)
     smoke_test(out)
     print(f"Programmordner: {out}")
-    print(f"Paket:          {make_zip(out, args.variante)}")
-    if args.setup:
-        setup = make_setup(out, args.variante)
-        if setup:
-            print(f"Setup:          {setup}")
+    pkg = make_zip(out, args.variante)
+    setup = make_setup(out, args.variante) if args.setup else None
+    if args.ziel:                                   # gewaehlter Ordner (z. B. USB-Stick, Netzlaufwerk)
+        ziel = Path(args.ziel)
+        ziel.mkdir(parents=True, exist_ok=True)
+        if ziel.resolve() != Path(pkg).parent.resolve():
+            pkg = Path(shutil.copy2(pkg, ziel / Path(pkg).name))
+            if setup:
+                setup = Path(shutil.copy2(setup, ziel / Path(setup).name))
+    print(f"Paket:          {pkg}")
+    if setup:
+        print(f"Setup:          {setup}")
     return 0
 
 

@@ -64,9 +64,10 @@ Protokoll:          %TEMP%\\rechnungs-sortierer-installation.log
 """
 
 
-def default_target(with_data: bool = True) -> Path:
+def default_target(with_data: bool = True, folder: str | Path | None = None) -> Path:
+    """Vorschlag fuer das Installationspaket: zuletzt gewaehlter Ordner, sonst Desktop."""
     desk = Path.home() / "Desktop"
-    base = desk if desk.is_dir() else Path.home()
+    base = Path(folder) if folder and Path(folder).is_dir() else (desk if desk.is_dir() else Path.home())
     kind = "Komplett" if with_data else "Installer"
     return base / f"Rechnungs-Sortierer-{kind}_{__version__.split()[0]}_{datetime.now():%Y-%m-%d}.zip"
 

@@ -46,7 +46,12 @@ class ImageCache:
 
 
 class DocCache:
-    """Offene PDF-Dateien wiederverwenden (das Oeffnen grosser Dateien kostet Zeit). Je Thread eine."""
+    """Offene PDF-Dateien wiederverwenden (das Oeffnen grosser Dateien kostet Zeit). Je Thread eine.
+
+    Die Dateien werden in den Speicher gelesen und von dort geoeffnet: so haelt die Vorschau keine Datei
+    offen, und Windows kann das Original beim Archivieren verschieben (sonst "in einem anderen Programm
+    geoeffnet").
+    """
 
     def __init__(self, max_docs: int = 6):
         self.max_docs = max_docs
@@ -55,7 +60,7 @@ class DocCache:
     def get(self, pdf: Path) -> pymupdf.Document:
         doc = self._d.get(pdf)
         if doc is None or doc.is_closed:
-            doc = pymupdf.open(str(pdf))
+            doc = pymupdf.open(stream=Path(pdf).read_bytes(), filetype="pdf")
             self._d[pdf] = doc
         self._d.move_to_end(pdf)
         while len(self._d) > self.max_docs:

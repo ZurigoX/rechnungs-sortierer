@@ -189,6 +189,8 @@ class Session:
         self.learned: list[str] = []
         self._words: dict[tuple[Path, int], list] = {}
         self._sizes: dict[tuple[Path, int], tuple[float, float]] = {}
+        self._logos: dict[tuple[Path, int, bool], list] = {}
+        self.release_hooks: list = []               # Oberflaeche: offene Vorschau-Dateien schliessen
         from app.pdf.localcache import LocalCopies
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
@@ -270,10 +272,68 @@ class Session:
         else:
             segs = propose_segments(pages, self.settings.eigene_namen)
         layout = lambda no, pdf=pdf: self.layout_for(pdf, no)
+        logos = lambda no, read=False, pdf=pdf: self.logos_for(pdf, no, read)
+        image = lambda no, pdf=pdf: self.page_image(pdf, no)
         for i, seg in enumerate(segs, 1):
-            r = self._analyze(pages, seg, i, layout=layout)
+            r = self._analyze(pages, seg, i, layout=layout, logos=logos, page_image=image)
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
         return out
+
+    def logos_for(self, pdf: Path, page_no: int, read_text: bool = False) -> list:
+        """Logos im Briefkopf einer Seite (Fingerabdruck, auf Wunsch gelesener Schriftzug); zwischengespeichert."""
+        from app.recognition.logo import page_logos
+        key = (pdf, page_no, bool(read_text and self.use_ocr))
+        if key not in self._logos:
+            try:
+                self._logos[key] = page_logos(self.local_path(pdf), page_no, self.settings, read_text=key[2])
+            except Exception:
+                self._logos[key] = []
+        return self._logos[key]
+
+    def release_files(self, path: Path | None = None) -> None:
+        """Eigene offene Dateien freigeben (Vorschau der Oberflaeche), damit Windows sie verschieben kann."""
+        for fn in list(self.release_hooks):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def learn_example(self, d: Doc) -> bool:
+        """Bestaetigte Werte als KI-Beispiel merken (siehe app.llm.examples)."""
+        if not getattr(self.settings, "ki_beispiele", True):
+            return False
+        from app.llm.examples import add
+        return add(d.row.get("text", ""), d.values)
+
+    def ask_ki(self, i: int, with_image: bool = True):
+        """KI fuer ein Dokument fragen (Knopf 'KI fragen'). Liefert ServiceGuess oder None.
+
+        Wirft OllamaUnavailable, wenn Ollama fehlt.
+        """
+        from app.llm.examples import similar
+        from app.llm.ollama import suggest_service
+        d = self.docs[i]
+        text = d.row.get("text", "")
+        images = []
+        if with_image and self.settings.ollama_vision_model and d.pages:
+            images = [self.page_image(*d.pages[0])]
+        ex = similar(text, d.values.get("Lieferant", "")) if self.settings.ki_beispiele else []
+        return suggest_service(text, self.category_names(), d.row.get("positions") or [], self.settings,
+                               self.doctype_names(), images=images, known=self.known_folders(), examples=ex)
+
+    def learn_logo(self, d: Doc, data: dict | None = None) -> int:
+        """Logos der ersten Seite dem Lieferanten des Dokuments zuordnen (beim Ablegen und Lernen)."""
+        from app.recognition.learned import load_learned, save_learned
+        from app.recognition.logo import remember_logos
+        sup = d.values.get("Lieferant", "").strip()
+        if not sup or not d.pages:
+            return 0
+        own = data is None
+        data = load_learned() if own else data
+        n = remember_logos(self.logos_for(*d.pages[0]), sup, data)
+        if own and n:
+            save_learned(data)
+        return n
 
     def layout_for(self, pdf: Path, page_no: int):
         """Woerter mit Lage und Seitengroesse (gelernte Bereiche, Wert neben/unter Beschriftung)."""
@@ -354,10 +414,15 @@ class Session:
             if progress:
                 progress(k, len(pdfs), pdf)
 
-    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True, layout=None) -> dict:
+    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True, layout=None,
+                 logos=None, page_image=None) -> dict:
         return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
                                    self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
-                                   self.router, planned=False, layout=layout)
+                                   self.router, planned=False, layout=layout, logos=logos, page_image=page_image)
+
+    def page_image(self, pdf: Path, no: int) -> str:
+        from app.llm.ollama import page_image
+        return page_image(self.local_path(pdf), no)
 
     def _analyze_parts(self, parts: list[Part], ki: bool = True) -> dict:
         """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
@@ -371,7 +436,10 @@ class Session:
                 virt.append(PageContent(n, src.text, src.method))
                 where[n] = (p.pdf, no)
         layout = lambda k: self.layout_for(*where[k]) if k in where else None
-        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki, layout=layout)
+        logos = lambda k, read=False: self.logos_for(*where[k], read) if k in where else []
+        image = lambda k: self.page_image(*where[k])
+        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki, layout=layout, logos=logos,
+                             page_image=image)
 
     def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
         single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""
@@ -525,6 +593,11 @@ class Session:
     # ------------------------------------------------------------ Bearbeiten
     def doctype_names(self) -> list[str]:
         return sorted(self.doctypes, key=str.casefold)
+
+    def service_names(self, category: str) -> list[str]:
+        """Leistungen einer Leistungsart (fuer die Auswahl im Feld 'Leistung'); {Jahr} bleibt stehen."""
+        spec = self.categories.get(category) or {}
+        return list((spec.get("leistungen") or {}).keys())
 
     def category_names(self) -> list[str]:
         return sorted(self.categories, key=str.casefold)
@@ -848,6 +921,7 @@ class Session:
         self.checkpoint("Ablegen", kind="ablage")
         writer = Writer(local=self.local.get, settings=self.settings, ocr=self.use_ocr,
                         words_for=lambda pdf, no: self.words_for(pdf, no) if self.needs_ocr_words(pdf, no) else None)
+        writer.release = self.release_files
         for i in todo:
             d = self.docs[i]
             if not d.root or not d.target:
@@ -860,6 +934,11 @@ class Session:
                                     d.target.folder, d.target.filename, root=d.root)
             d.status, d.path, d.message = res.status, res.path, res.message
             if res.status == "abgelegt":
+                try:
+                    self.learn_logo(d)                 # bestaetigter Lieferant: Logo merken
+                    self.learn_example(d)              # und als Beispiel fuer die KI
+                except Exception:
+                    pass
                 if self.settings.metadaten_xml:
                     d.xml = writer.write_metadata(
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
@@ -890,6 +969,13 @@ class Session:
         d = self.docs[i]
         self.checkpoint("Korrekturen lernen")
         msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d))
+        try:
+            if self.learn_logo(d):
+                msgs.append(f"{d.values.get('Lieferant')}: Logo gemerkt")
+            if self.learn_example(d):
+                msgs.append("als Beispiel für die KI gemerkt")
+        except Exception:
+            pass
         self.supplier_settings = load_supplier_settings()
         self.aliases = supplier_aliases(self.supplier_settings)
         return msgs

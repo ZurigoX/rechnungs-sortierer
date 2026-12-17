@@ -19,7 +19,9 @@ SOURCES = {"Briefkopf": "Name im Briefkopf (oberer Teil der ersten Seite)",
            "Alias (Webadresse)": "weiterer Name/Webadresse aus Listen › Lieferanten",
            "gelernt (IBAN)": "IBAN gehört zu diesem Lieferanten (gelernt)",
            "Rechnungssteller": "steht als Rechnungssteller im Text", "Fusszeile": "Name in der Fusszeile",
-           "Webadresse": "Webadresse im Text", "KI (Ollama)": "von der KI vorgeschlagen"}
+           "Webadresse": "Webadresse im Text", "KI (Ollama)": "von der KI vorgeschlagen",
+           "gelernt (Logo)": "Logo im Briefkopf erkannt (gelernt beim Ablegen)",
+           "Logo (Schriftzug)": "Schriftzug des Logos gelesen (Texterkennung)"}
 
 
 def _source(src: str) -> str:

@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
-                               QFormLayout,
+                               QFormLayout, QInputDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QStyledItemDelegate,
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
@@ -362,6 +362,7 @@ class MainWindow(QMainWindow):
             a.setToolTip(tip)
         m_lists.addSeparator()
         m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
+        self._build_ki_menu(mb.addMenu("&KI"))
         m_help = mb.addMenu("&Hilfe")
         self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
         self.lbl_version = QLabel(f"  Version {VERSION}  ")
@@ -457,11 +458,12 @@ class MainWindow(QMainWindow):
         form = QFormLayout(form_w)
         self.inputs: dict[str, QWidget] = {}
         self.pick_buttons: dict[str, QToolButton] = {}
+        self.clear_buttons: dict[str, QToolButton] = {}
         self.pick_key: str | None = None
         for key in FIELDS:
-            if key in ("Empfaenger", "Lieferant", "Typ", "Leistungsart"):
+            if key in ("Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung"):
                 w = QComboBox()
-                w.setEditable(key in ("Lieferant", "Leistungsart", "Typ"))
+                w.setEditable(key in ("Lieferant", "Leistungsart", "Typ", "Leistung"))
                 w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
                 if w.isEditable():
                     w.lineEdit().editingFinished.connect(lambda k=key: self._edited(k))
@@ -477,9 +479,16 @@ class MainWindow(QMainWindow):
             pick.setCheckable(True)
             pick.clicked.connect(lambda on, k=key: self.start_pick(k) if on else self.stop_pick())
             self.pick_buttons[key] = pick
+            clr = QToolButton()
+            clr.setText("✕")
+            clr.setToolTip(f"{LABELS.get(key, key)} leeren")
+            clr.setAutoRaise(True)
+            clr.clicked.connect(lambda _=False, k=key: self.clear_field(k))
+            self.clear_buttons[key] = clr
             row_w = QWidget()
             rl = QHBoxLayout(row_w)
             rl.setContentsMargins(0, 0, 0, 0)
+            rl.addWidget(clr)
             rl.addWidget(w, 1)
             rl.addWidget(pick)
             lbl = QLabel(LABELS.get(key, key))
@@ -502,7 +511,11 @@ class MainWindow(QMainWindow):
                                   "kommen sie für diesen Lieferanten von selbst")
         self.btn_why = QPushButton("Warum? – Erkennung erklären  (Strg+I)")
         self.btn_why.setToolTip("Welche Regel hat zu welchem Wert geführt – und wo man sie ändert")
-        for b in (self.btn_ok, self.btn_learn, self.btn_again, self.btn_why):
+        self.btn_ki = QPushButton("KI fragen  (Strg+K)")
+        self.btn_ki.setToolTip("Die lokale KI (Ollama) liest dieses Dokument – mit Bildmodell auch das Seitenbild\n"
+                               "(Logo, Scans ohne Text) – und schlägt Typ, Lieferant, Leistung, Nummer, Datum und\n"
+                               "Betrag vor. Abweichende Werte einzeln übernehmen. Einstellungen: Menü KI.")
+        for b in (self.btn_ok, self.btn_learn, self.btn_again, self.btn_why, self.btn_ki):
             form.addRow(b)
 
         self.positions = PositionsPanel(self.session.settings, self.use_ocr,
@@ -582,6 +595,14 @@ class MainWindow(QMainWindow):
         self._recheck = QTimer(self)
         self._recheck.setSingleShot(True)
         self._recheck.timeout.connect(self.check_new)
+        # Listen (Lieferanten, Typen, Leistungsarten) ueberwachen: auch von aussen geaendert -> Auswahl neu
+        self.list_watcher = QFileSystemWatcher(self)
+        self.list_watcher.fileChanged.connect(lambda _: self._lists_timer.start())
+        self._lists_timer = QTimer(self)
+        self._lists_timer.setSingleShot(True)
+        self._lists_timer.setInterval(600)
+        self._lists_timer.timeout.connect(self._lists_changed_on_disk)
+        self._watch_lists()
         self._append_mode = False
         self.act_profiles.triggered.connect(self.manage_profiles)
         self.act_app_export.triggered.connect(self.export_app)
@@ -621,6 +642,8 @@ class MainWindow(QMainWindow):
         self.btn_edit_pos.clicked.connect(lambda: self.tabs.setCurrentWidget(self.pos_tab))
         self.btn_learn.clicked.connect(self.learn_corrections)
         self.btn_why.clicked.connect(self.explain_current)
+        self.btn_ki.clicked.connect(self.ask_ki)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.ask_ki)
         QShortcut(QKeySequence("Ctrl+I"), self, activated=self.explain_current)
         self.preloader.done.connect(self._preloaded)
         self.positions.tableChanged.connect(self._sync_table_overlay)
@@ -678,6 +701,10 @@ class MainWindow(QMainWindow):
         words = [w for w in self.positions.words_for(pdf, no)
                  if (w.x0 + w.x1) / 2 >= x0 and (w.x0 + w.x1) / 2 <= x1 and w.yc >= y0 and w.yc <= y1]
         text = " ".join(" ".join(w.text for w in ln) for ln in group_lines(words))
+        if not text and key == "Lieferant":         # Logo ohne Text: Schriftzug lesen, sonst die KI fragen
+            self.session.docs[row].picks[key] = (pdf, no, tuple(rect))
+            self._pick_logo(row, pdf, no, rect)
+            return
         if not text:
             self.say("Im markierten Bereich wurde kein Text gefunden (bei Scans: Texterkennung nötig).")
             return
@@ -696,6 +723,62 @@ class MainWindow(QMainWindow):
                  + (f"  (markiert: {text})" if text != value else ""))
 
     # ------------------------------------------------------------ Vorladen
+    def _pick_logo(self, row: int, pdf, no: int, rect) -> None:
+        """Markiertes Logo: erst Texterkennung des Ausschnitts, sonst das Bildmodell der KI."""
+        import pymupdf
+        from app.recognition.logo import _ocr
+        from app.recognition.supplier import match_known
+        self.stop_pick()
+        known = self.session.known_folders()
+        text = ""
+        try:
+            with pymupdf.open(str(self.session.local_path(pdf))) as doc:
+                text = _ocr(doc[no - 1], pymupdf.Rect(rect), self.session.settings)
+        except Exception:
+            text = ""
+        if text:
+            name = match_known(text, known) or next(
+                (match_known(w, known) for w in sorted(text.split(), key=len, reverse=True)
+                 if len(w) >= 3 and match_known(w, known)), None)
+            if name:
+                self._set_input("Lieferant", name)
+                self._edited("Lieferant")
+                self.say(f"Lieferant aus dem Logo gelesen: {name} (Schriftzug «{text}»)")
+                return
+        if not self.session.settings.ollama_vision_model:
+            self.say("Im Logo wurde kein bekannter Name gelesen"
+                     + (f" (Texterkennung: «{text}»)" if text else "")
+                     + ". Für Logos ohne lesbaren Schriftzug ein Bildmodell einstellen (Menü KI › Bildmodell).")
+            return
+        from app.gui.ki_dialog import KiWorker
+        from app.llm.ollama import identify_logo, region_image
+        settings, path = self.session.settings, self.session.local_path(pdf)
+        uid = self.session.docs[row].uid
+        self.say("Logo wird von der KI gelesen …")
+        w = KiWorker(lambda: identify_logo(region_image(path, no, rect), settings, known), self)
+        w.done.connect(lambda name, err, uid=uid: self._logo_done(uid, name, err))
+        self._logo_worker = w
+        w.start()
+
+    def _logo_done(self, uid: int, name, err: str) -> None:
+        from app.recognition.supplier import match_known
+        self._logo_worker = None
+        if err:
+            self.say(f"KI: {err}")
+            return
+        if not name:
+            self.say("Die KI hat das Logo nicht erkannt – Lieferant bitte von Hand wählen.")
+            return
+        row = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
+        if row < 0:
+            return
+        folder = match_known(name, self.session.known_folders()) or name
+        if row != self.current():
+            self.table.selectRow(row)
+        self._set_input("Lieferant", folder)
+        self._edited("Lieferant")
+        self.say(f"Lieferant aus dem Logo (KI): {folder}" + (f" (gelesen: {name})" if folder != name else ""))
+
     def _image(self, pdf: Path, no: int):
         img = self.images.get((pdf, no))
         if img is None:
@@ -903,16 +986,29 @@ class MainWindow(QMainWindow):
             if new_input and (old_input is None or Path(old_input) != new_input):
                 self.set_input(new_input, previous=old_input)     # Eingang geaendert: gleich lesen
 
+    def _last_folder(self, kind: str) -> str:
+        """Zuletzt gewaehlter Ordner ('installation' oder 'daten'), sofern es ihn noch gibt."""
+        d = getattr(Settings.load(), f"ordner_{kind}", "")
+        return d if d and Path(d).is_dir() else ""
+
+    def _remember_folder(self, kind: str, folder: Path) -> None:
+        st = Settings.load()
+        if getattr(st, f"ordner_{kind}", "") != str(folder):
+            setattr(st, f"ordner_{kind}", str(folder))
+            st.save()
+
     def export_app(self) -> None:
         from app.bundle import build, default_target
         with_data = QMessageBox.question(
             self, "Ganze App exportieren",
             "Benutzerdaten mitnehmen?\n(Profile, Empfänger, Gelerntes, Vorlagen, Lieferanten, Kategorien, "
             "Typen, Protokolle - keine PDFs)") == QMessageBox.StandardButton.Yes
-        path, _ = QFileDialog.getSaveFileName(self, "Installationspaket speichern",
-                                              str(default_target(with_data)), "ZIP (*.zip)")
+        path, _ = QFileDialog.getSaveFileName(self, "Installationspaket speichern – wohin?",
+                                              str(default_target(with_data, self._last_folder("installation"))),
+                                              "ZIP (*.zip)")
         if not path:
             return
+        self._remember_folder("installation", Path(path).parent)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             out = build(Path(path), with_data=with_data)
@@ -926,16 +1022,19 @@ class MainWindow(QMainWindow):
 
     def export_data(self) -> None:
         from app.datenpaket import default_export_path, export_data
-        path, _ = QFileDialog.getSaveFileName(self, "Benutzerdaten exportieren", str(default_export_path()),
-                                              "ZIP (*.zip)")
+        path, _ = QFileDialog.getSaveFileName(self, "Benutzerdaten exportieren – wohin?",
+                                              str(default_export_path(self._last_folder("daten"))), "ZIP (*.zip)")
         if path:
+            self._remember_folder("daten", Path(path).parent)
             self.say(f"Benutzerdaten gespeichert: {export_data(Path(path))}")
 
     def import_data(self) -> None:
         from app.datenpaket import import_data
-        path, _ = QFileDialog.getOpenFileName(self, "Benutzerdaten importieren", str(Path.home()), "ZIP (*.zip)")
+        path, _ = QFileDialog.getOpenFileName(self, "Benutzerdaten importieren",
+                                              self._last_folder("daten") or str(Path.home()), "ZIP (*.zip)")
         if not path:
             return
+        self._remember_folder("daten", Path(path).parent)
         if QMessageBox.question(self, "Benutzerdaten importieren",
                                 "Die aktuellen Einstellungen werden ersetzt (vorher gesichert). Weiter?") \
                 != QMessageBox.StandardButton.Yes:
@@ -1047,7 +1146,10 @@ class MainWindow(QMainWindow):
                 "Die App bleibt währenddessen bedienbar. Fortschritt im Protokoll unten.") \
                 != QMessageBox.StandardButton.Yes:
             return False
-        cmd = bt.build_command(variant, setup)
+        target = self._ask_build_target()
+        if target is None:
+            return False
+        cmd = bt.build_command(variant, setup, target or None)
         self._build_out = []
         proc = QProcess(self)
         proc.setWorkingDirectory(str(bt.script().parent.parent))
@@ -1064,6 +1166,17 @@ class MainWindow(QMainWindow):
         self.lbl_build.show()
         proc.start(cmd[0], cmd[1:])
         return True
+
+    def _ask_build_target(self) -> str | None:
+        """Ordner fuer Installationspaket und Setup (zuletzt gewaehlter vorgeschlagen). None = abgebrochen."""
+        from app.buildtools import dist_dir
+        start = self._last_folder("installation") or str(dist_dir())
+        d = QFileDialog.getExistingDirectory(self, "Wohin sollen Installationspaket und Setup gespeichert werden?",
+                                             start)
+        if not d:
+            return None
+        self._remember_folder("installation", Path(d))
+        return d
 
     def _build_output(self) -> None:
         if not self.build_proc:
@@ -1433,6 +1546,7 @@ class MainWindow(QMainWindow):
             why = {e.key: e.reason for e in self.explain_items(row)}
         except Exception:                            # Erklaerung ist nur Zusatz
             why = {}
+        self._fill_services(d.values.get("Leistungsart", ""))
         for key, w in self.inputs.items():
             val = d.values.get(key, "")
             if isinstance(w, QComboBox):
@@ -1443,6 +1557,7 @@ class MainWindow(QMainWindow):
                 w.setText(val)
             w.setEnabled(not d.filed)
             self.pick_buttons[key].setEnabled(not d.filed)
+            self.clear_buttons[key].setEnabled(not d.filed and bool(val))
             unsure = key in d.unsure()
             w.setStyleSheet("background: #fff4c2; color: #000" if unsure else "")
             tip = self._alternatives(d, key)
@@ -1605,7 +1720,7 @@ class MainWindow(QMainWindow):
             if choice == "leistung":                       # war eigentlich eine Leistung
                 self.session.set_value(row, "Leistung", val)
                 w.setCurrentText(d.values.get("Leistungsart", ""))
-                self.inputs["Leistung"].setText(d.values.get("Leistung", ""))
+                self._set_input("Leistung", d.values.get("Leistung", ""))
                 self.model.refresh()
                 self._syncing = True                      # Auswahl behalten, Vorschau nicht springen lassen
                 self.table.selectRow(row)
@@ -1744,6 +1859,7 @@ class MainWindow(QMainWindow):
     def _refresh_choices(self) -> None:
         """Auswahllisten neu fuellen, angezeigte Werte bleiben (z. B. nach neuem Lieferanten)."""
         s = self.session
+        self._fill_services(self.inputs["Leistungsart"].currentText())
         for key, items in (("Empfaenger", s.recipients()), ("Lieferant", s.known_folders()),
                            ("Typ", s.doctype_names()), ("Leistungsart", [""] + s.category_names())):
             cb: QComboBox = self.inputs[key]
@@ -1755,6 +1871,237 @@ class MainWindow(QMainWindow):
                 cb.addItem(cur)
             cb.setCurrentText(cur)
             cb.blockSignals(False)
+
+    def _set_input(self, key: str, val: str) -> None:
+        w = self.inputs[key]
+        if isinstance(w, QComboBox):
+            if val and w.findText(val) < 0:
+                w.addItem(val)
+            if val or w.isEditable():
+                w.setCurrentText(val)
+            else:
+                w.setCurrentIndex(-1)
+        else:
+            w.setText(val)
+
+    def clear_field(self, key: str) -> None:
+        """Knopf ✕: Feld leeren (Rueckgaengig moeglich)."""
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        self._set_input(key, "")
+        self._edited(key)
+
+    def _fill_services(self, category: str) -> None:
+        """Auswahl 'Leistung': die Leistungen der gewaehlten Leistungsart (freie Eingabe bleibt moeglich)."""
+        cb: QComboBox = self.inputs["Leistung"]
+        cur = cb.currentText()
+        cb.blockSignals(True)
+        cb.clear()
+        date = self.inputs["Datum"].text() if hasattr(self.inputs["Datum"], "text") else ""
+        year = date[:4] if date[:4].isdigit() else ""
+        cb.addItems([""] + [n.replace("{Jahr}", year).strip() if year else n
+                            for n in self.session.service_names(category)])
+        cb.setCurrentText(cur)
+        cb.blockSignals(False)
+
+    # ------------------------------------------------------------ Listen-Dateien beobachten
+    def _watch_lists(self) -> None:
+        from app import lists
+        files = [str(p) for p in lists.data_files() if p.exists()]
+        missing = [f for f in files if f not in self.list_watcher.files()]
+        if missing:
+            self.list_watcher.addPaths(missing)
+
+    def _lists_changed_on_disk(self) -> None:
+        """Lieferanten/Typen/Leistungsarten-Datei wurde geaendert: Auswahllisten sofort aktualisieren."""
+        try:
+            self.session.reload_lists()
+        except Exception:
+            return
+        self._refresh_choices()
+        self._watch_lists()                          # Editoren ersetzen die Datei: wieder beobachten
+
+    # ------------------------------------------------------------ KI
+    def _build_ki_menu(self, m) -> None:
+        m.setToolTipsVisible(True)
+        from PySide6.QtGui import QActionGroup
+        grp = QActionGroup(self)
+        self.ki_actions = {}
+        for mode, label, tip in (
+                ("aus", "Aus", "Nur Regeln und Gelerntes, keine KI"),
+                ("auto", "Nur wenn unsicher", "KI fragen, wenn Typ, Lieferant oder Leistung unsicher sind oder das "
+                                              "Dokument kaum Text hat (Scan, Foto, nur Logo)"),
+                ("immer", "Bei jedem Dokument", "KI bei jedem Dokument fragen (langsamer; zum Vergleich)")):
+            a = m.addAction(label, lambda md=mode: self.set_ki_mode(md))
+            a.setCheckable(True)
+            a.setToolTip(tip)
+            grp.addAction(a)
+            self.ki_actions[mode] = a
+        self.ki_actions.get(self.session.ki.mode, self.ki_actions["aus"]).setChecked(True)
+        m.addSeparator()
+        self.act_ki_text = m.addAction("", lambda: self.choose_ki_model("text"))
+        self.act_ki_text.setToolTip("Modell für den Text der Dokumente (z. B. qwen2.5:7b)")
+        self.act_ki_vision = m.addAction("", lambda: self.choose_ki_model("bild"))
+        self.act_ki_vision.setToolTip("Modell, das Bilder versteht: liest Seitenbilder und Logos – auch Dokumente\n"
+                                      "ohne Text. Empfehlung: qwen2.5vl:7b (gut für Deutsch und Dokumente),\n"
+                                      "Alternativen gemma3:12b, llama3.2-vision. Installieren: ollama pull <name>")
+        m.addAction("Verbindung testen", self.test_ki)
+        m.addSeparator()
+        self.act_ki_examples = m.addAction("", self.toggle_ki_examples)
+        self.act_ki_examples.setCheckable(True)
+        self.act_ki_examples.setToolTip("Abgelegte und gelernte Dokumente werden als Beispiele an die KI gegeben.\n"
+                                        "So lernt sie aus deinen Korrekturen – ohne Training, sofort.")
+        m.addAction("Beispiele löschen…", self.clear_ki_examples)
+        m.addAction("Trainingsdaten exportieren…", self.export_ki_training).setToolTip(
+            "Alle Beispiele als JSONL (Chat-Format) – zum echten Nachtrainieren (Feinabstimmung, z. B. Unsloth)")
+        m.aboutToShow.connect(self._update_ki_menu)
+        self._update_ki_menu()
+
+    def _update_ki_menu(self) -> None:
+        from app.llm import examples
+        st = self.session.settings
+        self.act_ki_text.setText(f"Textmodell: {st.ollama_model}…")
+        self.act_ki_vision.setText(f"Bildmodell: {st.ollama_vision_model or '(keins)'}…")
+        self.act_ki_examples.setChecked(bool(st.ki_beispiele))
+        self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
+
+    def _save_setting(self, **kw) -> None:
+        st = Settings.load()
+        for k, v in kw.items():
+            setattr(st, k, v)
+            setattr(self.session.settings, k, v)
+        st.save()
+
+    def set_ki_mode(self, mode: str) -> None:
+        from app import cli
+        self._save_setting(ki_modus=mode)
+        self.session.ki = cli.KiState(mode)
+        self.say({"aus": "KI aus.", "auto": "KI hilft, wenn die Erkennung unsicher ist.",
+                  "immer": "KI wird bei jedem Dokument gefragt."}[mode])
+
+    def choose_ki_model(self, kind: str) -> None:
+        from app.llm.ollama import OllamaUnavailable, list_models
+        st = self.session.settings
+        try:
+            models = list_models(st)
+        except OllamaUnavailable as e:
+            models = []
+            self.say(str(e))
+        cur = st.ollama_model if kind == "text" else st.ollama_vision_model
+        items = ([] if kind == "text" else ["(keins)"]) + models
+        if cur and cur not in items:
+            items.insert(0, cur)
+        name, ok = QInputDialog.getItem(self, "KI-Modell", "Textmodell:" if kind == "text" else
+                                        "Bildmodell (liest Seitenbilder und Logos):", items,
+                                        items.index(cur) if cur in items else 0, True)
+        if not ok:
+            return
+        name = "" if name == "(keins)" else name.strip()
+        if kind == "text" and name:
+            self._save_setting(ollama_model=name)
+        elif kind == "bild":
+            self._save_setting(ollama_vision_model=name)
+        self._update_ki_menu()
+
+    def test_ki(self) -> None:
+        from app.llm.ollama import OllamaUnavailable, list_models
+        st = self.session.settings
+        try:
+            models = list_models(st)
+        except OllamaUnavailable as e:
+            QMessageBox.warning(self, "KI", f"{e}\n\nOllama installieren: https://ollama.com – danach "
+                                f"'ollama pull {st.ollama_model}'.")
+            return
+        lines = [f"Ollama läuft ({len(models)} Modelle installiert)."]
+        for label, m in (("Textmodell", st.ollama_model), ("Bildmodell", st.ollama_vision_model)):
+            if not m:
+                lines.append(f"{label}: keins eingestellt")
+            elif any(x == m or x.split(":")[0] == m.split(":")[0] for x in models):
+                lines.append(f"{label} {m}: installiert ✓")
+            else:
+                lines.append(f"{label} {m}: fehlt – installieren mit 'ollama pull {m}'")
+        QMessageBox.information(self, "KI", "\n".join(lines))
+
+    def toggle_ki_examples(self) -> None:
+        self._save_setting(ki_beispiele=self.act_ki_examples.isChecked())
+
+    def clear_ki_examples(self) -> None:
+        from app.llm import examples
+        n = len(examples.load())
+        if n and QMessageBox.question(self, "KI-Beispiele", f"{n} gemerkte Beispiele löschen?") \
+                == QMessageBox.StandardButton.Yes:
+            examples.clear()
+            self.say(f"{n} KI-Beispiele gelöscht.")
+
+    def export_ki_training(self) -> None:
+        from app.llm import examples
+        start = str(Path(self._last_folder("daten") or Path.home()) / "ki_trainingsdaten.jsonl")
+        path, _ = QFileDialog.getSaveFileName(self, "KI-Trainingsdaten exportieren – wohin?", start, "JSONL (*.jsonl)")
+        if not path:
+            return
+        self._remember_folder("daten", Path(path).parent)
+        n = examples.export_training(Path(path), self.session.category_names(), self.session.doctype_names())
+        self.say(f"{n} Trainingsbeispiele gespeichert: {path}")
+
+    def ask_ki(self) -> None:
+        """Knopf 'KI fragen': Vorschlag fuer das gewaehlte Dokument (im Hintergrund)."""
+        from app.gui.ki_dialog import KiWorker
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed or getattr(self, "_ki_worker", None):
+            return
+        self.btn_ki.setEnabled(False)
+        self.btn_ki.setText("KI liest das Dokument …")
+        self.say("KI wird gefragt" + (" (mit Seitenbild)" if self.session.settings.ollama_vision_model else "")
+                 + " – das kann je nach Modell eine Weile dauern.")
+        uid = self.session.docs[row].uid
+        w = KiWorker(lambda: self.session.ask_ki(row), self)
+        w.done.connect(lambda g, err, uid=uid: self._ki_done(uid, g, err))
+        self._ki_worker = w
+        w.start()
+
+    def _ki_done(self, uid: int, g, err: str) -> None:
+        from app.gui.ki_dialog import KiDialog, proposal
+        self._ki_worker = None
+        self.btn_ki.setEnabled(True)
+        self.btn_ki.setText("KI fragen  (Strg+K)")
+        if err:
+            QMessageBox.warning(self, "KI", err)
+            return
+        row = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
+        if row < 0:
+            return
+        if g is None:
+            self.say("Die KI hat keine verwertbare Antwort geliefert.")
+            return
+        d = self.session.docs[row]
+        prop = proposal(g)
+        if g.supplier:
+            from app.recognition.supplier import match_known
+            prop["Lieferant"] = match_known(g.supplier, self.session.known_folders()) or g.supplier
+        dlg = self._make_ki_dialog(d.values, prop, g.via_image)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        chosen = dlg.chosen()
+        if not chosen:
+            return
+        self.table.selectRow(row)
+        for key in ("Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag"):
+            if key in chosen:
+                val = chosen[key]
+                if key == "Leistungsart" and val not in self.session.categories:
+                    continue
+                self.session.set_value(row, key, val)
+        self._say_learned()
+        self.model.refresh()
+        self.table.selectRow(row)
+        self.show_doc(row)
+        self._update_undo()
+        self.say("KI-Vorschlag übernommen: " + ", ".join(f"{k} = {v}" for k, v in chosen.items()))
+
+    def _make_ki_dialog(self, values, prop, via_image):
+        from app.gui.ki_dialog import KiDialog
+        return KiDialog(values, prop, via_image, self)
 
     def _ask_new_category(self, name: str) -> str:
         """Neue Leistungsart eingetippt: 'neu', 'leistung' (als Leistung uebernehmen) oder '' (abbrechen)."""
@@ -1868,6 +2215,7 @@ class MainWindow(QMainWindow):
             self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
             return
         before = {d.uid for d in self.session.docs if d.status == "Fehler"}
+        self.session.release_hooks = [self._docs.close]   # Vorschau gibt Dateien frei (Archivieren)
         msgs = self.session.file()
         self.say("\n".join(msgs))
         failed = [d for d in self.session.docs if d.status == "Fehler" and (d.uid not in before or d.checked)]

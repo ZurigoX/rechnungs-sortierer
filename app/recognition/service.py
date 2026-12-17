@@ -32,6 +32,10 @@ class ServiceGuess:
     category: str | None = None       # nur gesetzt, wenn die Quelle eine Kategorie vorschlaegt (KI)
     doctype: str | None = None        # KI-Vorschlag Dokumenttyp
     supplier: str | None = None       # KI-Vorschlag Ersteller
+    number: str = ""                  # KI-Vorschlag Dokumentnummer
+    date: str = ""                    # KI-Vorschlag Datum (jjjj.mm.tt)
+    amount: str = ""                  # KI-Vorschlag Betrag
+    via_image: bool = False           # KI hat das Seitenbild gesehen (Bildmodell)
 
 
 # Zeilen, die keine Leistungsposition sind

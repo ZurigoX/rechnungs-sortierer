@@ -39,9 +39,21 @@ def supplier_folder_name(name: str, remove_legal_form: bool = True) -> str:
     return clean_part(n)
 
 
+def _pick(spec: str, values: dict[str, str]) -> str:
+    """'{Zusatz|Leistung}': der erste nicht leere Wert (nie beide)."""
+    for name in spec.split("|"):
+        v = clean_part(values.get(name.strip(), ""))
+        if v:
+            return v
+    return ""
+
+
 def render(template: str, values: dict[str, str]) -> str:
-    """Platzhalter fuellen; leere fallen samt doppeltem Trennzeichen weg."""
-    out = _PLACEHOLDER.sub(lambda m: clean_part(values.get(m.group(1), "")), template)
+    """Platzhalter fuellen; leere fallen samt doppeltem Trennzeichen weg.
+
+    {A|B}: A, wenn A leer ist B (z. B. {Zusatz|Leistung}: der Zusatz ersetzt die Leistung).
+    """
+    out = _PLACEHOLDER.sub(lambda m: _pick(m.group(1), values), template)
     out = _EMPTY_BRACKETS.sub("", out)
     out = _SEP_RUN.sub(r"\1", out)
     out = re.sub(r"\s+([_\-])\s+", r" \1 ", out)

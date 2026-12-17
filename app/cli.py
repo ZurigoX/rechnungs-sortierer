@@ -96,16 +96,32 @@ class KiState:
 
 
 def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki: KiState,
-              doctypes: dict, known: list[str]) -> None:
+              doctypes: dict, known: list[str], page_image=None) -> None:
     svc, cat, dt, sup = r["service"], r["category"], r["doctype"], r["supplier"]
     wants = dt.spec.get("leistung", True) is not False      # bei 'Sonstiges' darf die KI eine Leistung nennen
+    poor_text = len(main_text.strip()) < 80                  # Scan ohne Texterkennung, Foto, nur Logo
     unsure = ((wants and (svc is None or svc.confidence < 0.6 or cat is None))
-              or dt.confidence < 0.5 or sup is None or sup.confidence < 0.6)
+              or dt.confidence < 0.5 or sup is None or sup.confidence < 0.6 or poor_text)
     if not ki.active or (ki.mode == "auto" and not unsure):
         return
+    images = []
+    if page_image and getattr(settings, "ollama_vision_model", "") and (
+            ki.mode == "immer" or poor_text or sup is None or sup.confidence < 0.6 or dt.confidence < 0.5):
+        try:
+            images = [page_image()]                      # Bildmodell sieht die erste Seite
+        except Exception:
+            images = []
+    examples = []
+    if getattr(settings, "ki_beispiele", True):
+        try:
+            from app.llm.examples import similar
+            examples = similar(main_text, sup.name if sup else "")
+        except Exception:
+            examples = []
     try:
         ki.calls += 1
-        g = suggest_service(main_text, list(categories), r["positions"], settings, list(doctypes))
+        g = suggest_service(main_text, list(categories), r["positions"], settings, list(doctypes),
+                            images=images, known=known, examples=examples)
     except OllamaUnavailable as e:
         ki.error = str(e)
         print(f"\nHINWEIS KI: {e} - KI fuer den restlichen Lauf abgeschaltet.")
@@ -129,6 +145,12 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
             r["supplier"] = new
         elif not _same(g.supplier, sup.detected) and g.supplier not in sup.alternatives:
             sup.alternatives.insert(0, f"{g.supplier} (KI)")
+    # Nummer, Datum, Betrag: nur wo die Regeln nichts gefunden haben (z. B. Scan ohne Text)
+    from app.recognition.learned import found_for
+    for key, fkey, val in (("Nummer", "Dokumentnummer", g.number), ("Datum", "Datum", g.date),
+                           ("Betrag", "Betrag", g.amount)):
+        if val and fkey not in r["fields"]:
+            r["fields"][fkey] = found_for(key, val, 0.5, "KI (Bild)" if g.via_image else "KI")
     if not wants:
         r["category"], r["service"] = None, None
         return
@@ -248,6 +270,49 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
     return planner.reserve(t) if planner and reserve else t
 
 
+def _supplier_from_logo(sup, logos, page_no: int, learned: dict, known: list[str], aliases: dict):
+    """Gelerntes Logo geht vor unsicherer Erkennung; ohne Lieferant wird der Logo-Schriftzug gelesen."""
+    from app.recognition.logo import learned_logo
+    try:
+        lgs = logos(page_no, False)
+    except Exception:
+        return sup, []
+    hashes = [lg.hash for lg in lgs]
+    if not lgs:
+        return sup, hashes
+    hit = learned_logo(lgs, learned)
+    if hit:
+        name = hit[0]
+        if not sup or (sup.folder or sup.name) != name and (sup.confidence < 0.9 or not sup.folder):
+            alt = ([sup.name] + sup.alternatives) if sup else []
+            folder = name if name in known else match_known(name, known)
+            return SupplierGuess(name, 0.95, "gelernt (Logo)", folder=folder, detected=sup.detected if sup else "",
+                                 alternatives=[a for a in alt if a != name][:3]), hashes
+        return sup, hashes
+    if sup and sup.confidence >= 0.6:
+        return sup, hashes
+    try:
+        lgs = logos(page_no, True)                  # Schriftzug der Logos per Texterkennung
+    except Exception:
+        return sup, hashes
+    low = {k.casefold(): v for k, v in (aliases or {}).items()}
+    for lg in lgs:
+        text = (lg.text or "").strip()
+        if not text:
+            continue
+        folder = low.get(text.casefold()) or match_known(text, known)
+        if not folder:
+            for word in sorted(text.split(), key=len, reverse=True):     # 'UBS Switzerland' -> 'UBS'
+                folder = low.get(word.casefold()) or (match_known(word, known) if len(word) >= 3 else None)
+                if folder:
+                    break
+        if folder:
+            alt = ([sup.name] + sup.alternatives) if sup else []
+            return SupplierGuess(folder, 0.85, "Logo (Schriftzug)", folder=folder, detected=text,
+                                 alternatives=[a for a in alt if a != folder][:3]), hashes
+    return sup, hashes
+
+
 def _fill_by_layout(r: dict, layout) -> None:
     """Fehlende Nummer/Datum/Betrag ueber die Lage suchen (Wert rechts neben oder unter der Beschriftung)."""
     from app.recognition.layout import value_near_label
@@ -266,6 +331,26 @@ def _fill_by_layout(r: dict, layout) -> None:
         v, how = value_near_label(lay, key)
         if v:
             r["fields"][fkey] = found_for(key, v, 0.55, f"Lage: {how}")
+
+
+def _page_image(pdf: Path, no: int) -> str:
+    from app import formats
+    from app.llm.ollama import page_image
+    return page_image(formats.preview_pdf(pdf), no)
+
+
+def logo_provider(pdf: Path, settings: Settings, use_ocr: bool = True):
+    """(seite, schriftzug_lesen) -> Logos im Briefkopf; zwischengespeichert."""
+    cache: dict = {}
+
+    def get(no: int, read_text: bool = False):
+        key = (no, bool(read_text and use_ocr))
+        if key not in cache:
+            from app import formats
+            from app.recognition.logo import page_logos
+            cache[key] = page_logos(formats.preview_pdf(pdf), no, settings, read_text=key[1])
+        return cache[key]
+    return get
 
 
 def _cached_layout(pdf: Path, settings: Settings, use_ocr: bool):
@@ -312,13 +397,16 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         segs, ext = propose_segments(pages, settings.eigene_namen), ".pdf"
     for i, seg in enumerate(segs, 1):
         rows.append(analyze_segment(pages, seg, i, settings, known, categories, ki, doctypes, planner,
-                                    aliases, router, ext=ext, layout=_cached_layout(pdf, settings, use_ocr)))
+                                    aliases, router, ext=ext, layout=_cached_layout(pdf, settings, use_ocr),
+                                    logos=logo_provider(pdf, settings, use_ocr),
+                                    page_image=lambda no: _page_image(pdf, no)))
     return pages, rows
 
 
 def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[str], categories: dict,
                     ki: KiState | None, doctypes: dict, planner: NamePlanner | None, aliases: dict,
-                    router: Router | None = None, planned: bool = True, ext: str = ".pdf", layout=None) -> dict:
+                    router: Router | None = None, planned: bool = True, ext: str = ".pdf", layout=None,
+                    logos=None, page_image=None) -> dict:
     """Ein Dokument (Seitenbereich seg) erkennen. planned=False: noch keinen Dateinamen reservieren."""
     by_no = {p.number: p for p in pages}
     seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
@@ -339,6 +427,9 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         alt = [sup.name] if sup else []
         sup = SupplierGuess(folder, 0.95, "gelernt (IBAN)", folder=folder, detected=sup.detected if sup else "",
                             alternatives=alt)
+    logo_hashes: list[str] = []
+    if logos:                                       # Logo im Briefkopf (Bild/Grafik ohne Text)
+        sup, logo_hashes = _supplier_from_logo(sup, logos, seg.page_from, learned, known, aliases)
     if dt.spec.get("ersteller") == "person":
         person = find_person(texts[0])
         if person:
@@ -363,9 +454,11 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         "recipient": route.recipient if route else "", "route_note": route.note if route else "",
     }
     if ki:
-        _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
+        _apply_ki(r, main_text, categories, settings, ki, doctypes, known,
+                  (lambda: page_image(seg.page_from)) if page_image else None)
     # layout(seite im Dokument, 1-basiert) -> Woerter mit Lage; nur bei Bedarf geholt (Scans: Texterkennung)
     seg_layout = (lambda i: layout(seg.page_from + i - 1)) if layout else None
+    r["logos"] = logo_hashes                       # Fingerabdruecke der Logos (zum Lernen)
     r["learned"] = apply_learned(r, main_text, doctypes, categories, learned, seg_layout)   # Gelerntes geht vor
     if seg_layout:
         _fill_by_layout(r, seg_layout)

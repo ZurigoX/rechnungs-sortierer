@@ -56,10 +56,11 @@ def find_iscc() -> str | None:
     return shutil.which("ISCC") or next((str(p) for p in cands if p.exists()), None)
 
 
-def build_command(variant: str, setup: bool) -> list[str]:
+def build_command(variant: str, setup: bool, target: str | Path | None = None) -> list[str]:
     if variant not in VARIANTS:
         raise ValueError(variant)
-    return [sys.executable, "-u", str(script()), variant] + (["--setup"] if setup else [])
+    return ([sys.executable, "-u", str(script()), variant] + (["--setup"] if setup else [])
+            + (["--ziel", str(target)] if target else []))
 
 
 def dist_dir() -> Path:

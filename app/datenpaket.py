@@ -24,9 +24,10 @@ MARKER = "rechnungs-sortierer-daten.json"
 SKIP = {"fehler.log"}
 
 
-def default_export_path() -> Path:
+def default_export_path(folder: str | Path | None = None) -> Path:
+    """Vorschlag fuer den Export: zuletzt gewaehlter Ordner, sonst Desktop."""
     desk = Path.home() / "Desktop"
-    base = desk if desk.is_dir() else Path.home()
+    base = Path(folder) if folder and Path(folder).is_dir() else (desk if desk.is_dir() else Path.home())
     return base / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip"
 
 

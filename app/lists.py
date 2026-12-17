@@ -136,6 +136,9 @@ def rename_supplier(old: str, new: str) -> list[str]:
     for iban, sup in list((learned.get("_iban") or {}).items()):
         if sup == old:
             learned["_iban"][iban] = new
+    for entry in (learned.get("_logos") or {}).values():
+        if isinstance(entry, dict) and entry.get("lieferant") == old:
+            entry["lieferant"] = new
     save_learned(learned)
     from app.pdf.tables import templates_path
     tpl = _read(templates_path())
@@ -154,6 +157,8 @@ def delete_supplier(name: str) -> None:
     learned = load_learned()
     learned.pop(name, None)
     learned["_iban"] = {k: v for k, v in (learned.get("_iban") or {}).items() if v != name}
+    learned["_logos"] = {k: v for k, v in (learned.get("_logos") or {}).items()
+                         if not (isinstance(v, dict) and v.get("lieferant") == name)}
     save_learned(learned)
 
 
@@ -260,6 +265,9 @@ def learned_rules() -> list[dict]:
     """
     data = load_learned()
     out = []
+    for h, entry in (data.get("_logos") or {}).items():
+        sup = entry.get("lieferant") if isinstance(entry, dict) else str(entry)
+        out.append({"lieferant": sup, "feld": "Lieferant", "art": "Logo", "wenn": h, "dann": sup})
     for iban, sup in (data.get("_iban") or {}).items():
         out.append({"lieferant": sup, "feld": "Lieferant", "art": "IBAN", "wenn": iban, "dann": sup})
     for sup, rules in data.items():
@@ -286,9 +294,16 @@ def save_learned_rules(rules: list[dict]) -> None:
     """Regeln aus der Tabelle zurueckschreiben (ersetzt alle)."""
     data = {"_hinweis": load_learned().get("_hinweis", [])} if load_learned().get("_hinweis") else {}
     ibans: dict[str, str] = {}
+    logos: dict[str, dict] = {}
+    old_logos = load_learned().get("_logos") or {}
     for r in rules:
         sup, key, art = r["lieferant"].strip(), r["feld"], r["art"]
         if not sup:
+            continue
+        if art == "Logo":
+            entry = dict(old_logos.get(r["wenn"]) or {})
+            entry["lieferant"] = (r["dann"] or sup).strip()
+            logos[r["wenn"]] = entry
             continue
         if art == "IBAN":
             if r["wenn"].strip():
@@ -305,6 +320,8 @@ def save_learned_rules(rules: list[dict]) -> None:
             entry.setdefault(key, []).append({"wenn": r["wenn"].strip(), "dann": r["dann"].strip()})
     if ibans:
         data["_iban"] = ibans
+    if logos:
+        data["_logos"] = logos
     save_learned(data)
 
 
