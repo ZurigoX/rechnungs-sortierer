@@ -127,10 +127,13 @@ def _value_pos(line: str, key: str, value: str) -> int | None:
 
 # ---------------------------------------------------------------- Lernen
 def learn(values: dict, detected: dict, row: dict, text: str, path: Path | None = None,
-          zones: dict | None = None) -> list[str]:
+          zones: dict | None = None, auto: bool = False) -> list[str]:
     """Korrekturen eines Dokuments merken. Liefert lesbare Meldungen.
 
     zones: {Feld: Bereich} aus der Lage auf der Seite (markiert oder gefunden), siehe layout.zone_from_rect.
+    auto: automatisch beim Ablegen - dann keine Standard-Leistung je Lieferant ('nichts erkannt' -> Leistung),
+          weil eine einmalige Leistung (z. B. eine Reparatur) sonst fuer alle kuenftigen Rechnungen gelten wuerde.
+          Diese Regel lernt nur der Knopf 'Korrekturen lernen'.
     """
     zones = zones or {}
     from app.storage.folders import remember_alias
@@ -152,6 +155,8 @@ def learn(values: dict, detected: dict, row: dict, text: str, path: Path | None 
                 msgs.append(f"IBAN {iban} gehört zu '{supplier}'")
     for key in RULE_FIELDS:
         new, old = values.get(key, ""), detected.get(key, "")
+        if auto and key == "Leistung" and not old:
+            continue
         if new and new != old:
             lst = [r for r in rules.get(key, []) if r.get("wenn") != old]
             lst.append({"wenn": old, "dann": new})

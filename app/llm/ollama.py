@@ -44,7 +44,12 @@ PROMPT = """Bestimme fuer das folgende Dokument:
 - "nummer": Rechnungs- bzw. Dokumentnummer (nicht Kunden- oder Vertragsnummer), leer wenn keine.
 - "datum": Datum des Dokuments im Format TT.MM.JJJJ, leer wenn unklar.
 - "betrag": zu bezahlender Gesamtbetrag als Zahl mit Punkt (z. B. 56.45), leer wenn keiner.
-- "sicherheit": Zahl von 0 bis 1, wie sicher du bist.
+- "waehrung": Waehrung des Betrags als Code (CHF, EUR, USD ...), leer wenn kein Betrag.
+- "leistungsdatum": wann die Leistung erbracht wurde (Behandlungs-, Liefer-, Termindatum) im Format
+  TT.MM.JJJJ, oder ein Zeitraum TT.MM.JJJJ-TT.MM.JJJJ (Abrechnungsperiode). Leer, wenn nicht angegeben.
+- "zusatz": optionale kurze Praezisierung zur Leistung (1 bis 4 Woerter), z. B. die Behandlung bei einer
+  Arztrechnung oder das reparierte Geraet. Leer, wenn es nichts Besonderes gibt.
+{recipients}- "sicherheit": Zahl von 0 bis 1, wie sicher du bist.
 {known}{examples}{layout}
 Rechnungspositionen (Text und Betrag):
 {positions}
@@ -74,10 +79,18 @@ IMAGE_NOTE = ("\nDas Bild zeigt die erste Seite des Dokuments. Nutze es vor alle
               "Aufbau - auch wenn unten kein oder wenig Text steht.\n")
 
 
+RECIPIENTS_NOTE = ('- "empfaenger": an wen das Dokument gerichtet ist - genau einer aus dieser Liste: {names}. '
+                   'Leer, wenn keiner passt.\n')
+
+
 def _schema(categories: list[str], doctypes: list[str]) -> dict:
     return {
         "type": "object",
         "properties": {
+            "waehrung": {"type": "string"},
+            "leistungsdatum": {"type": "string"},
+            "zusatz": {"type": "string"},
+            "empfaenger": {"type": "string"},
             "dokumenttyp": {"type": "string", "enum": doctypes},
             "ersteller": {"type": "string"},
             "leistung": {"type": "string"},
@@ -127,7 +140,8 @@ def _examples_block(examples: list[dict] | None) -> str:
         v = ex.get("werte", {})
         out.append(f"- Text: \"{ex.get('text', '')[:400]}\"\n  Richtig: " + json.dumps(
             {"dokumenttyp": v.get("Typ", ""), "ersteller": v.get("Lieferant", ""), "leistung": v.get("Leistung", ""),
-             "kategorie": v.get("Leistungsart", "")}, ensure_ascii=False))
+             "kategorie": v.get("Leistungsart", ""), **({"zusatz": v["Zusatz"]} if v.get("Zusatz") else {})},
+            ensure_ascii=False))
     return "\n".join(out) + "\n"
 
 
@@ -197,20 +211,22 @@ def _chat(url: str, payload: dict, timeout: int) -> dict:
 
 
 def build_prompt(text: str, categories: list[str], doctypes: list[str], positions=None, known=None,
-                 examples=None, with_image: bool = False, layout: str = "") -> str:
+                 examples=None, with_image: bool = False, layout: str = "", recipients=None) -> str:
     """layout: Seitenaufbau aus app.recognition.pagelayout.describe (Lage und Schriftgroesse je Zeile)."""
     pos = "\n".join(f"- {p.text}: {p.amount}" for p in (positions or [])[:15]) or "(keine erkannt)"
     return (PROMPT.format(categories=", ".join(categories), doctypes=", ".join(doctypes), positions=pos,
                           text=(text or "(kein Text - nur das Bild)")[:MAX_TEXT], known=_known_block(known),
                           examples=_examples_block(examples),
-                          layout=LAYOUT_NOTE.format(layout=layout) if layout else "")
+                          layout=LAYOUT_NOTE.format(layout=layout) if layout else "",
+                          recipients=RECIPIENTS_NOTE.format(names=", ".join(recipients)) if recipients else "")
             + (IMAGE_NOTE if with_image else ""))
 
 
 def suggest_service(text: str, categories: list[str], positions: list[Position] | None = None,
                     settings: Settings | None = None, doctypes: list[str] | None = None,
                     images: list[str] | None = None, known: list[str] | None = None,
-                    examples: list[dict] | None = None, layout: str = "") -> ServiceGuess | None:
+                    examples: list[dict] | None = None, layout: str = "",
+                    recipients: list[str] | None = None) -> ServiceGuess | None:
     """Fragt Ollama nach Dokumenttyp, Ersteller, Leistung, Kategorie, Nummer, Datum und Betrag.
 
     images: Seitenbilder (Base64-PNG) fuer das Bildmodell; ohne Bildmodell wird nur der Text geschickt.
@@ -223,7 +239,7 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
     vision = bool(images) and bool(getattr(settings, "ollama_vision_model", ""))
     model = settings.ollama_vision_model if vision else settings.ollama_model
     user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision,
-                                                            layout)}
+                                                            layout, recipients)}
     if vision:
         user["images"] = list(images)
     payload = {
@@ -268,7 +284,7 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
     except (OSError, ValueError) as e:
         last_problem = f"{type(e).__name__}: {e}"
         return None
-    g = parse_answer(data, cats, types)
+    g = parse_answer(data, cats, types, recipients)
     if g:
         g.via_image = vision
     else:
@@ -333,7 +349,25 @@ def _json_from(text: str):
     return None
 
 
-def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None = None) -> ServiceGuess | None:
+def _date(v: str) -> str:
+    """TT.MM.JJJJ -> jjjj.mm.tt ('' wenn kein Datum)."""
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", (v or "").strip())
+    return f"{m.group(3)}.{int(m.group(2)):02d}.{int(m.group(1)):02d}" if m else ""
+
+
+def _service_date(v: str) -> str:
+    """'TT.MM.JJJJ' oder 'TT.MM.JJJJ-TT.MM.JJJJ' -> 'jjjj.mm.tt' bzw. 'jjjj.mm.tt-jjjj.mm.tt'."""
+    parts = [p.strip() for p in re.split(r"\s*(?:-|–|bis)\s*", (v or "").strip()) if p.strip()]
+    dates = [_date(p) for p in parts]
+    if len(dates) == 1 and dates[0]:
+        return dates[0]
+    if len(dates) == 2 and all(dates):
+        return dates[0] if dates[0] == dates[1] else f"{dates[0]}-{dates[1]}"
+    return ""
+
+
+def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None = None,
+                 recipients: list[str] | None = None) -> ServiceGuess | None:
     try:
         msg = data["message"]
         ans = _json_from(msg.get("content") or "")
@@ -372,8 +406,18 @@ def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None =
         own = max(0.0, min(1.0, float(ans.get("sicherheit", 0.5))))
     except (TypeError, ValueError):
         own = 0.5
+    cur = field("waehrung", 5).upper()
+    cur = cur if re.fullmatch(r"[A-Z]{3}", cur) else ""
+    extra = field("zusatz", 40)
+    rec = field("empfaenger", 60)
+    if recipients:
+        rec = next((r for r in recipients if r.casefold() == rec.casefold()), "")
+    else:
+        rec = ""
     return ServiceGuess(name, round(min(MAX_CONF, 0.3 + 0.3 * own), 2), "KI (Ollama)", category=cat,
-                        doctype=dt, supplier=sup, number=number, date=date, amount=amount)
+                        doctype=dt, supplier=sup, number=number, date=date, amount=amount,
+                        service_date=_service_date(field("leistungsdatum", 30)), currency=cur,
+                        extra=extra if extra.casefold() != name.casefold() else "", recipient=rec)
 
 
 def processor_info(settings: Settings, timeout: int = 5) -> str:

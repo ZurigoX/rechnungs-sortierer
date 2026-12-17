@@ -345,6 +345,14 @@ Dokumenten standen, aber in keinem richtigen; vorangekreuzt sind Stichwoerter de
 Wirksam nach *Speichern*. (Fuer einen einzelnen Lieferanten reicht oft *Korrekturen lernen*: das merkt
 eine wenn/dann-Regel nur fuer diesen Lieferanten.)
 
+### Korrekturen lernen - beim Ablegen automatisch
+Beim Ablegen werden geaenderte Felder gelernt wie mit dem Knopf *Korrekturen lernen* (Namen, IBAN, wenn/dann
+fuer Typ/Leistungsart/Leistung, Beschriftungen und Lage von Nummer/Datum/Betrag). Ausnahme: eine
+*Standard-Leistung* je Lieferant ('nichts erkannt' -> Leistung) lernt nur der Knopf - sonst wuerde z. B. eine
+einmalige Reparatur fuer alle kuenftigen Rechnungen des Handwerkers gelten. Abschaltbar: Menue *KI >
+Beim Ablegen Korrekturen lernen*. Der Knopf bleibt nuetzlich, um *sofort* zu lernen (ohne abzulegen) und
+danach die uebrigen Dokumente mit *Neu erkennen* gleich richtig zu bekommen.
+
 ### Gelerntes zuruecksetzen
 *Listen > Gelerntes zuruecksetzen…*: Regeln/Beschriftungen/Lagen, IBAN, Logos, KI-Beispiele und
 Tabellenvorlagen - alles oder nur fuer einen Lieferanten. Vorher wird nach `sicherung\gelernt-<Zeit>` im
@@ -462,8 +470,12 @@ Zeitlimit in `settings.json` (`ollama_model`, `ollama_url`, `ollama_timeout`). A
 wie viele Anfragen es gab und ob das Modell auf der GPU oder der CPU lief (wie `ollama ps`).
 
 **In der Oberflaeche:** Menue *KI* - Modus (aus / nur wenn unsicher / bei jedem Dokument), Textmodell,
-Bildmodell, *Verbindung testen*. Knopf **KI fragen (Strg+K)** schickt das aktuelle Dokument an die KI und
-zeigt deren Vorschlag neben den aktuellen Werten; angehakte Felder werden uebernommen (Rueckgaengig moeglich).
+Bildmodell, *Verbindung testen*. Knopf **KI fragen (Strg+K)**: oeffnet das KI-Fenster und fragt sofort die
+zuletzt gewaehlten Modelle (eines oder mehrere; Variante mit Seitenbild / nur Text / beides - wird gemerkt).
+Die KI liefert **alle Felder**: Empfaenger (aus dem Profil), Typ, Lieferant, Leistungsart, Leistung, Zusatz,
+Nummer, Datum, Leistungsdatum, Betrag, Waehrung. Je Feld den gewuenschten Wert anklicken (✔), *Aktuell*
+anklicken = behalten; leere Felder sind mit dem ersten Vorschlag vorbelegt. *Uebernehmen* setzt die Werte
+(Strg+Z je Feld). Dasselbe Fenster dient zum Vergleichen und Bewerten (siehe unten).
 
 **Bildmodell (empfohlen):** `ollama pull qwen2.5vl:7b` (Alternativen `gemma3:12b`, `llama3.2-vision`),
 dann im Menue *KI > Bildmodell* waehlen. Damit sieht die KI die Seite als Bild - auch bei Fotos/Scans ohne

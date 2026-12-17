@@ -80,6 +80,9 @@ class Settings:
     # Bildmodell: liest Seitenbilder und Logos (auch ohne Text im Dokument), z. B. qwen2.5vl:7b,
     # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
     ollama_vision_model: str = ""
+    lernen_beim_ablegen: bool = True  # Korrekturen beim Ablegen automatisch lernen (wie Knopf 'Korrekturen lernen')
+    ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
+    ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
     ki_logos_lernen: bool = True  # Logo sofort lernen, wenn KI (Bild) und Regeln denselben Lieferanten finden
     ollama_url: str = "http://localhost:11434"

@@ -4,8 +4,9 @@ from __future__ import annotations
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QVBoxLayout)
 
-FIELDS = [("Typ", "doctype"), ("Lieferant", "supplier"), ("Leistungsart", "category"), ("Leistung", "name"),
-          ("Nummer", "number"), ("Datum", "date"), ("Betrag", "amount")]
+FIELDS = [("Empfaenger", "recipient"), ("Typ", "doctype"), ("Lieferant", "supplier"), ("Leistungsart", "category"),
+          ("Leistung", "name"), ("Zusatz", "extra"), ("Nummer", "number"), ("Datum", "date"),
+          ("Leistungsdatum", "service_date"), ("Betrag", "amount"), ("Waehrung", "currency")]
 LABELS = {"Waehrung": "Währung"}
 
 

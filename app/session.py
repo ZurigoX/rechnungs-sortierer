@@ -195,6 +195,7 @@ class Session:
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
         self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
+        self.auto_learned: list[str] = []           # beim Ablegen automatisch Gelerntes (Meldungen)
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
 
@@ -370,7 +371,11 @@ class Session:
                 lay = ""
         return suggest_service(text, self.category_names(), d.row.get("positions") or [], st,
                                self.doctype_names(), images=images, known=self.known_folders(), examples=ex,
-                               layout=lay)
+                               layout=lay, recipients=self.recipient_names() if len(self.recipient_names()) > 1
+                               else None)
+
+    def recipient_names(self) -> list[str]:
+        return [r.name for r in self.profile.empfaenger if r.name]
 
     def learn_logo(self, d: Doc, data: dict | None = None) -> int:
         """Logos der ersten Seite dem Lieferanten des Dokuments zuordnen (beim Ablegen und Lernen)."""
@@ -1025,6 +1030,8 @@ class Session:
                 try:
                     self.learn_logo(d)                 # bestaetigter Lieferant: Logo merken
                     self.learn_example(d)              # und als Beispiel fuer die KI
+                    if getattr(self.settings, "lernen_beim_ablegen", True) and d.changed():
+                        self.auto_learned += self._learn_corrections(d, auto=True)
                 except Exception:
                     pass
                 if self.profile.xml_on(self.settings):
@@ -1053,10 +1060,9 @@ class Session:
 
         Danach erkennt 'Neu erkennen' (und jede spaetere Erkennung) diese Werte selbst.
         """
-        from app.recognition.learned import learn
         d = self.docs[i]
         self.checkpoint("Korrekturen lernen")
-        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d))
+        msgs = self._learn_corrections(d)
         try:
             if self.learn_logo(d):
                 msgs.append(f"{d.values.get('Lieferant')}: Logo gemerkt")
@@ -1066,6 +1072,16 @@ class Session:
             pass
         self.supplier_settings = load_supplier_settings()
         self.aliases = supplier_aliases(self.supplier_settings)
+        return msgs
+
+    def _learn_corrections(self, d: Doc, auto: bool = False) -> list[str]:
+        """Regeln, Beschriftungen, Lagen, Namen und IBAN aus den Korrekturen (gelernt.json, lieferanten.json)."""
+        from app.recognition.learned import learn
+        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d), auto=auto)
+        if auto:
+            msgs = [m for m in msgs if not m.startswith(("Keine Änderungen", "Nichts gelernt"))]
+            self.supplier_settings = load_supplier_settings()
+            self.aliases = supplier_aliases(self.supplier_settings)
         return msgs
 
     def zones_for(self, d: Doc) -> dict:

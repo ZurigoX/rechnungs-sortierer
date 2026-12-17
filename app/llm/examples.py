@@ -17,7 +17,8 @@ from pathlib import Path
 
 MAX_EXAMPLES = 1000
 TEXT_LEN = 1500
-KEYS = ("Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag", "Waehrung")
+KEYS = ("Typ", "Lieferant", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum", "Leistungsdatum", "Betrag",
+        "Waehrung")
 
 
 def path() -> Path:

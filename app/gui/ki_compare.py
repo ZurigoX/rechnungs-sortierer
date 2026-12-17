@@ -1,4 +1,9 @@
-"""KI-Modelle vergleichen (Menue KI > KI-Modelle vergleichen...).
+"""KI fragen und KI-Modelle vergleichen (Knopf 'KI fragen' bzw. Menue KI > KI-Modelle vergleichen...).
+
+Uebernehmen: In der Tabelle je Feld auf den gewuenschten Wert klicken (✔ = wird uebernommen, Klick auf
+'Aktuell' = behalten). Leere Felder der Maske werden mit dem ersten vorhandenen Vorschlag vorbelegt.
+'Übernehmen' setzt die angekreuzten Werte (Rueckgaengig mit Strg+Z). Modellauswahl und Variante werden
+fuer das naechste 'KI fragen' gemerkt.
 
 Links die installierten Ollama-Modelle zum Ankreuzen (alle oder einzelne), dazu die Variante:
 mit Seitenbild, nur Text oder beides. Jedes gewaehlte Modell wird fuer das aktuelle Dokument gefragt; rechts
@@ -30,11 +35,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
 
 from app.gui.ki_dialog import proposal
 
-ROWS = ["Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag", "Sicherheit", "Sekunden",
-        "Hinweis", "Note (1–5)"]
+APPLY = ["Empfaenger", "Typ", "Lieferant", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum",
+         "Leistungsdatum", "Betrag", "Waehrung"]
+LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung"}
+ROWS = APPLY + ["Sicherheit", "Sekunden", "Hinweis", "Note (1–5)"]
 NOTE_ROW = len(ROWS) - 1
+MARK = "✔ "
 NOTES = ["–", "1 schlecht", "2", "3", "4", "5 sehr gut"]
-COMPARED = ROWS[:7]
+COMPARED = [f for f in APPLY if f != "Zusatz"]      # Zusatz ist Geschmackssache: nicht bewertet
 VARIANTS = [("bild", "mit Seitenbild (wenn das Modell Bilder versteht)"), ("text", "nur Text"),
             ("beides", "beides (mit und ohne Bild)")]
 GREEN, LIGHT, RED, GREY = QColor("#c8f0c8"), QColor("#e6f7d9"), QColor("#f6cccc"), QColor("#eeeeee")
@@ -113,6 +121,9 @@ class CompareWorker(QThread):
                 self.result.emit(k, name, {"Hinweis": f"{type(e).__name__}: {e}"})
                 continue
             vals = proposal(g) if g else {}
+            if g and g.supplier:
+                from app.recognition.supplier import match_known
+                vals["Lieferant"] = match_known(g.supplier, self.session.known_folders()) or g.supplier
             vals["Sekunden"] = f"{time.time() - t0:.1f}"
             if g:
                 vals["Sicherheit"] = f"{g.confidence:.2f}"
@@ -126,16 +137,19 @@ class CompareWorker(QThread):
 
 class KiCompareDialog(QDialog):
     useModel = Signal(str, str)             # 'text' | 'bild', Modellname
+    applyValues = Signal(object)            # {Feld: Wert} zum Uebernehmen
 
-    def __init__(self, session, row: int, parent=None):
+    def __init__(self, session, row: int, parent=None, autostart: bool = False):
         super().__init__(parent)
+        self.picks: dict[str, int] = {}     # Feld -> Spalte, deren Wert uebernommen wird
+        self.touched: set[str] = set()      # von Hand gewaehlt: nicht mehr automatisch vorbelegen
         self.session, self.row = session, row
         self.worker: CompareWorker | None = None
         self.jobs: list[tuple[str, str, str]] = []
         self.vision: dict[str, bool | None] = {}
         d = session.docs[row]
-        self.current = {k: d.values.get(k, "") for k in COMPARED}
-        self.setWindowTitle(f"KI-Modelle vergleichen – {d.label}")
+        self.current = {k: d.values.get(k, "") for k in APPLY}
+        self.setWindowTitle(f"KI fragen – {d.label}")
         self.resize(1100, 560)
 
         self.models = QListWidget()
@@ -168,7 +182,8 @@ class KiCompareDialog(QDialog):
         lw.setMaximumWidth(300)
 
         self.table = QTableWidget(len(ROWS), 1)
-        self.table.setVerticalHeaderLabels(ROWS)
+        self.table.setVerticalHeaderLabels([LABELS.get(r, r) for r in ROWS])
+        self.table.cellClicked.connect(self._cell_clicked)
         self.table.setHorizontalHeaderLabels(["Aktuell (Maske)"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
@@ -193,20 +208,34 @@ class KiCompareDialog(QDialog):
         self.btn_image.clicked.connect(lambda: self._use("bild"))
         close = QPushButton("Schliessen")
         close.clicked.connect(self.reject)
+        self.btn_apply = QPushButton("Übernehmen")
+        self.btn_apply.setDefault(True)
+        self.btn_apply.setToolTip("Die mit ✔ markierten Werte in die Maske übernehmen (Rückgängig mit Strg+Z)")
+        self.btn_apply.clicked.connect(self.apply)
+        hint = QLabel("Wert anklicken = übernehmen (✔), «Aktuell» anklicken = behalten. Grün = gleich wie aktuell, "
+                      "hellgrün = ähnlich, rot = anders.")
+        hint.setWordWrap(True)
         bb = QHBoxLayout()
-        bb.addWidget(QLabel("Grün = gleich wie aktuell, hellgrün = ähnlich, rot = anders. "
-                            "Spalte anklicken, um das Modell zu übernehmen."))
+        bb.addWidget(self.btn_save)
+        bb.addWidget(self.btn_stats)
+        bb.addWidget(self.btn_text)
+        bb.addWidget(self.btn_image)
         bb.addStretch(1)
-        for b in (self.btn_save, self.btn_stats, self.btn_text, self.btn_image, close):
-            bb.addWidget(b)
+        bb.addWidget(self.btn_apply)
+        bb.addWidget(close)
         right = QVBoxLayout()
         right.addWidget(self.table, 1)
+        right.addWidget(hint)
         right.addLayout(bb)
         main = QHBoxLayout(self)
         main.addWidget(lw)
         main.addLayout(right, 1)
         self._update_buttons()
+        self._update_apply()
         self.load_models()
+        if autostart and self.chosen():
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self.start)
 
     # ---------------------------------------------------------------- Modelle
     def load_models(self) -> None:
@@ -227,9 +256,15 @@ class KiCompareDialog(QDialog):
             it = QListWidgetItem(n + ("  (Bild)" if self.vision[n] else ""))
             it.setData(Qt.ItemDataRole.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            used = n in (st.ollama_model, st.ollama_vision_model)
-            it.setCheckState(Qt.CheckState.Checked if used else Qt.CheckState.Unchecked)
+            it.setCheckState(Qt.CheckState.Unchecked)
             self.models.addItem(it)
+        remembered = [m for m in (getattr(st, "ki_fragen_modelle", None) or []) if m in self.vision]
+        wanted = remembered or [m for m in (st.ollama_vision_model, st.ollama_model) if m in self.vision][:1]
+        for k in range(self.models.count()):
+            if self.models.item(k).data(Qt.ItemDataRole.UserRole) in wanted:
+                self.models.item(k).setCheckState(Qt.CheckState.Checked)
+        idx = self.variant.findData(getattr(st, "ki_fragen_variante", "bild") or "bild")
+        self.variant.setCurrentIndex(max(idx, 0))
         self.status.setText(f"{self.models.count()} Modelle installiert." if self.models.count()
                             else "Keine Modelle installiert (ollama pull …).")
 
@@ -254,6 +289,9 @@ class KiCompareDialog(QDialog):
         import uuid
         self.jobs = plan_jobs(models, self.variant.currentData(), self.vision)
         self.results, self.run_id = {}, uuid.uuid4().hex[:12]
+        self.picks = {f: c for f, c in self.picks.items() if c == 0}
+        self.touched.clear()
+        self._remember_choice(models, self.variant.currentData())
         self.btn_save.setEnabled(False)
         self.table.setColumnCount(1 + len(self.jobs))
         self.table.setHorizontalHeaderLabels(["Aktuell (Maske)"] + [j[0] for j in self.jobs])
@@ -280,6 +318,7 @@ class KiCompareDialog(QDialog):
         for r, key in enumerate(ROWS[:NOTE_ROW]):
             v = vals.get(key, "")
             it = QTableWidgetItem(v)
+            it.setData(Qt.ItemDataRole.UserRole, v)
             it.setToolTip(v)
             if key in COMPARED and self.current.get(key):
                 it.setBackground(QBrush({"gleich": GREEN, "aehnlich": LIGHT, "anders": RED,
@@ -287,6 +326,11 @@ class KiCompareDialog(QDialog):
             self.table.setItem(r, col, it)
         hits, n = score(self.current, vals)
         self.table.horizontalHeaderItem(col).setText(f"{name}\n{hits}/{n}" if n else name)
+        for f in APPLY:                     # leere Felder: ersten Vorschlag vorbelegen
+            if not self.current.get(f) and f not in self.picks and f not in self.touched and self._usable(f, vals.get(f)):
+                self.picks[f] = col
+                self._render_pick(f)
+        self._update_apply()
         if k + 1 < len(self.jobs):
             self.status.setText(f"Frage {self.jobs[k + 1][0]} …")
 
@@ -313,6 +357,78 @@ class KiCompareDialog(QDialog):
         if job:
             self.useModel.emit(kind, job[1])
             self.status.setText(f"{job[1]} wird als {'Text' if kind == 'text' else 'Bild'}modell verwendet.")
+
+    # ---------------------------------------------------------------- uebernehmen (Werte)
+    def _usable(self, field: str, value: str | None) -> bool:
+        if not value:
+            return False
+        if field == "Leistungsart":
+            return value in self.session.categories
+        if field == "Empfaenger":
+            return value in self.session.recipient_names()
+        return True
+
+    def _value(self, field: str, col: int) -> str:
+        it = self.table.item(ROWS.index(field), col)
+        if it is None:
+            return ""
+        v = it.data(Qt.ItemDataRole.UserRole)
+        return v if isinstance(v, str) else it.text()
+
+    def _render_pick(self, field: str) -> None:
+        r = ROWS.index(field)
+        for c in range(self.table.columnCount()):
+            it = self.table.item(r, c)
+            if it is None:
+                continue
+            raw = self._value(field, c) if c else self.current.get(field, "")
+            chosen = self.picks.get(field) == c
+            it.setText((MARK + raw) if chosen and raw else raw)
+            f = it.font()
+            f.setBold(chosen)
+            it.setFont(f)
+
+    def pick(self, field: str, col: int) -> None:
+        """Wert dieser Spalte fuer das Feld waehlen (Spalte 0 = aktuellen Wert behalten)."""
+        if field not in APPLY:
+            return
+        self.touched.add(field)
+        if col == 0 or self.picks.get(field) == col or not self._usable(field, self._value(field, col)):
+            self.picks.pop(field, None)
+        else:
+            self.picks[field] = col
+        self._render_pick(field)
+        self._update_apply()
+
+    def _cell_clicked(self, r: int, c: int) -> None:
+        if r < len(APPLY):
+            self.pick(APPLY[r], c)
+
+    def chosen_values(self) -> dict[str, str]:
+        out = {}
+        for f, c in self.picks.items():
+            v = self._value(f, c) if c else ""
+            if v and v != self.current.get(f, ""):
+                out[f] = v
+        return out
+
+    def _update_apply(self) -> None:
+        n = len(self.chosen_values())
+        self.btn_apply.setText(f"Übernehmen ({n})" if n else "Übernehmen")
+        self.btn_apply.setEnabled(bool(n))
+
+    def apply(self) -> None:
+        vals = self.chosen_values()
+        if vals:
+            self.applyValues.emit(vals)
+        self.accept()
+
+    def _remember_choice(self, models: list[str], variant: str) -> None:
+        from app.settings import Settings
+        st = Settings.load()
+        st.ki_fragen_modelle, st.ki_fragen_variante = list(models), variant
+        st.save()
+        self.session.settings.ki_fragen_modelle, self.session.settings.ki_fragen_variante = list(models), variant
 
     # ---------------------------------------------------------------- bewerten
     def note_of(self, col: int) -> int | None:
@@ -343,11 +459,18 @@ class KiCompareDialog(QDialog):
         dlg = RatingsDialog(self)
         dlg.exec()
 
-    def reject(self) -> None:
+    def _stop_worker(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.stop = True
             self.worker.wait(500)
+
+    def reject(self) -> None:
+        self._stop_worker()
         super().reject()
+
+    def accept(self) -> None:
+        self._stop_worker()
+        super().accept()
 
 
 class RatingsDialog(QDialog):

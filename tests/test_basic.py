@@ -4243,18 +4243,21 @@ def test_gui_ki_button_and_logo_pick_and_clear(tmp_path, monkeypatch):
         w.table.selectRow(1)
         w.show_doc(1)
 
-        class Auto:
-            def __init__(self, values, prop, via_image):
-                self.prop = prop
+        from app.gui.ki_compare import KiCompareDialog
 
-            def exec(self):
+        def make(row, autostart=False):
+            dlg = KiCompareDialog(w.session, row, w, autostart=autostart)
+
+            def run():                                    # statt exec: warten, Wert waehlen, uebernehmen
+                wait(lambda: dlg.worker is not None and not dlg.worker.isRunning() and dlg.results)
+                app.processEvents()
+                dlg.pick("Leistung", 1)
+                dlg.apply()
                 return QDialog.DialogCode.Accepted
-
-            def chosen(self):
-                return {"Leistung": self.prop["Leistung"]}
-        monkeypatch.setattr(w, "_make_ki_dialog", lambda v, p, i: Auto(v, p, i))
+            dlg.exec = run
+            return dlg
+        monkeypatch.setattr(w, "_make_compare_dialog", make)
         w.ask_ki()
-        wait(lambda: w._ki_worker is None)
         assert w.session.docs[1].values["Leistung"] == "GA 2. Klasse"
         # Feld leeren
         w.clear_field("Leistung")
@@ -4553,8 +4556,9 @@ def test_gui_ki_compare_dialog(tmp_path, monkeypatch):
         heads = [dlg.table.horizontalHeaderItem(c).text() for c in range(dlg.table.columnCount())]
         assert heads[0] == "Aktuell (Maske)" and len(heads) == 4            # 2.5 nur Text, 3.5 Bild + Text
         assert heads[1].startswith("qwen2.5:7b (Text)") and heads[2].startswith("qwen3.5:9b (Bild)")
-        sup = lambda c: dlg.table.item(1, c)                                 # noqa: E731
-        assert sup(1).text() == "Swisscom" and sup(2).text() == "SBB"
+        from app.gui.ki_compare import ROWS
+        sup = lambda c: dlg.table.item(ROWS.index("Lieferant"), c)           # noqa: E731
+        assert sup(1).text() in ("Swisscom", "✔ Swisscom") and sup(2).text() == "SBB"
         assert sup(2).background().color().name() == "#c8f0c8" and sup(1).background().color().name() == "#f6cccc"
         hits = [int(h.split("\n")[1].split("/")[0]) for h in heads[1:]]
         assert hits[1] == hits[0] + 1                                       # Lieferant trifft nur bei 3.5
@@ -4958,3 +4962,123 @@ def test_learn_logos_from_archive(tmp_path, monkeypatch):
     assert not (load_learned().get("_logos") or {})
     res = s.learn_logos_from_archive(2, lambda i, n, name: False)
     assert res["abgebrochen"] and res["neu"] == 0
+
+
+# ---------- Lernen beim Ablegen, alle Felder von der KI, KI fragen mit Uebernehmen ----------
+def test_learn_corrections_on_filing(tmp_path, monkeypatch):
+    from app.recognition.learned import learn, load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    s.set_value(1, "Leistung", "Halbtax Jahresabo")             # erkannt war 'Halbtax-Abo'
+    s.set_checked(1, True)
+    s.file(archive=False)
+    rules = load_learned()["SBB"]["Leistung"]
+    assert {"wenn": "Halbtax-Abo", "dann": "Halbtax Jahresabo"} in rules
+    assert any("Halbtax Jahresabo" in m for m in s.auto_learned)
+    # Standard-Leistung (vorher nichts erkannt) nur mit dem Knopf, nicht automatisch
+    p = tmp_path / "g.json"
+    learn({"Lieferant": "X", "Leistung": "GA"}, {"Lieferant": "X", "Leistung": ""}, {}, "", path=p, auto=True)
+    assert "Leistung" not in load_learned(p).get("X", {})
+    learn({"Lieferant": "X", "Leistung": "GA"}, {"Lieferant": "X", "Leistung": ""}, {}, "", path=p)
+    assert load_learned(p)["X"]["Leistung"] == [{"wenn": "", "dann": "GA"}]
+    # abgeschaltet
+    st = Settings.load()
+    st.lernen_beim_ablegen = False
+    st.save()
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze(s2.collect(src))
+    s2.set_value(0, "Nummer", "ZZZ-1")
+    s2.set_checked(0, True)
+    s2.file(archive=False)
+    assert not s2.auto_learned and "Nummer" not in load_learned().get("SBB", {})
+
+
+def test_ki_all_fields_parsed():
+    import json
+    from app.llm import ollama
+    from app.settings import Settings
+    ans = {"dokumenttyp": "Rechnung", "ersteller": "Praxis Muster", "leistung": "Zahnreinigung",
+           "kategorie": "Gesundheit", "nummer": "77", "datum": "01.12.2026", "betrag": "180",
+           "waehrung": "chf", "leistungsdatum": "03.11.2026 - 05.11.2026", "zusatz": "Füllung 36",
+           "empfaenger": "anna zürcher", "sicherheit": 0.8}
+    sent = []
+    import app.llm.ollama as om
+    orig = om._post
+    om._post = lambda u, p, t: sent.append(p) or {"message": {"content": json.dumps(ans)}}
+    try:
+        g = ollama.suggest_service("x" * 100, ["Gesundheit"], settings=Settings(),
+                                   recipients=["Markus Zürcher", "Anna Zürcher"])
+    finally:
+        om._post = orig
+    assert (g.currency, g.service_date, g.extra, g.recipient) == ("CHF", "2026.11.03-2026.11.05", "Füllung 36",
+                                                                 "Anna Zürcher")
+    prompt = sent[0]["messages"][1]["content"]
+    assert "Markus Zürcher, Anna Zürcher" in prompt and '"zusatz"' in prompt and '"leistungsdatum"' in prompt
+    assert ollama._service_date("1.2.2026") == "2026.02.01" and ollama._service_date("x") == ""
+    g2 = ollama.parse_answer({"message": {"content": json.dumps(dict(ans, empfaenger="Fremd"))}}, ["Gesundheit"],
+                             None, ["Markus Zürcher"])
+    assert g2.recipient == ""                                   # nur Empfaenger aus dem Profil
+
+
+def test_gui_ki_ask_picks_and_applies(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from app.gui.ki_compare import APPLY, KiCompareDialog, ROWS
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    srv = _FakeOllama(lambda req: {"dokumenttyp": "Rechnung", "ersteller": "SBB",
+                                   "leistung": "GA 2. Klasse" if "3.5" in req["model"] else "Halbtax",
+                                   "kategorie": "ÖV", "nummer": "", "datum": "", "betrag": "",
+                                   "waehrung": "CHF", "leistungsdatum": "01.12.2026-30.11.2027",
+                                   "zusatz": "2. Klasse", "sicherheit": 0.7},
+                      models=("qwen2.5:7b", "qwen3.5:9b"))
+    try:
+        st = _ki_settings(srv.url, vision="")
+        st.ki_fragen_modelle, st.ki_fragen_variante = ["qwen2.5:7b", "qwen3.5:9b"], "text"
+        st.save()
+        w = MainWindow(profile="P", use_ocr=False)
+        w.session.input_dir = src
+        w.run(wait=True)
+        w.table.selectRow(1)
+        w.show_doc(1)
+        dlg = KiCompareDialog(w.session, 1, w, autostart=True)
+        assert dlg.chosen() == ["qwen2.5:7b", "qwen3.5:9b"] and dlg.variant.currentData() == "text"
+        end = time.time() + 15
+        while time.time() < end and (dlg.worker is None or dlg.worker.isRunning()):
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+        assert [j[0] for j in dlg.jobs] == ["qwen2.5:7b (Text)", "qwen3.5:9b (Text)"]
+        cur = w.session.docs[1].values
+        # leere Felder der Maske: erster Vorschlag vorbelegt; volle Felder: nicht
+        assert dlg.picks.get("Zusatz") == 1 and dlg.picks.get("Leistungsdatum") == 1 and not cur["Leistungsdatum"]
+        assert "Leistung" not in dlg.picks and cur["Leistung"] == "Halbtax-Abo"
+        dlg.pick("Leistung", 2)                                   # Wert von qwen3.5 waehlen
+        assert dlg.table.item(ROWS.index("Leistung"), 2).text() == "✔ GA 2. Klasse"
+        dlg.pick("Zusatz", 0)                                     # Zusatz: aktuellen (leeren) behalten
+        vals = dlg.chosen_values()
+        assert vals["Leistung"] == "GA 2. Klasse" and "Zusatz" not in vals and "Lieferant" not in vals
+        got = []
+        dlg.applyValues.connect(lambda v: got.append(v))
+        dlg.apply()
+        assert got == [vals]
+        w.apply_ki_values(w.session.docs[1].uid, vals)
+        assert w.session.docs[1].values["Leistung"] == "GA 2. Klasse"
+        w.undo()
+        assert w.session.docs[1].values["Leistung"] == "GA 2. Klasse"           # ein Schritt je Feld
+        while w.session.docs[1].values["Leistung"] != "Halbtax-Abo" and w.session.undo_label():
+            w.undo()
+        assert w.session.docs[1].values["Leistung"] == "Halbtax-Abo" and not w.session.docs[1].values["Leistungsdatum"]
+        # Auswahl gemerkt
+        dlg2 = KiCompareDialog(w.session, 1, w)
+        dlg2.variant.setCurrentIndex(2)
+        dlg2._check_all(False)
+        dlg2.models.item(1).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.CheckState.Checked)
+        dlg2.start()
+        assert Settings.load().ki_fragen_modelle == ["qwen3.5:9b"] and Settings.load().ki_fragen_variante == "beides"
+        dlg2.reject()
+        w.close()
+    finally:
+        srv.close()

@@ -512,14 +512,17 @@ class MainWindow(QMainWindow):
         self.btn_again = QPushButton("Neu erkennen")
         self.btn_again.setToolTip("Dokument neu erkennen - mit allem, was bisher gelernt wurde")
         self.btn_learn = QPushButton("Korrekturen lernen")
-        self.btn_learn.setToolTip("Geänderte Felder merken: beim nächsten Erkennen (auch 'Neu erkennen') "
-                                  "kommen sie für diesen Lieferanten von selbst")
+        self.btn_learn.setToolTip(
+            "Geänderte Felder sofort merken – ohne abzulegen. Danach erkennt 'Neu erkennen' die übrigen\n"
+            "Dokumente dieses Lieferanten gleich richtig.\n\nBeim Ablegen wird ohnehin automatisch gelernt "
+            "(Menü KI). Nur dieser Knopf lernt eine\nStandard-Leistung für den Lieferanten "
+            "(z. B. immer 'GA', wenn nichts erkannt wird).")
         self.btn_why = QPushButton("Warum? – Erkennung erklären  (Strg+I)")
         self.btn_why.setToolTip("Welche Regel hat zu welchem Wert geführt – und wo man sie ändert")
         self.btn_ki = QPushButton("KI fragen  (Strg+K)")
-        self.btn_ki.setToolTip("Die lokale KI (Ollama) liest dieses Dokument – mit Bildmodell auch das Seitenbild\n"
-                               "(Logo, Scans ohne Text) – und schlägt Typ, Lieferant, Leistung, Nummer, Datum und\n"
-                               "Betrag vor. Abweichende Werte einzeln übernehmen. Einstellungen: Menü KI.")
+        self.btn_ki.setToolTip("Die lokale KI (Ollama) liest dieses Dokument und schlägt alle Felder vor.\n"
+                               "Ein oder mehrere Modelle, mit Seitenbild, nur Text oder beides (wird gemerkt).\n"
+                               "Je Feld den gewünschten Wert anklicken und übernehmen.")
         for b in (self.btn_ok, self.btn_learn, self.btn_again, self.btn_why, self.btn_ki):
             form.addRow(b)
 
@@ -2030,6 +2033,10 @@ class MainWindow(QMainWindow):
         self.act_ki_examples.setCheckable(True)
         self.act_ki_examples.setToolTip("Abgelegte und gelernte Dokumente werden als Beispiele an die KI gegeben.\n"
                                         "So lernt sie aus deinen Korrekturen – ohne Training, sofort.")
+        self.act_learn_filing = m.addAction("Beim Ablegen Korrekturen lernen", self.toggle_learn_on_filing)
+        self.act_learn_filing.setCheckable(True)
+        self.act_learn_filing.setToolTip("Geänderte Felder beim Ablegen merken wie mit 'Korrekturen lernen' "
+                                         "(ohne Standard-Leistung je Lieferant)")
         m.addAction("Beispiele löschen…", self.clear_ki_examples)
         m.addAction("Trainingsdaten exportieren…", self.export_ki_training).setToolTip(
             "Alle Beispiele als JSONL (Chat-Format) – zum echten Nachtrainieren (Feinabstimmung, z. B. Unsloth)")
@@ -2043,6 +2050,8 @@ class MainWindow(QMainWindow):
         self.act_ki_vision.setText(f"Bildmodell: {st.ollama_vision_model or '(keins)'}…")
         self.act_ki_examples.setChecked(bool(st.ki_beispiele))
         self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
+        if hasattr(self, "act_learn_filing"):
+            self.act_learn_filing.setChecked(bool(getattr(st, "lernen_beim_ablegen", True)))
         if hasattr(self, "act_ki_logos"):
             self.act_ki_logos.setChecked(bool(getattr(st, "ki_logos_lernen", True)))
             self.act_ki_logos.setText("Logos lernen, wenn KI-Bild und Regeln einig sind")
@@ -2085,22 +2094,11 @@ class MainWindow(QMainWindow):
             self._save_setting(ollama_vision_model=name)
         self._update_ki_menu()
 
-    def compare_ki(self) -> None:
-        """KI-Modelle am aktuellen Dokument vergleichen (alle oder einzelne, mit/ohne Bild)."""
-        from app.gui.ki_compare import KiCompareDialog
-        row = self.current()
-        if row < 0:
-            self.say("Zuerst ein Dokument in der Liste wählen.")
-            return
-        dlg = self._make_compare_dialog(row)
-        remember_geometry(dlg, "ki_vergleich")
-
-        def use(kind: str, name: str) -> None:
-            self._save_setting(**({"ollama_model": name} if kind == "text" else {"ollama_vision_model": name}))
-            self._update_ki_menu()
-            self.say(f"{name} ist jetzt {'Text' if kind == 'text' else 'Bild'}modell.")
-        dlg.useModel.connect(use)
-        dlg.exec()
+    def toggle_learn_on_filing(self) -> None:
+        on = not getattr(self.session.settings, "lernen_beim_ablegen", True)
+        self._save_setting(lernen_beim_ablegen=on)
+        self._update_ki_menu()
+        self.say("Korrekturen werden beim Ablegen " + ("gelernt." if on else "nicht mehr automatisch gelernt."))
 
     def toggle_ki_logos(self) -> None:
         on = not getattr(self.session.settings, "ki_logos_lernen", True)
@@ -2137,10 +2135,6 @@ class MainWindow(QMainWindow):
         dlg = RatingsDialog(self)
         remember_geometry(dlg, "ki_bewertungen")
         dlg.exec()
-
-    def _make_compare_dialog(self, row: int):
-        from app.gui.ki_compare import KiCompareDialog
-        return KiCompareDialog(self.session, row, self)
 
     def test_ki(self) -> None:
         from app.llm.ollama import OllamaUnavailable, list_models
@@ -2183,67 +2177,59 @@ class MainWindow(QMainWindow):
         self.say(f"{n} Trainingsbeispiele gespeichert: {path}")
 
     def ask_ki(self) -> None:
-        """Knopf 'KI fragen': Vorschlag fuer das gewaehlte Dokument (im Hintergrund)."""
-        from app.gui.ki_dialog import KiWorker
-        row = self.current()
-        if row < 0 or self.session.docs[row].filed or getattr(self, "_ki_worker", None):
-            return
-        self.btn_ki.setEnabled(False)
-        self.btn_ki.setText("KI liest das Dokument …")
-        self.say("KI wird gefragt" + (" (mit Seitenbild)" if self.session.settings.ollama_vision_model else "")
-                 + " – das kann je nach Modell eine Weile dauern.")
-        uid = self.session.docs[row].uid
-        w = KiWorker(lambda: self.session.ask_ki(row), self)
-        w.done.connect(lambda g, err, uid=uid: self._ki_done(uid, g, err))
-        self._ki_worker = w
-        w.start()
+        """Knopf 'KI fragen': gewaehlte Modelle (mit Bild / nur Text / beides) fragen, Werte je Feld uebernehmen.
 
-    def _ki_done(self, uid: int, g, err: str) -> None:
-        from app.gui.ki_dialog import KiDialog, proposal
-        self._ki_worker = None
-        self.btn_ki.setEnabled(True)
-        self.btn_ki.setText("KI fragen  (Strg+K)")
-        if err:
-            QMessageBox.warning(self, "KI", err)
+        Modelle und Variante vom letzten Mal; der Vergleich startet sofort."""
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
             return
-        row = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
+        self._open_ki_dialog(row, autostart=True)
+
+    def compare_ki(self) -> None:
+        """Menue: KI-Modelle vergleichen (wie 'KI fragen', startet erst auf Knopfdruck)."""
+        row = self.current()
         if row < 0:
+            self.say("Zuerst ein Dokument in der Liste wählen.")
             return
-        if g is None:
-            from app.llm import ollama
-            QMessageBox.warning(self, "KI", "Die KI hat keine verwertbare Antwort geliefert.\n\n"
-                                + (ollama.last_problem or "Grund unbekannt."))
+        self._open_ki_dialog(row, autostart=False)
+
+    def _open_ki_dialog(self, row: int, autostart: bool) -> None:
+        dlg = self._make_compare_dialog(row, autostart)
+        remember_geometry(dlg, "ki_vergleich")
+        uid = self.session.docs[row].uid
+
+        def use(kind: str, name: str) -> None:
+            self._save_setting(**({"ollama_model": name} if kind == "text" else {"ollama_vision_model": name}))
+            self._update_ki_menu()
+            self.say(f"{name} ist jetzt {'Text' if kind == 'text' else 'Bild'}modell.")
+        dlg.useModel.connect(use)
+        dlg.applyValues.connect(lambda vals, uid=uid: self.apply_ki_values(uid, vals))
+        dlg.exec()
+
+    def _make_compare_dialog(self, row: int, autostart: bool = False):
+        from app.gui.ki_compare import KiCompareDialog
+        return KiCompareDialog(self.session, row, self, autostart=autostart)
+
+    def apply_ki_values(self, uid: int, vals: dict) -> None:
+        """Von der KI gewaehlte Werte in die Maske (ein Rueckgaengig-Schritt je Feld)."""
+        row = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
+        if row < 0 or not vals:
             return
-        d = self.session.docs[row]
-        prop = proposal(g)
-        if g.supplier:
-            from app.recognition.supplier import match_known
-            prop["Lieferant"] = match_known(g.supplier, self.session.known_folders()) or g.supplier
-        dlg = self._make_ki_dialog(d.values, prop, g.via_image)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        chosen = dlg.chosen()
-        if not chosen:
-            return
-        self.table.selectRow(row)
-        for key in ("Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag"):
-            if key in chosen:
-                val = chosen[key]
-                if key == "Leistungsart" and val not in self.session.categories:
+        order = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum",
+                 "Leistungsdatum", "Betrag", "Waehrung"]
+        done = {}
+        for key in order:
+            if key in vals:
+                if key == "Leistungsart" and vals[key] not in self.session.categories:
                     continue
-                self.session.set_value(row, key, val)
+                self.session.set_value(row, key, vals[key])
+                done[key] = vals[key]
         self._say_learned()
         self.model.refresh()
         self.table.selectRow(row)
         self.show_doc(row)
         self._update_undo()
-        self.say("KI-Vorschlag übernommen: " + ", ".join(f"{k} = {v}" for k, v in chosen.items()))
-
-    def _make_ki_dialog(self, values, prop, via_image):
-        from app.gui.ki_dialog import KiDialog
-        dlg = KiDialog(values, prop, via_image, self)
-        remember_geometry(dlg, "ki_vorschlag")
-        return dlg
+        self.say("KI-Vorschlag übernommen: " + ", ".join(f"{k} = {v}" for k, v in done.items()))
 
     def _ask_new_category(self, name: str) -> str:
         """Neue Leistungsart eingetippt: 'neu', 'leistung' (als Leistung uebernehmen) oder '' (abbrechen)."""
@@ -2392,6 +2378,11 @@ class MainWindow(QMainWindow):
         for line in self.session.learned:
             self.say("Gelernt: " + line)
         self.session.learned.clear()
+        if self.session.auto_learned:
+            self.say("Beim Ablegen gelernt: " + "; ".join(self.session.auto_learned[:4])
+                     + (f" (+{len(self.session.auto_learned) - 4} weitere)" if len(self.session.auto_learned) > 4
+                        else ""))
+            self.session.auto_learned.clear()
         self._fill_choices()
         self.model.refresh()
         self._update_title()

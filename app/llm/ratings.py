@@ -18,7 +18,8 @@ import json
 import time
 from pathlib import Path
 
-FIELDS = ["Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag"]
+FIELDS = ["Empfaenger", "Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Leistungsdatum",
+          "Betrag", "Waehrung"]
 MAX = 5000
 
 

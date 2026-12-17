@@ -23,7 +23,8 @@ import sys
 import time
 from pathlib import Path
 
-FIELDS = ["Typ", "Lieferant", "Leistung", "Kategorie", "Nummer", "Datum", "Betrag", "Sicherheit", "Sekunden"]
+FIELDS = ["Typ", "Lieferant", "Leistung", "Zusatz", "Kategorie", "Nummer", "Datum", "Leistungsdatum", "Betrag",
+          "Waehrung", "Sicherheit", "Sekunden"]
 
 
 def collect(paths: list[Path]) -> tuple[list[Path], list[str]]:
@@ -60,6 +61,7 @@ def rule_values(r: dict) -> dict:
             "Leistung": r["service"].name if r["service"] else "",
             "Kategorie": r["category"].name if r["category"] else "",
             "Nummer": get("Dokumentnummer"), "Datum": get("Datum"), "Betrag": get("Betrag"),
+            "Leistungsdatum": get("Leistungsdatum"), "Waehrung": get("Waehrung"),
             "Sicherheit": "", "Sekunden": ""}
 
 
@@ -95,6 +97,7 @@ def ask(model: tuple[str, str], r: dict, pdf: Path, settings, known: list[str], 
                 "_problem": ollama.last_problem or "unbekannter Grund"}
     return {"Typ": g.doctype or "", "Lieferant": g.supplier or "", "Leistung": g.name or "",
             "Kategorie": g.category or "", "Nummer": g.number, "Datum": g.date, "Betrag": g.amount,
+            "Zusatz": g.extra, "Leistungsdatum": g.service_date, "Waehrung": g.currency,
             "Sicherheit": f"{g.confidence:.2f}", "Sekunden": secs + (" (Bild)" if g.via_image else "")}
 
 

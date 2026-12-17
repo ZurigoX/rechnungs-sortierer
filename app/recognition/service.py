@@ -36,6 +36,10 @@ class ServiceGuess:
     date: str = ""                    # KI-Vorschlag Datum (jjjj.mm.tt)
     amount: str = ""                  # KI-Vorschlag Betrag
     via_image: bool = False           # KI hat das Seitenbild gesehen (Bildmodell)
+    service_date: str = ""            # KI: Leistungsdatum jjjj.mm.tt oder Zeitraum jjjj.mm.tt-jjjj.mm.tt
+    currency: str = ""                # KI: Waehrung (CHF, EUR ...)
+    extra: str = ""                   # KI: Zusatz (kurze Praezisierung, z. B. die Behandlung)
+    recipient: str = ""               # KI: Empfaenger (einer aus dem Profil)
 
 
 # Zeilen, die keine Leistungsposition sind
