@@ -434,6 +434,18 @@ dann im Menue *KI > Bildmodell* waehlen. Damit sieht die KI die Seite als Bild -
 Text, bei unsicherem Lieferanten oder Dokumenttyp. Sie liefert Typ, Lieferant, Leistungsart, Leistung und
 fuellt fehlende Nummer, Datum und Betrag (Hinweis "KI (Bild)").
 
+**Welches Modell?** Am besten an den eigenen Dokumenten vergleichen (siehe *Modelle vergleichen* unten).
+- `qwen2.5vl:7b` - bewaehrt, schnell, gutes Deutsch (Bildmodell).
+- `qwen3.5:4b` / `qwen3.5:9b` - neuer, verstehen Text **und** Bild: als Text- und Bildmodell zugleich
+  eintragen, dann bleibt nur ein Modell im Speicher.
+- `qwen3-vl:4b-instruct` / `qwen3-vl:8b-instruct` - die *-instruct*-Variante nehmen; die Standardvariante
+  denkt vor jeder Antwort lange nach und ist um ein Vielfaches langsamer.
+- `glm-ocr` - reines Texterkennungsmodell (sehr klein, sehr gute Texterkennung), aber kein
+  Gespraechsmodell: versteht die Fragen nach Lieferant, Leistung und Kategorie nicht zuverlaessig.
+  Nicht als Text- oder Bildmodell eintragen.
+Die App schaltet das 'Nachdenken' der Modelle ab (`think: false`); aeltere Ollama-Versionen ohne diesen
+Schalter funktionieren weiter. Neue Modelle brauchen eine aktuelle Ollama-Version.
+
 **Seitenaufbau:** Die KI bekommt nicht nur den Text, sondern auch den Aufbau der ersten Seite: jede Zeile
 mit Lage (oben/mitte/unten, links/mitte/rechts) und Schriftgroesse im Vergleich zum Fliesstext
 (`gross x1.4`, `GROSS x2.0`). So erkennt sie Briefkopf, Empfaenger und Ueberschriften - auch ohne Bildmodell.
@@ -469,6 +481,16 @@ der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in 
    (`--pdf-ordner` falls die PDFs verschoben wurden, `--nur Lieferant Datum` fuer einzelne Felder)
 
 Zeigt die Trefferquote je Feld (mit Vergleich zum letzten Pruefungslauf) und alle Abweichungen.
+
+### Modelle vergleichen
+Mit derselben `soll.csv` nacheinander verschiedene Modelle pruefen (die Einstellungen bleiben unveraendert):
+
+    python -m app.pruefen C:\temp\soll.csv --ki-immer --modell qwen2.5:7b --bildmodell qwen2.5vl:7b
+    python -m app.pruefen C:\temp\soll.csv --ki-immer --modell qwen3.5:9b --bildmodell qwen3.5:9b
+    python -m app.pruefen C:\temp\soll.csv --ki-immer --modell qwen3.5:4b --bildmodell -
+
+`--ki-immer` fragt die KI bei jedem Dokument (sonst nur bei unsicheren), `--bildmodell -` = ohne Bild.
+Am Ende stehen Trefferquote, Anzahl Anfragen und Dauer. Vorher `ollama pull <modell>`.
 
 ## Tests
     python -m pytest

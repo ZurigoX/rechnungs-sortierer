@@ -117,7 +117,8 @@ def analyze(pdf: Path, settings, known, categories, doctypes, planner, use_ocr: 
 
 
 def compare(expected_rows: list[dict], pdf_dir: Path | None, ablage: Path | None, use_ocr: bool = True,
-            ki_mode: str = "aus") -> dict:
+            ki_mode: str = "aus", models: dict | None = None) -> dict:
+    """models: Einstellungen nur fuer diesen Lauf, z. B. {"ollama_model": "qwen3.5:4b"} (Modellvergleich)."""
     from app.cli import KiState
     from app.recognition.category import load_categories
     from app.recognition.doctype import load_doctypes
@@ -126,6 +127,9 @@ def compare(expected_rows: list[dict], pdf_dir: Path | None, ablage: Path | None
     from app.storage.naming import NamePlanner
 
     settings = Settings.load()
+    for k, v in (models or {}).items():
+        if v is not None:
+            setattr(settings, k, v)
     root = ablage or (Path(settings.target_dir) if settings.target_dir else None)
     known = list_supplier_folders(root)
     categories, doctypes = load_categories(), load_doctypes()
@@ -179,7 +183,7 @@ def compare(expected_rows: list[dict], pdf_dir: Path | None, ablage: Path | None
                 else:
                     diffs.append({"Datei": name, "Seiten": e.get("Seiten", ""), "Feld": f, "Erwartet": e[f],
                                   "Erkannt": a.get(f, ""), "Hinweis": a.get(HINT.get(f, ""), "")})
-    return {"stats": stats, "diffs": diffs, "missing": missing, "files": len(by_file)}
+    return {"stats": stats, "diffs": diffs, "missing": missing, "files": len(by_file), "ki": ki}
 
 
 # ------------------------------------------------------------------ Ausgabe
@@ -239,6 +243,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bericht", type=Path, help="Abweichungen als CSV speichern")
     ap.add_argument("--nur", nargs="+", choices=FIELDS, help="nur diese Felder pruefen")
     ap.add_argument("--ki", action="store_true", help="mit KI (Ollama) wie bei python -m app.cli --ki")
+    ap.add_argument("--ki-immer", action="store_true", help="KI bei jedem Dokument fragen (fuer Modellvergleich)")
+    ap.add_argument("--modell", help="Textmodell nur fuer diesen Lauf, z. B. qwen3.5:9b")
+    ap.add_argument("--bildmodell", help="Bildmodell nur fuer diesen Lauf, z. B. qwen3-vl:4b-instruct "
+                                         "('-' = ohne Bildmodell)")
     ap.add_argument("--no-ocr", action="store_true")
     args = ap.parse_args(argv)
     if not args.soll.exists():
@@ -247,8 +255,18 @@ def main(argv: list[str] | None = None) -> int:
     rows = read_csv(args.soll)
     if args.nur:
         rows = [{k: (v if k in args.nur or k not in FIELDS else SKIP) for k, v in r.items()} for r in rows]
-    res = compare(rows, args.pdf_ordner, args.ablage, use_ocr=not args.no_ocr, ki_mode="auto" if args.ki else "aus")
+    import time
+    models = {"ollama_model": args.modell,
+              "ollama_vision_model": ("" if args.bildmodell == "-" else args.bildmodell)}
+    mode = "immer" if args.ki_immer else ("auto" if args.ki or args.modell or args.bildmodell else "aus")
+    t0 = time.time()
+    res = compare(rows, args.pdf_ordner, args.ablage, use_ocr=not args.no_ocr, ki_mode=mode, models=models)
     print_report(res, args.soll.resolve())
+    if mode != "aus":
+        ki = res.get("ki")
+        print(f"\nKI: Textmodell {args.modell or '(Einstellung)'}, Bildmodell "
+              f"{args.bildmodell or '(Einstellung)'} - {ki.calls if ki else '?'} Anfragen, "
+              f"{time.time() - t0:.0f} s" + (f" - {ki.error}" if ki and ki.error else ""))
     if args.bericht:
         with open(args.bericht, "w", newline="", encoding="utf-8-sig") as fh:
             w = csv.DictWriter(fh, fieldnames=["Datei", "Seiten", "Feld", "Erwartet", "Erkannt", "Hinweis"],

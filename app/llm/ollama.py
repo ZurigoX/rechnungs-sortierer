@@ -145,6 +145,29 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _chat(url: str, payload: dict, timeout: int) -> dict:
+    """/api/chat ohne 'Nachdenken'.
+
+    Neuere Modelle (qwen3-vl, qwen3.5 ...) denken sonst vor jeder Antwort lange nach - fuer das Auslesen
+    eines Dokuments bringt das wenig und dauert ein Vielfaches. Kennt das Modell oder die Ollama-Version
+    den Schalter nicht (Fehler 400), wird ohne ihn wiederholt. Steht das Nachdenken trotzdem in der
+    Antwort (<think>...</think>), wird es abgeschnitten.
+    """
+    payload = dict(payload, think=False)
+    try:
+        data = _post(url, payload, timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 400:
+            raise
+        payload.pop("think")
+        data = _post(url, payload, timeout)
+    msg = data.get("message") or {}
+    content = msg.get("content") or ""
+    if "</think>" in content:
+        msg["content"] = content.split("</think>", 1)[1].strip()
+    return data
+
+
 def build_prompt(text: str, categories: list[str], doctypes: list[str], positions=None, known=None,
                  examples=None, with_image: bool = False, layout: str = "") -> str:
     """layout: Seitenaufbau aus app.recognition.pagelayout.describe (Lage und Schriftgroesse je Zeile)."""
@@ -184,7 +207,7 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
     }
     url = settings.ollama_url.rstrip("/") + "/api/chat"
     try:
-        data = _post(url, payload, settings.ollama_timeout)
+        data = _chat(url, payload, settings.ollama_timeout)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
@@ -192,7 +215,7 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
         if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
             payload["format"] = "json"
             try:
-                data = _post(url, payload, settings.ollama_timeout)
+                data = _chat(url, payload, settings.ollama_timeout)
             except (urllib.error.URLError, OSError, ValueError):
                 return None
         else:
@@ -226,7 +249,7 @@ def identify_logo(image_b64: str, settings: Settings | None = None, known: list[
                "messages": [{"role": "user", "content": LOGO_PROMPT.format(known=_known_block(known)),
                              "images": [image_b64]}]}
     try:
-        data = _post(settings.ollama_url.rstrip("/") + "/api/chat", payload, settings.ollama_timeout)
+        data = _chat(settings.ollama_url.rstrip("/") + "/api/chat", payload, settings.ollama_timeout)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise OllamaUnavailable(f"Modell '{model}' nicht gefunden (installieren: ollama pull {model})") from e

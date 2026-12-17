@@ -4393,3 +4393,43 @@ def test_headline_becomes_service_and_goes_to_ki(tmp_path, monkeypatch):
         assert "groesste Ueberschrift" in prompt
     finally:
         srv.close()
+
+
+def test_ki_without_thinking_and_fallback(monkeypatch):
+    import json
+    import urllib.error
+    from app.llm import ollama
+    from app.settings import Settings
+    sent = []
+
+    def post(url, payload, timeout):
+        sent.append(dict(payload))
+        if payload.get("think") is False and len(sent) == 1:
+            raise urllib.error.HTTPError(url, 400, "think not supported", {}, None)   # alte Ollama-Version
+        ans = {"dokumenttyp": "Rechnung", "ersteller": "SBB", "leistung": "GA", "kategorie": "ÖV",
+               "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.9}
+        return {"message": {"content": "<think>hmm, eine Rechnung ...</think>\n" + json.dumps(ans)}}
+    monkeypatch.setattr(ollama, "_post", post)
+    g = ollama.suggest_service("Rechnung SBB GA 2. Klasse " * 5, ["ÖV"], settings=Settings())
+    assert sent[0]["think"] is False and "think" not in sent[1]       # erst ohne Nachdenken, dann ohne Schalter
+    assert g.name == "GA" and g.supplier == "SBB"                     # <think>-Teil abgeschnitten
+
+
+def test_pruefen_compares_models(tmp_path, monkeypatch, capsys):
+    from app import pruefen
+    seen = []
+    real = pruefen.compare
+
+    def spy(rows, pdf_dir, ablage, use_ocr=True, ki_mode="aus", models=None):
+        from app.settings import Settings
+        seen.append((ki_mode, models))
+        return {"stats": {}, "diffs": [], "missing": [], "files": 0, "ki": None}
+    monkeypatch.setattr(pruefen, "compare", spy)
+    monkeypatch.setattr(pruefen, "print_report", lambda *a, **k: None)
+    soll = tmp_path / "soll.csv"
+    soll.write_text("Datei;Seiten\n", encoding="utf-8-sig")
+    pruefen.main([str(soll), "--ki-immer", "--modell", "qwen3.5:9b", "--bildmodell", "-"])
+    assert seen[-1] == ("immer", {"ollama_model": "qwen3.5:9b", "ollama_vision_model": ""})
+    pruefen.main([str(soll), "--bildmodell", "qwen3-vl:4b-instruct"])
+    assert seen[-1] == ("auto", {"ollama_model": None, "ollama_vision_model": "qwen3-vl:4b-instruct"})
+    assert "Bildmodell qwen3-vl:4b-instruct" in capsys.readouterr().out
