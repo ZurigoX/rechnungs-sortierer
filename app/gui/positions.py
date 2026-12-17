@@ -55,8 +55,10 @@ class PositionsPanel(QWidget):
         self.btn_area.setCheckable(True)
         self.btn_cols = QPushButton("Spalten")
         self.btn_cols.setCheckable(True)
-        self.btn_cols.setToolTip("Klick in den Bereich: neue Grenze · Linie ziehen: verschieben · "
-                                 "Rechtsklick auf Linie: entfernen")
+        self.btn_cols.setToolTip("Spaltenlinien setzen: einfacher Klick in den Bereich = neue Linie.\n"
+                                 "Auch ohne diesen Knopf: rote Linie ziehen = verschieben, Doppelklick = neue Linie,\n"
+                                 "Linie aus dem Bereich ziehen oder Rechtsklick = löschen.\n"
+                                 "Linien rasten zwischen Wörtern ein (Umschalt gedrückt = frei).")
         self.chk_head = QCheckBox("Kopfzeile")
         self.chk_head.setToolTip("Die obersten Zeilen ohne Werte sind Spaltenköpfe")
         self.chk_head.setChecked(True)
@@ -112,7 +114,8 @@ class PositionsPanel(QWidget):
         lay.addWidget(self.source)
         lay.addWidget(self.grid, 1)
         lay.addLayout(bottom)
-        hint = QLabel("Rechtsklick: Zeile/Spalte bearbeiten · Spaltenkopf ziehen: Reihenfolge")
+        hint = QLabel("Rote Linien in der Vorschau ziehen = Spalten anpassen (Doppelklick: neu, Rechtsklick: "
+                      "löschen) · Rechtsklick im Raster: Zeile/Spalte bearbeiten")
         hint.setToolTip("Rolle je Spalte in der ersten Rasterzeile wählen ('ignorieren' wird nicht kopiert).\n"
                         "Rechtsklick auf eine Zeile: löschen, zusammenführen, einfügen, teilen.\n"
                         "Rechtsklick auf einen Spaltenkopf: Spalte einfügen, umbenennen, zusammenführen.\n"

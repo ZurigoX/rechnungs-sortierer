@@ -6,7 +6,10 @@ letzte Seite eines Scans und die erste des naechsten zusammengehoeren.
 - Seiten werden erst gezeichnet, wenn sie in die Naehe des sichtbaren Bereichs kommen (grosse Scans).
 - Aktuelle Seite = die Seite in der Mitte des sichtbaren Bereichs (Signal currentPageChanged).
 - Modi: 'none' (scrollen/ziehen), 'area' (Tabellenbereich aufziehen), 'columns' (Spaltengrenzen),
-  'pick' (Bereich fuer einen Feldwert markieren). Koordinaten nach aussen immer in PDF-Punkten der
+  'pick' (Bereich fuer einen Feldwert markieren).
+- Spaltenlinien (rot) lassen sich immer direkt bearbeiten, wenn die Positionen angezeigt werden:
+  Linie ziehen = verschieben (rastet in die Luecke zwischen Woertern ein, Umschalt = frei),
+  Doppelklick in den Bereich = neue Linie, Linie aus dem Bereich ziehen oder Rechtsklick = loeschen. Koordinaten nach aussen immer in PDF-Punkten der
   jeweiligen Seite.
 """
 from __future__ import annotations
@@ -18,7 +21,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
-                               QGraphicsView)
+                               QGraphicsView, QMenu, QToolTip)
 
 SCALE = 2.0          # Bildpunkte je PDF-Punkt (144 dpi)
 GRAB = 6             # Bildschirm-Pixel, in denen eine Spaltenlinie gefasst wird
@@ -78,7 +81,11 @@ class PageView(QGraphicsView):
         self._drag_start: QPointF | None = None
         self._drag_page = 0
         self._drag_line: int | None = None
+        self._drag_out = False
         self._pick_item = None
+        self._drag_moved = False
+        self.snap = None                  # (x, Bereich) -> x in einer Wortluecke (Spaltenlinien einrasten)
+        self.viewport().setMouseTracking(True)
         self.verticalScrollBar().valueChanged.connect(self._scrolled)
 
     # ------------------------------------------------------------ Seiten
@@ -251,22 +258,89 @@ class PageView(QGraphicsView):
         self._overlay.append(rect)
         lpen = QPen(QColor(220, 40, 40), 2)
         lpen.setCosmetic(True)
-        for b in self.bounds:
+        for k, b in enumerate(self.bounds):
             line = QGraphicsLineItem(b * SCALE, y0 + off, b * SCALE, y1 + off)
-            line.setPen(lpen)
+            if k == self._drag_line:                    # gerade gezogene Linie hervorheben
+                hpen = QPen(QColor(255, 140, 0), 3)
+                hpen.setCosmetic(True)
+                line.setPen(hpen)
+            else:
+                line.setPen(lpen)
             line.setZValue(3)
             self.scene().addItem(line)
             self._overlay.append(line)
+            for yy in (y0 + off, y1 + off):            # Griffe oben und unten: man sieht, dass man ziehen kann
+                g = QGraphicsRectItem(QRectF(b * SCALE - 5, yy - 5, 10, 10))
+                g.setPen(QPen(Qt.PenStyle.NoPen))
+                g.setBrush(QColor(220, 40, 40))
+                g.setZValue(3)
+                self.scene().addItem(g)
+                self._overlay.append(g)
+
+    def _table_editable(self) -> bool:
+        return bool(self.show_table and self.area and self.pages and self.table_page < len(self.pages)
+                    and self.mode in ("none", "columns"))
+
+    def _in_table(self, e, margin: float = 8) -> bool:
+        """Liegt der Mauszeiger im Tabellenbereich (Seite der Tabelle, kleiner Rand)?"""
+        if not self._table_editable():
+            return False
+        page, p = self._to_page(e, self.table_page)
+        x0, y0, x1, y1 = self.area
+        m = margin / max(self.transform().m11() * SCALE, 0.01)
+        return x0 - m <= p.x() <= x1 + m and y0 - m <= p.y() <= y1 + m
 
     def _line_at(self, e) -> int | None:
-        if not self.area:
+        if not self.area or not self._in_table(e):
             return None
         x = e.position().x()
+        best, dist = None, GRAB + 1
         for k, b in enumerate(self.bounds):
-            vx = self.mapFromScene(QPointF(b * SCALE, 0)).x()
-            if abs(vx - x) <= GRAB:
-                return k
-        return None
+            d = abs(self.mapFromScene(QPointF(b * SCALE, 0)).x() - x)
+            if d <= GRAB and d < dist:
+                best, dist = k, d
+        return best
+
+    def _snapped(self, x: float, free: bool = False) -> float:
+        if self.snap and not free and self.area:
+            try:
+                x = self.snap(x, self.area)
+            except Exception:
+                pass
+        return round(min(max(x, self.area[0] + 1), self.area[2] - 1), 1)
+
+    def add_bound(self, x: float, free: bool = False) -> None:
+        if not self.area or not (self.area[0] < x < self.area[2]):
+            return
+        x = self._snapped(x, free)
+        if all(abs(x - b) > 2 for b in self.bounds):
+            self.bounds = sorted(self.bounds + [x])
+            self._draw_overlay()
+            self.boundsChanged.emit(list(self.bounds))
+
+    def remove_bound(self, k: int) -> None:
+        if 0 <= k < len(self.bounds):
+            del self.bounds[k]
+            self._draw_overlay()
+            self.boundsChanged.emit(list(self.bounds))
+
+    def _table_menu(self, e) -> bool:
+        """Rechtsklick in der Tabelle: Linie loeschen oder hier eine neue setzen."""
+        if not self._in_table(e):
+            return False
+        k = self._line_at(e)
+        _, p = self._to_page(e, self.table_page)
+        m = QMenu(self)
+        if k is not None:
+            m.addAction("Spaltenlinie löschen", lambda: self.remove_bound(k))
+        else:
+            m.addAction("Hier Spalte trennen (neue Linie)", lambda: self.add_bound(p.x()))
+        m.addSeparator()
+        info = m.addAction("Linie ziehen: verschieben · Doppelklick: neue Linie · aus dem Bereich ziehen: löschen")
+        info.setEnabled(False)
+        m.popup(e.globalPosition().toPoint() if hasattr(e, "globalPosition") else e.globalPos())
+        self._last_menu = m
+        return True
 
     def _pick_rect(self, page: int, a: QPointF, b: QPointF) -> None:
         off = self._offs[page]
@@ -282,6 +356,14 @@ class PageView(QGraphicsView):
             self.scene().addItem(self._pick_item)
         self._pick_item.setRect(r)
 
+    def _in_table_pos(self, pos) -> bool:
+        if not self._table_editable():
+            return False
+        p = self.mapToScene(pos)
+        off = self._offs[self.table_page]
+        x0, y0, x1, y1 = self.area
+        return x0 * SCALE <= p.x() <= x1 * SCALE and y0 * SCALE + off <= p.y() <= y1 * SCALE + off
+
     def banner_at(self, scene_y: float) -> int | None:
         for by, gi in self._banner_y:
             if by <= scene_y < by + BANNER:
@@ -289,7 +371,11 @@ class PageView(QGraphicsView):
         return None
 
     def contextMenuEvent(self, e) -> None:
-        if not self.pages or self.mode != "none":
+        if not self.pages:
+            return
+        if self._table_editable() and self._in_table_pos(e.pos()):
+            return                                      # in mousePressEvent behandelt
+        if self.mode != "none":
             return
         p = self.mapToScene(e.pos())
         gi = self.banner_at(p.y())
@@ -305,24 +391,27 @@ class PageView(QGraphicsView):
         if self.mode in ("pick", "area") and e.button() == Qt.MouseButton.LeftButton:
             self._drag_page, self._drag_start = self._to_page(e)
             return
-        if self.mode == "columns" and self.area:
+        if self._table_editable():
             k = self._line_at(e)
-            if e.button() == Qt.MouseButton.RightButton and k is not None:
-                del self.bounds[k]
-                self._draw_overlay()
-                self.boundsChanged.emit(list(self.bounds))
+            if e.button() == Qt.MouseButton.RightButton and self._table_menu(e):
                 return
-            if e.button() == Qt.MouseButton.LeftButton:
-                if k is not None:
-                    self._drag_line = k
-                else:
-                    page, p = self._to_page(e)
-                    if page == self.table_page and self.area[0] < p.x() < self.area[2]:
-                        self.bounds = sorted(self.bounds + [round(p.x(), 1)])
-                        self._draw_overlay()
-                        self.boundsChanged.emit(list(self.bounds))
+            if e.button() == Qt.MouseButton.LeftButton and k is not None:
+                self._drag_line, self._drag_moved = k, False     # Linie fassen (auch ohne 'Spalten'-Knopf)
+                self._draw_overlay()
+                return
+            if e.button() == Qt.MouseButton.LeftButton and self.mode == "columns" and self._in_table(e, 0):
+                _, p = self._to_page(e, self.table_page)        # Modus 'Spalten': einfacher Klick = neue Linie
+                self.add_bound(p.x(), bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 return
         super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e) -> None:
+        if self._table_editable() and e.button() == Qt.MouseButton.LeftButton and self._in_table(e, 0) \
+                and self._line_at(e) is None:
+            _, p = self._to_page(e, self.table_page)
+            self.add_bound(p.x(), bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            return
+        super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e) -> None:
         if self.mode in ("pick", "area") and self._drag_start is not None:
@@ -335,11 +424,24 @@ class PageView(QGraphicsView):
                 self.table_page, self.show_table = self._drag_page, True
                 self._draw_overlay()
             return
-        if self.mode == "columns" and self._drag_line is not None and self.area:
+        if self._drag_line is not None and self.area:
             _, p = self._to_page(e, self.table_page)
-            self.bounds[self._drag_line] = round(min(max(p.x(), self.area[0] + 1), self.area[2] - 1), 1)
+            self._drag_moved = True
+            outside = p.x() < self.area[0] - 15 or p.x() > self.area[2] + 15
+            self._drag_out = outside
+            self.bounds[self._drag_line] = round(min(max(p.x(), self.area[0] - 20), self.area[2] + 20), 1)
             self._draw_overlay()
+            self.viewport().setCursor(Qt.CursorShape.ForbiddenCursor if outside else Qt.CursorShape.SplitHCursor)
             return
+        if not e.buttons() and self._table_editable():
+            on_line = self._line_at(e) is not None
+            if on_line:
+                self.viewport().setCursor(Qt.CursorShape.SplitHCursor)
+                QToolTip.showText(e.globalPosition().toPoint(), "Ziehen = verschieben · aus dem Bereich ziehen "
+                                  "oder Rechtsklick = löschen", self)
+            else:
+                self.viewport().setCursor(Qt.CursorShape.SplitHCursor if self.mode == "columns" else
+                                          Qt.CursorShape.OpenHandCursor)
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:
@@ -353,9 +455,17 @@ class PageView(QGraphicsView):
             elif rect[2] - rect[0] > 10 and rect[3] - rect[1] > 5:
                 self.areaChanged.emit(self._drag_page, rect)
             return
-        if self.mode == "columns" and self._drag_line is not None:
-            self._drag_line = None
+        if self._drag_line is not None:
+            k, self._drag_line = self._drag_line, None
+            if getattr(self, "_drag_out", False):
+                del self.bounds[k]                      # aus dem Bereich gezogen = loeschen
+            elif self._drag_moved:
+                free = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self.bounds[k] = self._snapped(self.bounds[k], free)
+            self._drag_out = False
             self.bounds.sort()
-            self.boundsChanged.emit(list(self.bounds))
+            self._draw_overlay()
+            if self._drag_moved:
+                self.boundsChanged.emit(list(self.bounds))
             return
         super().mouseReleaseEvent(e)

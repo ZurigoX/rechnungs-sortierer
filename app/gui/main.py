@@ -19,9 +19,12 @@ from app.gui.pageview import PageView
 from app.gui.preload import DocCache, ImageCache, Preloader, render_image
 from app.gui.positions import PositionsPanel
 from app.pdf.reader import PdfProblem
-from app.profiles import load_profiles
+from app.profiles import load_profiles, remember_last_profile, startup_profile
 from app.session import FIELDS, Doc, Session, normalize_value
 from app.settings import Settings
+from app import __version__
+
+VERSION = __version__.split()[0]
 
 COLUMNS = ["✓", "Datei / Seiten", "Empfänger", "Typ", "Lieferant", "Datum", "Leistung", "Betrag", "Ziel", "Status"]
 VALUE_COL = {2: "Empfaenger", 3: "Typ", 4: "Lieferant", 5: "Datum", 6: "Leistung", 7: "Betrag"}
@@ -205,6 +208,10 @@ class ListDelegate(QStyledItemDelegate):
 
 
 # ---------------------------------------------------------------- Erkennen im Hintergrund
+class _Cancelled(Exception):
+    """Erkennen abgebrochen (Profilwechsel, anderer Eingang) - zwischen zwei Seiten."""
+
+
 class AnalyzeThread(QThread):
     fileDone = Signal(list, int, int, str)
     fileFailed = Signal(str, str)
@@ -234,10 +241,14 @@ class AnalyzeThread(QThread):
             pages = counts[k - 1]
 
             def prog(i, _total, k=k, base=done, pages=pages, name=pdf.name):
+                if self.stop:                    # nicht erst nach der ganzen Datei (30 Seiten OCR) anhalten
+                    raise _Cancelled
                 self.pageProgress.emit(min(i + 1, pages), pages, k, n, base + i, total, name)
             try:
                 docs = self.session.analyze_pdf(pdf, progress=prog)
                 self.fileDone.emit(docs, k, len(self.pdfs), pdf.name)
+            except _Cancelled:
+                break
             except PdfProblem as e:
                 self.fileFailed.emit(pdf.name, str(e))
             except Exception as e:  # eine kaputte Datei darf den Lauf nicht beenden
@@ -253,11 +264,15 @@ class MainWindow(QMainWindow):
         self.resize(1500, 900)
         self.use_ocr, self.ablage = use_ocr, ablage
         self.thread: AnalyzeThread | None = None
+        self._old_threads: list[AnalyzeThread] = []   # abgebrochene Laeufe, die noch eine Seite beenden
         self.page_index = 0                     # Seite innerhalb des aktuellen Dokuments
         self._gp: list[tuple[int, int]] = []    # Vorschau: globale Seite -> (Dokument, Seite im Dokument)
         self._start: list[int] = []             # erste globale Seite je Dokument
         self._syncing = False                   # Auswahl folgt dem Scrollen (nicht zurueckspringen)
-        self.session = Session(profile=profile, use_ocr=use_ocr, ablage=ablage)
+        # ohne --profil: festgelegtes Standardprofil, sonst das zuletzt verwendete
+        self.session = Session(profile=profile or startup_profile(Settings.load()) or None, use_ocr=use_ocr,
+                               ablage=ablage)
+        remember_last_profile(self.session.profile.name)
         self.model = DocModel(self.session)
         self.images = ImageCache(60)
         self._docs = DocCache()
@@ -308,7 +323,13 @@ class MainWindow(QMainWindow):
         self.act_data_export = m_file.addAction("Nur Benutzerdaten exportieren…")
         self.act_data_import = m_file.addAction("Benutzerdaten importieren…")
         m_file.addSeparator()
+        self._build_menu(m_file)
+        m_file.addSeparator()
         m_file.addAction("Beenden", self.close)
+        m_help = mb.addMenu("&Hilfe")
+        self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
+        self.lbl_version = QLabel(f"  Version {VERSION}  ")
+        self.lbl_version.setToolTip(f"Rechnungs-Sortierer {__version__}")
         tb.insertAction(self.act_open, self.act_profiles)
         self.lbl_progress = QLabel()
         self.lbl_progress.hide()
@@ -317,6 +338,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.lbl_progress)
         self.statusBar().addPermanentWidget(self.progress)
+        self.statusBar().addPermanentWidget(self.lbl_version)
 
         # Liste
         self.table = QTableView()
@@ -569,6 +591,8 @@ class MainWindow(QMainWindow):
         self.chk_xml.toggled.connect(self._xml_toggled)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop_pick)
         self.view.boundsChanged.connect(self.positions.set_bounds)
+        from app.pdf.tables import snap_to_gap
+        self.view.snap = lambda x, area: snap_to_gap(self.positions.words, area, x)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.check_and_next)
         QShortcut(QKeySequence("Ctrl+Enter"), self, activated=self.check_and_next)
         QShortcut(QKeySequence("PgDown"), self, activated=lambda: self.view.goto(self.view.current + 1))
@@ -779,8 +803,11 @@ class MainWindow(QMainWindow):
         """Laufendes Erkennen beenden (z. B. vor einem Profilwechsel)."""
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
-            self.thread.wait(60000)
+            self.thread.wait(15000)               # haelt nach der aktuellen Seite an
             QApplication.processEvents()
+            if self.thread.isRunning():           # Seite dauert noch: im Hintergrund auslaufen lassen;
+                self._old_threads.append(self.thread)   # seine Ergebnisse werden verworfen
+        self.thread = None
         self.progress.hide()
         self.lbl_progress.hide()
         self.act_run.setText("Erkennen")
@@ -800,6 +827,7 @@ class MainWindow(QMainWindow):
             new.input_dir = old.input_dir             # z. B. per 'Ordner wählen' gewaehlter Eingang bleibt
         new.replan()
         self.session = new
+        remember_last_profile(new.profile.name)
         self.model.s = new
         self.model.refresh()
         self._load_profile_combo()
@@ -894,12 +922,12 @@ class MainWindow(QMainWindow):
 
     def _profile_changed(self) -> None:
         name = self.cb_profile.currentText()
-        if self.session.docs and QMessageBox.question(
-                self, "Profil wechseln", "Die aktuelle Liste wird geleert. Weiter?") != QMessageBox.StandardButton.Yes:
-            self.cb_profile.setCurrentText(self.session.profile.name)
+        if name == self.session.profile.name:
             return
         self._stop_thread()
+        self.save_state()                        # Liste des bisherigen Profils bleibt gespeichert
         self.session = Session(profile=name, use_ocr=self.use_ocr, ablage=self.ablage)
+        remember_last_profile(self.session.profile.name)
         self.model.s = self.session
         self.model.refresh()
         self._load_profile_combo()
@@ -908,6 +936,133 @@ class MainWindow(QMainWindow):
         self.show_doc(-1)
         self._update_title()
         self.autostart()                         # Eingang des neuen Profils gleich lesen
+
+    # ------------------------------------------------------------ Programm bauen (ohne Python)
+    def _build_menu(self, parent_menu) -> None:
+        from app import buildtools as bt
+        m = parent_menu.addMenu("Programm bauen (Zielrechner ohne Python)")
+        m.setToolTipsVisible(True)
+        ok, why = bt.can_build()
+        self.build_actions = {}
+        for variant, (label, tip) in bt.VARIANTS.items():
+            a = m.addAction(label + "…", lambda v=variant: self.build_program(v))
+            a.setToolTip(tip if ok else f"{tip}\n\n{why}")
+            a.setEnabled(ok)
+            self.build_actions[variant] = a
+        m.addSeparator()
+        self.act_build_setup = m.addAction("mit Setup (Installationsprogramm .exe)")
+        self.act_build_setup.setCheckable(True)
+        self.act_build_setup.setChecked(bool(self.session.settings.bau_setup))
+        self.act_build_setup.setToolTip(bt.SETUP_TIP)
+        self.act_build_setup.setEnabled(ok)
+        self.act_build_setup.toggled.connect(self._build_setup_toggled)
+        m.addSeparator()
+        self.act_build_open = m.addAction("Ordner mit gebauten Programmen öffnen", self.open_dist)
+        self.act_build_open.setToolTip(str(bt.dist_dir()))
+        self.act_build_open.setEnabled(ok)
+        self.build_menu = m
+        self.build_proc = None
+        self._build_out: list[str] = []
+
+    def _build_setup_toggled(self, on: bool) -> None:
+        st = Settings.load()
+        st.bau_setup = on
+        st.save()
+        self.session.settings.bau_setup = on
+
+    def open_dist(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from app.buildtools import dist_dir
+        dist_dir().mkdir(exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(dist_dir())))
+
+    def build_program(self, variant: str, ask: bool = True) -> bool:
+        """packaging/bauen.py im Hintergrund starten; Ausgabe erscheint im Protokoll."""
+        from PySide6.QtCore import QProcess
+        from app import buildtools as bt
+        if self.build_proc is not None:
+            QMessageBox.information(self, "Programm bauen", "Es wird schon ein Programm gebaut.")
+            return False
+        label = bt.VARIANTS[variant][0]
+        setup = self.act_build_setup.isChecked()
+        if setup and not bt.find_iscc():
+            r = QMessageBox.question(
+                self, "Programm bauen", "Inno Setup ist nicht installiert – ohne Setup.exe bauen?\n\n"
+                "(Installieren: winget install JRSoftware.InnoSetup, danach die App neu starten.)")
+            if r != QMessageBox.StandardButton.Yes:
+                return False
+            setup = False
+        if ask and QMessageBox.question(
+                self, "Programm bauen",
+                f"{label}{' mit Setup' if setup else ''} bauen?\n\n{bt.VARIANTS[variant][1]}\n\n"
+                "Die App bleibt währenddessen bedienbar. Fortschritt im Protokoll unten.") \
+                != QMessageBox.StandardButton.Yes:
+            return False
+        cmd = bt.build_command(variant, setup)
+        self._build_out = []
+        proc = QProcess(self)
+        proc.setWorkingDirectory(str(bt.script().parent.parent))
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(self._build_output)
+        proc.finished.connect(lambda code, _status, v=variant: self._build_finished(v, code))
+        self.build_proc = proc
+        for a in self.build_actions.values():
+            a.setEnabled(False)
+        self.say(f"Programm wird gebaut: {label}{' + Setup' if setup else ''} …")
+        self.lbl_build = getattr(self, "lbl_build", None) or QLabel()
+        self.lbl_build.setText(f"Bauen: {label} …")
+        self.statusBar().addPermanentWidget(self.lbl_build)
+        self.lbl_build.show()
+        proc.start(cmd[0], cmd[1:])
+        return True
+
+    def _build_output(self) -> None:
+        if not self.build_proc:
+            return
+        text = bytes(self.build_proc.readAllStandardOutput()).decode("utf-8", "replace")
+        for line in text.splitlines():
+            if line.strip():
+                self._build_out.append(line)
+                self.log.appendPlainText("  " + line)
+                if hasattr(self, "lbl_build"):
+                    self.lbl_build.setText("Bauen: " + line.strip()[:60])
+
+    def _build_finished(self, variant: str, code: int) -> None:
+        from app import buildtools as bt
+        self._build_output()
+        self.build_proc = None
+        ok, _ = bt.can_build()
+        for a in self.build_actions.values():
+            a.setEnabled(ok)
+        if hasattr(self, "lbl_build"):
+            self.lbl_build.hide()
+        res = bt.parse_result("\n".join(self._build_out))
+        if code == 0 and res:
+            text = "\n".join(f"{k}: {v}" for k, v in res.items())
+            self.say("Programm gebaut.\n" + text)
+            box = QMessageBox(QMessageBox.Icon.Information, "Programm bauen",
+                              f"Fertig ({bt.VARIANTS[variant][0]}):\n\n{text}", parent=self)
+            open_btn = box.addButton("Ordner öffnen", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Close)
+            box.setModal(False)
+            open_btn.clicked.connect(self.open_dist)
+            box.show()
+            self._build_box = box
+        else:
+            tail = "\n".join(self._build_out[-8:])
+            self.say(f"Bauen fehlgeschlagen (Code {code}).")
+            QMessageBox.warning(self, "Programm bauen", f"Bauen fehlgeschlagen (Code {code}).\n\n{tail}")
+
+    def about_text(self) -> str:
+        from app.settings import data_dir, is_frozen, program_dir
+        kind = "fertiges Programm (ohne Python)" if is_frozen() else f"Python {sys.version.split()[0]}"
+        return (f"Rechnungs-Sortierer\nVersion {__version__}\n\n"
+                f"Ausführung: {kind}\nProgramm: {program_dir()}\nDaten: {data_dir()}\n"
+                f"Texterkennung: {self.session.settings.tesseract_cmd or 'nicht gefunden'}")
+
+    def about(self) -> None:
+        QMessageBox.about(self, "Über Rechnungs-Sortierer", self.about_text())
 
     # ------------------------------------------------------------ Meldungen
     def say(self, text: str) -> None:
@@ -919,7 +1074,7 @@ class MainWindow(QMainWindow):
         n_chk = sum(1 for d in docs if d.checked and not d.filed)
         n_filed = sum(1 for d in docs if d.filed)
         prof = self.session.profile.name or "ohne Profil"
-        self.setWindowTitle(f"Rechnungs-Sortierer – {prof} – {len(docs)} Dokumente, "
+        self.setWindowTitle(f"Rechnungs-Sortierer {VERSION} – {prof} – {len(docs)} Dokumente, "
                             f"{n_chk} abgehakt, {n_filed} abgelegt")
         self.act_file.setText(f"Abgehakte ablegen ({n_chk})")
         self._update_undo()
@@ -941,6 +1096,7 @@ class MainWindow(QMainWindow):
         self._watch_input()
         if old is not None and Path(old) == Path(d) and self.session.docs:
             return
+        self._stop_thread()                               # laufendes Erkennen des alten Eingangs beenden
         if not self.run():
             self.session.input_dir = old                  # abgelehnt: alter Eingang bleibt
             self.lbl_input.setText(f"  Eingang: {old or '(nicht gesetzt)'}")
@@ -963,6 +1119,7 @@ class MainWindow(QMainWindow):
         s.docs.clear()
         s.pages.clear()
         s.errors.clear()
+        s._restored_files.clear()
         self.model.refresh()
         self.rebuild_preview()
         pdfs = s.collect(s.input_dir)
@@ -989,10 +1146,42 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
         return True
 
+    def save_state(self) -> None:
+        """Erkannte Liste des Profils speichern (beim Schliessen, Profilwechsel, nach dem Erkennen/Ablegen)."""
+        if self.thread and self.thread.isRunning():
+            return                                   # halbfertige Liste nicht speichern
+        try:
+            self.session.save_state()
+        except Exception as e:                       # Speichern darf nie das Schliessen verhindern
+            self.say(f"Liste konnte nicht gespeichert werden: {e}")
+
+    def restore(self) -> bool:
+        """Gespeicherte Liste des Profils laden; nur neue/geaenderte Dateien werden danach erkannt."""
+        pending = self.session.restore_state()
+        if pending is None:
+            return False
+        self.model.refresh()
+        self._start = []
+        self.rebuild_preview()
+        if self.session.docs:
+            self.table.selectRow(0)
+            self.show_doc(0)
+        else:
+            self.show_doc(-1)
+        self._update_title()
+        self._watch_input()
+        self.say(f"Gespeicherte Liste geladen: {len(self.session.docs)} Dokumente (ohne neues Einlesen)."
+                 + (f" {len(pending)} neue/geänderte Datei(en) werden erkannt." if pending else ""))
+        if pending:
+            self.analyze_new(pending)
+        return True
+
     def autostart(self) -> None:
-        """Beim Start: Eingang des Profils gleich erkennen, falls dort PDFs liegen."""
+        """Beim Start/Profilwechsel: gespeicherte Liste laden, sonst den Eingang erkennen."""
         from PySide6.QtCore import QTimer
         d = self.session.input_dir
+        if d and d.is_dir() and self.restore():
+            return
         if d and d.is_dir() and self.session.collect(d):
             QTimer.singleShot(200, self.run)
         elif d and d.is_dir():
@@ -1123,6 +1312,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.lbl_progress.hide()
         self.act_run.setText("Erkennen")
+        self.save_state()
         n = len(self.session.docs)
         unsure = sum(1 for d in self.session.docs if d.unsure())
         self.say(f"Fertig: {n} Dokumente, davon {unsure} mit gelb markierten Feldern zum Prüfen.")
@@ -1458,6 +1648,7 @@ class MainWindow(QMainWindow):
         self._fill_choices()
         self.model.refresh()
         self._update_title()
+        self.save_state()
         row = self.current()
         if row >= 0:
             self.show_doc(row)
@@ -1619,6 +1810,13 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
             self.thread.wait(5000)
+        if not (self.thread and self.thread.isRunning()):
+            self.save_state()                        # erkannte Liste: beim naechsten Oeffnen ohne Einlesen
+        for t in self._old_threads:
+            t.wait(5000)
+        if self.build_proc is not None:              # laufendes Bauen beenden
+            self.build_proc.kill()
+            self.build_proc.waitForFinished(3000)
         self.preloader.stop()
         self.preloader.wait(5000)
         self._docs.close()

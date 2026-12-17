@@ -23,7 +23,9 @@ Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-
 ## Fertiges Programm ohne Python (PyInstaller oder Nuitka)
 Fuer Rechner ohne Python wird das Programm als Ordner mit `Rechnungs-Sortierer.exe` gebaut - mit
 Python, allen Paketen und (falls auf dem Bau-Rechner installiert) Tesseract samt deutschen und englischen
-Sprachdaten. Bauen nur unter Windows:
+Sprachdaten. Bauen nur unter Windows - am einfachsten in der App: **Datei > Programm bauen** (PyInstaller,
+Nuitka, Haken *mit Setup*; die Tooltips erklaeren die Varianten, Ausgabe im Protokoll, danach *Ordner
+oeffnen*). Oder von Hand:
 
     packaging\bauen_pyinstaller.bat      (PyInstaller, Modus "ein Ordner", wenige Minuten)
     packaging\bauen_nuitka.bat           (Nuitka: Python-Code nach C uebersetzt, 20-60 Minuten)
@@ -36,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.3` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.4` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -53,10 +55,22 @@ dokumenttypen.json, lieferanten.json, protokolle\). Fuer Tests kann der Ordner m
 
 ## Oberflaeche
 Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--profil NAME`, `--no-ocr`,
-`--ohne-start`). Beim Start, beim Wechsel des Profils und wenn der Eingangsordner geaendert wird (*Ordner
-waehlen* oder *Profile verwalten*), werden die PDFs im Eingangsordner sofort erkannt
-(Eingang einstellen: `python -m app.cli --profil NAME --einstellen eingang="C:\Scans"`). Ohne
-eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
+`--ohne-start`). Die Version steht im Fenstertitel, unten rechts und unter *Hilfe > Über*.
+Beim Start, beim Wechsel des Profils und wenn der Eingangsordner geaendert wird (*Ordner waehlen* oder
+*Profile verwalten*), werden die PDFs im Eingangsordner sofort erkannt - ein laufendes Erkennen wird dafuer
+nach der aktuellen Seite abgebrochen (Eingang einstellen:
+`python -m app.cli --profil NAME --einstellen eingang="C:\Scans"`). Ohne eingestellten Eingang:
+*Ordner wählen…* und *Erkennen*.
+
+Startprofil: das in *Profile verwalten* festgelegte Standardprofil (★, *Beim Start öffnen*); ohne
+Standardprofil das zuletzt verwendete.
+
+Gespeicherte Liste: Die erkannten Dokumente eines Profils (mit Korrekturen, Haken, Reihenfolge und
+Positionen) werden beim Schliessen, beim Profilwechsel und nach dem Erkennen/Ablegen gespeichert
+(`sitzungen\<Profil>.json`). Beim naechsten Oeffnen wird die Liste sofort geladen; erkannt werden nur
+Dateien, die neu im Eingang liegen oder seither geaendert wurden. Zusaetzlich merkt sich die App das
+Ergebnis der Texterkennung je Datei (`seitencache\`, 90 Tage): auch *Erkennen* liest Scans dann nicht
+noch einmal per OCR.
 
 1. **Erkennen**: liest alle PDFs im Eingang; unten rechts steht "Seite 5 von 30 aus Datei 1 von 2", der
    Balken zaehlt alle Seiten aller Dateien.
@@ -115,8 +129,11 @@ Mehrzeilige Spaltenkoepfe ("Einzel-" / "preis", "Betrag" / "in CHF") und mehrzei
 zusammengefuehrt: hat die Tabelle eine Spalte wie Pos. oder Datum, beginnt dort jede Position und die
 Zeilen darunter gehoeren dazu.
 Im Reiter *Positionen bearbeiten*: Tabelle der angezeigten Seite wird automatisch gesucht (blauer Rahmen,
-rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen; *Spalten setzen* = Klick setzt
-eine Grenze, Linie ziehen verschiebt, Rechtsklick entfernt. In der ersten Rasterzeile jeder Spalte eine
+rote Spaltengrenzen). *Bereich aufziehen* = Rechteck mit der Maus ziehen. Rote Linien direkt in der
+Vorschau bearbeiten (ohne Knopf): Linie ziehen = verschieben, Doppelklick in den Bereich = neue Linie,
+Linie aus dem Bereich ziehen oder Rechtsklick > *Spaltenlinie löschen* = entfernen. Linien rasten in die
+Luecke zwischen Woertern ein (Umschalt gedrueckt = frei). Mit *Spalten* setzt schon ein einfacher Klick
+eine neue Linie. In der ersten Rasterzeile jeder Spalte eine
 Rolle geben (Menge, Einzelpreis, Betrag, ... oder *ignorieren*); Zellen lassen sich im Raster korrigieren.
 Korrigieren von Zeilen und Spalten (Reiter *Positionen bearbeiten*):
 - Spalten zuerst: Linien im PDF verschieben/setzen/entfernen (*Spalten*) oder Rechtsklick auf einen
@@ -149,7 +166,9 @@ Geschwindigkeit: Seitenbilder des aktuellen und der naechsten Dokumente werden i
 (auch die Woerter fuer Positionen und *aus PDF*); Positionen werden nur gelesen, wenn der Reiter offen ist.
 
 **Datei > Profile verwalten…** (auch Knopf *Profile verwalten*): Profile anlegen, kopieren, umbenennen,
-loeschen, aktiv setzen; je Profil Eingang, Archiv, Ordner fuer Unbekanntes; Empfaenger mit Name, Ablage,
+loeschen, als Standard setzen (*Beim Start öffnen*); je Profil Eingang, Archiv, Ordner fuer Unbekanntes,
+Dateinamen (Reiter *Dateinamen*: Standard des Profils und abweichend je Dokumenttyp, mit Beispiel);
+Empfaenger mit Name, Ablage,
 eigenem Unbekannt-Ordner, weiteren Schreibweisen und Adressen (je Zeile eine; Reihenfolge mit ▲▼ - der
 erste gilt, wenn keiner erkannt wird). Gespeichert wird mit *Speichern*; fehlende Ordner koennen dabei
 angelegt werden. Die aktuelle Liste bleibt erhalten.
@@ -228,6 +247,10 @@ Ohne `--ablegen` ist jeder Lauf ein Probelauf. Mit `--ablegen`:
 - Danach wird das Original ins Archiv verschoben (`<Archiv>\JJJJ-MM\`; ohne Einstellung
   `<Eingang>\_Archiv`), aber nur wenn alle Dokumente der Datei abgelegt wurden. Ist das Original noch
   in einem anderen Programm geoeffnet, bleibt es im Eingang (Hinweis in der Ausgabe).
+- Abgelegte PDFs sind durchsuchbar: Seiten, die per Texterkennung gelesen wurden (Scans), bekommen den
+  erkannten Text als unsichtbare Textebene; Schriften mit "privaten" Zeichen (Bank-PDF/A) werden so
+  repariert, dass Kopieren und Suchen lesbaren Text liefert. Das Original bleibt unveraendert.
+  Ausschalten: `"ocr_textebene": false` in `settings.json`.
 - Bereits abgelegte Seiten derselben Datei werden uebersprungen. Liegt dasselbe Dokument aus einer
   anderen Datei schon da (gleicher Name, gleiche Seitenzahl, fast gleicher Text, z. B. zwei
   Scan-Versionen), wird es als "Duplikat" nicht nochmals abgelegt.
@@ -251,7 +274,13 @@ Vorlagen in `settings.json`:
     "dateiname": "kurz"
 
 Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Leistung} {Leistungsart} {Inhalt} {Leistungsdatum}
-{Jahr} {Monat} {Betrag} {Waehrung}. {Leistung} = genaue Leistung (z. B. Internet + Festnetz),
+{Jahr} {Monat} {Betrag} {Waehrung} {Empfaenger}. Leere Felder fallen samt Trennzeichen weg (auch leere
+Klammern).
+
+Je Profil (*Profile verwalten > Dateinamen*): eine eigene Standardvorlage und abweichende Vorlagen fuer
+bestimmte Dokumenttypen, z. B. Standard `{Lieferant}_{Datum}_{Nummer}`, Kontoauszug
+`{Lieferant}_{Jahr}-{Monat}`. Sie gehen den allgemeinen Vorlagen vor (gilt fuer den gewaehlten Namen
+kurz/lang); leer = allgemeine Vorlage. {Leistung} = genaue Leistung (z. B. Internet + Festnetz),
 {Inhalt} = Leistung, sonst Leistungsart. Datumsformat ueberall `jjjj.mm.tt`.
 
 - Bestehende Ordner werden auf jeder Ebene erkannt ("Rechnung" -> "Rechnungen", "Vertrag" -> "Verträge",

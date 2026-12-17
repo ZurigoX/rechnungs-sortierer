@@ -49,9 +49,14 @@ class WriteResult:
 
 
 class Writer:
-    def __init__(self, root: str | Path | None = None, local=None):
+    def __init__(self, root: str | Path | None = None, local=None, settings=None, words_for=None,
+                 ocr: bool = True):
         self.root = Path(root) if root else None   # Standard-Ablage; file(root=...) fuer andere
         self.local = local                         # Datei -> lokale Kopie (Netzlaufwerk), siehe localcache
+        # Durchsuchbar machen (settings.ocr_textebene): Schriften reparieren, Texterkennung als Textebene.
+        # words_for(quelle, seite) -> schon erkannte Woerter (Sitzung) oder None (dann hier erkennen, wenn ocr)
+        self.settings, self.words_for, self.ocr = settings, words_for, ocr
+        self.searchable: dict = {"schriften": 0, "seiten": 0}
         self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.protocol = protocols_dir() / f"ablage_{self.stamp}.csv"
         self._done = self._already_filed()
@@ -116,6 +121,7 @@ class Writer:
             try:
                 out = pymupdf.open()
                 out.insert_pdf(src, from_page=page_from - 1, to_page=page_to - 1)
+                self._make_searchable(out, [(Path(source), n) for n in range(page_from, page_to + 1)])
                 out.save(str(target), garbage=3, deflate=True)
                 out.close()
             finally:
@@ -156,6 +162,7 @@ class Writer:
             for src, a, b in parts:
                 with pymupdf.open(str(self.read_path(Path(src)))) as doc:
                     out.insert_pdf(doc, from_page=a - 1, to_page=b - 1)
+            self._make_searchable(out, [(Path(src), n) for src, a, b in parts for n in range(a, b + 1)])
             out.save(str(target), garbage=3, deflate=True)
             out.close()
         except Exception as e:
@@ -165,6 +172,26 @@ class Writer:
             self._log("abgelegt" if i == 0 else "teil", Path(src), key[0], key[1], target, tsha)
             self._done[key] = str(target)
         return WriteResult("abgelegt", target)
+
+    def _make_searchable(self, out, pages: list[tuple[Path, int]]) -> None:
+        """Ausgabedatei mit lesbarem Text: kaputte Schrift-Tabellen und OCR-Text (unsichtbar) ergaenzen."""
+        if self.settings is None or not getattr(self.settings, "ocr_textebene", True):
+            return
+        from app.pdf.textlayer import make_searchable
+
+        def words(i):
+            if not self.words_for or i >= len(pages):
+                return None
+            try:
+                return self.words_for(*pages[i])
+            except Exception:
+                return None
+        try:
+            r = make_searchable(out, self.settings, words, ocr=self.ocr)
+        except Exception:                   # Ablegen nie wegen der Textebene scheitern lassen
+            return
+        for k in self.searchable:
+            self.searchable[k] += r.get(k, 0)
 
     def write_metadata(self, pdf: Path, source: Path, pages: str, **kw) -> Path | None:
         """XML mit den Angaben neben das abgelegte PDF schreiben und protokollieren (Rueckgaengig loescht sie)."""
@@ -207,7 +234,8 @@ class Writer:
 
 
 def _plain_text(doc, first: int, last: int) -> str:
-    text = " ".join(doc[i].get_text() for i in range(first, last + 1))
+    from app.pdf.reader import decode_pua
+    text = decode_pua(" ".join(doc[i].get_text() for i in range(first, last + 1)))
     return re.sub(r"\s+", " ", text.lower()).strip()[:4000]
 
 
@@ -233,7 +261,8 @@ def find_duplicate(source: Path, page_from: int, page_to: int, target_dir: Path,
                 if old.page_count != n_pages:
                     continue
                 old_text = _plain_text(old, 0, n_pages - 1)
-            if (not new_text and not old_text) or (new_text and fuzz.ratio(new_text, old_text) >= min_ratio):
+            # Scan ohne Text: gleicher Name und gleiche Seitenzahl genuegen (die Ablage hat evtl. eine Textebene)
+            if not new_text or fuzz.ratio(new_text, old_text) >= min_ratio:
                 return p
     except Exception:
         return None

@@ -68,13 +68,17 @@ class Settings:
     unbekannt_dir: str = ""    # Dokumente ohne erkannten Lieferanten (leer = <Ablage>\Unbekannt)
     # Profile mit mehreren Empfaengern und je eigener Ablage (siehe app/profiles.py)
     profile: dict = field(default_factory=dict)
-    aktives_profil: str = ""
+    aktives_profil: str = ""   # Standard fuer die Kommandozeile (ohne --profil)
+    start_profil: str = ""     # Oberflaeche: immer mit diesem Profil starten ("" = zuletzt verwendetes)
+    letztes_profil: str = ""   # zuletzt in der Oberflaeche verwendetes Profil
     ocr_languages: str = "deu+eng"
     tesseract_cmd: str = ""    # leer = automatisch suchen
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
+    ocr_textebene: bool = True  # abgelegte PDFs durchsuchbar: OCR-Text unsichtbar, kaputte Schriften repariert
+    bau_setup: bool = True     # Datei > Programm bauen: zusaetzlich Setup.exe (Inno Setup)
     metadaten_xml: bool = False  # Angaben als .xml neben dem abgelegten PDF speichern
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300

@@ -1,7 +1,8 @@
 """Profilverwaltung: Profile anlegen, kopieren, umbenennen, loeschen, aktiv setzen und alle Angaben aendern.
 
-Profil: Eingangsordner, Archiv, Ordner fuer Unbekanntes, Empfaenger.
+Profil: Eingangsordner, Archiv, Ordner fuer Unbekanntes, Empfaenger, Dateinamen (Standard und je Typ).
 Empfaenger: Name, Ablage, eigener Unbekannt-Ordner, weitere Schreibweisen, Adressen (je Zeile eine).
+Standardprofil: wird beim Start immer geoeffnet; ohne Standardprofil das zuletzt verwendete.
 Gespeichert wird erst mit OK (in settings.json); Abbrechen verwirft alle Aenderungen.
 """
 from __future__ import annotations
@@ -10,12 +11,20 @@ import copy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from app.profiles import Profile, Recipient, load_profiles, save_profile
 from app.settings import Settings
+from app.storage.naming import PLACEHOLDERS, build_values, render
+
+LAST = "Zuletzt verwendetes Profil"
+# Beispielwerte fuer die Vorschau (Leistungsdatum leer: zeigt, dass leere Felder wegfallen)
+SAMPLE = build_values(supplier="Swisscom", doctype="Rechnung", number="1664630880", date_iso="2026-12-04",
+                      date_display="2026.12.04", service="Internet + TV", category="Telekommunikation",
+                      amount="56.45", currency="CHF", recipient="Markus Zürcher")
 
 
 def _folder_row(parent: QWidget, edit: QLineEdit, title: str) -> QWidget:
@@ -41,10 +50,11 @@ class ProfilesDialog(QDialog):
     def __init__(self, settings: Settings | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Profile verwalten")
-        self.resize(900, 600)
+        self.resize(900, 620)
         self.settings = settings or Settings.load()
         self.profiles: dict[str, Profile] = copy.deepcopy(load_profiles(self.settings))
-        self.active = self.settings.aktives_profil if self.settings.aktives_profil in self.profiles else ""
+        # Standardprofil: beim Start immer dieses ("" = zuletzt verwendetes)
+        self.active = self.settings.start_profil if self.settings.start_profil in self.profiles else ""
         self._prof: str | None = None          # gerade bearbeitetes Profil
         self._rec: int = -1                    # gerade bearbeiteter Empfaenger
         self._loading = False
@@ -59,13 +69,21 @@ class ProfilesDialog(QDialog):
         self.btn_copy = QPushButton("Kopieren…")
         self.btn_rename = QPushButton("Umbenennen…")
         self.btn_delete = QPushButton("Löschen")
-        self.btn_active = QPushButton("Als aktiv setzen")
+        self.btn_active = QPushButton("Als Standard setzen")
+        self.btn_active.setToolTip("Dieses Profil beim Start immer öffnen")
+        self.cb_start = QComboBox()
+        self.cb_start.setToolTip("Mit welchem Profil startet die App?\n"
+                                 f"'{LAST}': das Profil, das beim letzten Schliessen offen war.\n"
+                                 "Ein Profilname: immer dieses (★ in der Liste).")
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.addWidget(QLabel("<b>Profile</b>"))
         ll.addWidget(self.lst_prof, 1)
         for b in (self.btn_new, self.btn_copy, self.btn_rename, self.btn_delete, self.btn_active):
             ll.addWidget(b)
+        ll.addSpacing(8)
+        ll.addWidget(QLabel("Beim Start öffnen:"))
+        ll.addWidget(self.cb_start)
 
         # Profil-Angaben
         self.ed_in, self.ed_arch, self.ed_unk = QLineEdit(), QLineEdit(), QLineEdit()
@@ -134,10 +152,13 @@ class ProfilesDialog(QDialog):
         self.ed_names.textChanged.connect(self._commit_recipient)
         self.ed_addr.textChanged.connect(self._commit_recipient)
 
-        self.right = QWidget()
-        rl = QVBoxLayout(self.right)
+        page1 = QWidget()
+        rl = QVBoxLayout(page1)
         rl.addWidget(gp)
         rl.addWidget(gr, 1)
+        self.right = QTabWidget()
+        self.right.addTab(page1, "Ordner und Empfänger")
+        self.right.addTab(self._build_names(), "Dateinamen")
 
         split = QSplitter()
         split.addWidget(left)
@@ -162,12 +183,170 @@ class ProfilesDialog(QDialog):
         self.btn_rename.clicked.connect(lambda: self.rename_profile())
         self.btn_delete.clicked.connect(lambda: self.delete_profile())
         self.btn_active.clicked.connect(self.set_active)
+        self.cb_start.activated.connect(self._start_chosen)
         self.btn_rnew.clicked.connect(lambda: self.new_recipient())
         self.btn_rdel.clicked.connect(self.delete_recipient)
         self.btn_rup.clicked.connect(lambda: self.move_recipient(-1))
         self.btn_rdown.clicked.connect(lambda: self.move_recipient(+1))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
+
+    def _build_names(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        st = self.settings
+        general = st.name_lang if st.dateiname == "lang" else st.name_kurz
+        info = QLabel("Wie heissen die abgelegten Dateien? Felder in geschweiften Klammern werden mit den "
+                      "erkannten Angaben gefüllt. <b>Leere Felder werden übersprungen</b> – samt Trennzeichen.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        self.ed_name = QLineEdit()
+        self.ed_name.setPlaceholderText(f"(allgemein: {general})")
+        self.ed_name.setToolTip("Standard für alle Dokumente dieses Profils. Leer = allgemeine Einstellung.")
+        self.btn_field = QToolButton()
+        self.btn_field.setText("Feld einfügen ▾")
+        self.btn_field.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(self.btn_field)
+        for ph in PLACEHOLDERS:
+            m.addAction("{" + ph + "}", lambda ph=ph: self.insert_field(ph))
+        self.btn_field.setMenu(m)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Standard:"))
+        row.addWidget(self.ed_name, 1)
+        row.addWidget(self.btn_field)
+        lay.addLayout(row)
+        self.lbl_example = QLabel()
+        self.lbl_example.setStyleSheet("color: #555")
+        self.lbl_example.setWordWrap(True)
+        lay.addWidget(self.lbl_example)
+        lay.addSpacing(6)
+        lay.addWidget(QLabel("<b>Abweichend für bestimmte Dokumenttypen</b>"))
+        self.tbl_types = QTableWidget(0, 2)
+        self.tbl_types.setHorizontalHeaderLabels(["Dokumenttyp", "Vorlage"])
+        self.tbl_types.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl_types.setColumnWidth(0, 160)
+        self.tbl_types.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_types.verticalHeader().hide()
+        lay.addWidget(self.tbl_types, 1)
+        tb = QHBoxLayout()
+        self.btn_tadd = QPushButton("+ Typ")
+        self.btn_tadd.setToolTip("Eigene Namensvorlage für einen Dokumenttyp (z. B. Kontoauszug)")
+        self.btn_tdel = QPushButton("Entfernen")
+        tb.addWidget(self.btn_tadd)
+        tb.addWidget(self.btn_tdel)
+        tb.addStretch(1)
+        lay.addLayout(tb)
+        self.ed_name.textChanged.connect(self._commit_names)
+        self.tbl_types.itemChanged.connect(lambda _: self._commit_names())
+        self.tbl_types.currentCellChanged.connect(lambda *_: self._update_example())
+        self.btn_tadd.clicked.connect(lambda: self.add_type_template())
+        self.btn_tdel.clicked.connect(self.delete_type_template)
+        self._last_name_edit: QLineEdit | None = None
+        return w
+
+    def insert_field(self, ph: str) -> None:
+        """Platzhalter an der Schreibmarke einfuegen (Standard oder gewaehlte Typ-Vorlage)."""
+        text = "{" + ph + "}"
+        row = self.tbl_types.currentRow()
+        ed = self.tbl_types.focusWidget() if isinstance(self.tbl_types.focusWidget(), QLineEdit) else None
+        if ed is not None:
+            ed.insert(text)
+        elif self.tbl_types.hasFocus() and row >= 0:
+            it = self.tbl_types.item(row, 1)
+            it.setText(it.text() + ("_" if it.text() else "") + text)
+        else:
+            cur = self.ed_name.text()
+            pos = self.ed_name.cursorPosition()
+            sep = "_" if pos > 0 and cur[pos - 1] not in "_- " else ""
+            self.ed_name.setText(cur[:pos] + sep + text + cur[pos:])
+            self.ed_name.setCursorPosition(pos + len(sep) + len(text))
+
+    def _doctype_names(self) -> list[str]:
+        from app.recognition.doctype import load_doctypes
+        try:
+            return sorted(load_doctypes(), key=str.casefold)
+        except Exception:
+            return []
+
+    def add_type_template(self, doctype: str | None = None, template: str = "") -> None:
+        p = self.current_profile()
+        if not p:
+            return
+        if doctype is None:
+            names = [n for n in self._doctype_names() if n not in p.name_typen]
+            doctype, ok = QInputDialog.getItem(self, "Dokumenttyp", "Für welchen Dokumenttyp?", names, 0, True)
+            if not ok or not doctype.strip():
+                return
+        doctype = doctype.strip()
+        p.name_typen[doctype] = template or p.name_typen.get(doctype) or p.name_vorlage or ""
+        self._show_names(p, select=doctype)
+
+    def delete_type_template(self) -> None:
+        p = self.current_profile()
+        row = self.tbl_types.currentRow()
+        if not p or row < 0:
+            return
+        p.name_typen.pop(self.tbl_types.item(row, 0).text(), None)
+        self._show_names(p)
+
+    def _show_names(self, p: Profile | None, select: str | None = None) -> None:
+        self._loading = True
+        self.ed_name.setText(p.name_vorlage if p else "")
+        self.tbl_types.setRowCount(0)
+        for k, (typ, tpl) in enumerate(sorted((p.name_typen if p else {}).items(), key=lambda x: x[0].casefold())):
+            self.tbl_types.insertRow(k)
+            a = QTableWidgetItem(typ)
+            a.setFlags(a.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.tbl_types.setItem(k, 0, a)
+            self.tbl_types.setItem(k, 1, QTableWidgetItem(tpl))
+            if typ == select:
+                self.tbl_types.setCurrentCell(k, 1)
+        self._loading = False
+        self._update_example()
+
+    def _commit_names(self) -> None:
+        if self._loading or not self._prof or self._prof not in self.profiles:
+            return
+        p = self.profiles[self._prof]
+        p.name_vorlage = self.ed_name.text().strip()
+        p.name_typen = {self.tbl_types.item(k, 0).text(): (self.tbl_types.item(k, 1).text().strip()
+                                                            if self.tbl_types.item(k, 1) else "")
+                        for k in range(self.tbl_types.rowCount())}
+        self._update_example()
+
+    def example(self, template: str, doctype: str = "Rechnung") -> str:
+        st = self.settings
+        tpl = template or (st.name_lang if st.dateiname == "lang" else st.name_kurz)
+        return (render(tpl, {**SAMPLE, "Typ": doctype}) or "Dokument") + ".pdf"
+
+    def _update_example(self) -> None:
+        p = self.current_profile()
+        if not p:
+            self.lbl_example.setText("")
+            return
+        lines = [f"Beispiel: {self.example(p.name_vorlage)}"]
+        row = self.tbl_types.currentRow()
+        if 0 <= row < self.tbl_types.rowCount():
+            typ = self.tbl_types.item(row, 0).text()
+            tpl = self.tbl_types.item(row, 1).text() if self.tbl_types.item(row, 1) else ""
+            lines.append(f"{typ}: {self.example(tpl or p.name_vorlage, typ)}")
+        lines.append("(Leistungsdatum leer → wird übersprungen)")
+        self.lbl_example.setText("\n".join(lines))
+
+    def _fill_start(self) -> None:
+        self.cb_start.blockSignals(True)
+        self.cb_start.clear()
+        self.cb_start.addItem(LAST, "")
+        for n in sorted(self.profiles, key=str.casefold):
+            self.cb_start.addItem(n, n)
+        idx = self.cb_start.findData(self.active)
+        self.cb_start.setCurrentIndex(max(idx, 0))
+        self.cb_start.blockSignals(False)
+
+    def _start_chosen(self, _=None) -> None:
+        self.active = self.cb_start.currentData() or ""
+        cur = self.current_profile()
+        self._fill_profiles(cur.name if cur else None)
 
     # ------------------------------------------------------------ Anzeige
     def _fill_profiles(self, select: str | None = None) -> None:
@@ -178,6 +357,10 @@ class ProfilesDialog(QDialog):
             self.lst_prof.addItem(f"★ {n}" if n == self.active else n)
             self.lst_prof.item(self.lst_prof.count() - 1).setData(Qt.ItemDataRole.UserRole, n)
         self._loading = False
+        self._fill_start()
+        if select is None:
+            last = self.settings.letztes_profil
+            select = self.active or (last if last in self.profiles else None)
         sel = select if select in self.profiles else (self.active or (names[0] if names else None))
         self.lst_prof.setCurrentRow(names.index(sel) if sel in names else -1)
         self._show_profile()
@@ -206,6 +389,8 @@ class ProfilesDialog(QDialog):
         self._rec = -1
         self.lst_rec.setCurrentRow(0 if p and p.empfaenger else -1)
         self._show_recipient()
+        self._show_names(p)
+        self.btn_active.setText("Kein Standard mehr" if p and p.name == self.active else "Als Standard setzen")
 
     def _show_recipient(self) -> None:
         if self._loading:
@@ -253,6 +438,7 @@ class ProfilesDialog(QDialog):
     def commit(self) -> None:
         self._commit_profile()
         self._commit_recipient()
+        self._commit_names()
 
     # ------------------------------------------------------------ Profile
     def _ask_name(self, title: str, text: str = "") -> str | None:
@@ -271,8 +457,6 @@ class ProfilesDialog(QDialog):
         if not name:
             return
         self.profiles[name] = Profile(name, empfaenger=[Recipient("")])
-        if not self.active:
-            self.active = name
         self._fill_profiles(name)
         self.ed_rname.setFocus()
 
@@ -316,14 +500,15 @@ class ProfilesDialog(QDialog):
         del self.profiles[p.name]
         self._prof = None
         if self.active == p.name:
-            self.active = sorted(self.profiles, key=str.casefold)[0] if self.profiles else ""
+            self.active = ""                           # wieder: zuletzt verwendetes
         self._fill_profiles()
 
     def set_active(self) -> None:
+        """Gewaehltes Profil als Standard (beim Start immer dieses); nochmals = kein Standard mehr."""
         self.commit()
         p = self.current_profile()
         if p:
-            self.active = p.name
+            self.active = "" if self.active == p.name else p.name
             self._fill_profiles(p.name)
 
     # ------------------------------------------------------------ Empfaenger
@@ -383,7 +568,12 @@ class ProfilesDialog(QDialog):
         st.profile = {}
         for p in self.profiles.values():
             save_profile(st, p)
-        st.aktives_profil = self.active if self.active in self.profiles else ""
+        st.start_profil = self.active if self.active in self.profiles else ""
+        if st.start_profil:
+            st.aktives_profil = st.start_profil              # Kommandozeile ohne --profil: dasselbe
+        elif st.aktives_profil not in self.profiles:
+            last = st.letztes_profil if st.letztes_profil in self.profiles else ""
+            st.aktives_profil = last or (sorted(self.profiles, key=str.casefold)[0] if self.profiles else "")
         st.save()
         self.settings = st
 

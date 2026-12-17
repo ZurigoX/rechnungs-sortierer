@@ -7,6 +7,8 @@ Gespeichert in settings.json unter "profile":
     "aktives_profil": "Familie",
     "profile": {
       "Familie": {
+        "name_vorlage": "{Lieferant}_{Datum}_{Nummer}",
+        "name_typen": {"Kontoauszug": "{Lieferant}_{Jahr}-{Monat}"},
         "eingang": "C:\\Scans\\Eingang", "archiv": "C:\\Scans\\Archiv", "unbekannt": "C:\\Scans\\Unbekannt",
         "empfaenger": [
           {"name": "Markus Zürcher", "namen": ["M. Zürcher"],
@@ -51,6 +53,9 @@ class Profile:
     archiv: str = ""
     unbekannt: str = ""
     empfaenger: list = field(default_factory=list)     # list[Recipient]
+    # Dateinamen: eigene Vorlage (leer = allgemeine Einstellung), abweichend je Dokumenttyp
+    name_vorlage: str = ""
+    name_typen: dict = field(default_factory=dict)      # {"Kontoauszug": "{Lieferant}_{Datum}"}
 
     def own_names(self) -> list[str]:
         return [v for r in self.empfaenger for v in r.variants()]
@@ -73,7 +78,14 @@ def _recipient_from_json(r: dict) -> Recipient:
 
 def _from_json(name: str, raw: dict) -> Profile:
     recs = [_recipient_from_json(r) for r in raw.get("empfaenger", []) if isinstance(r, dict) and r.get("name")]
-    return Profile(name, raw.get("eingang", ""), raw.get("archiv", ""), raw.get("unbekannt", ""), recs)
+    types = raw.get("name_typen") if isinstance(raw.get("name_typen"), dict) else {}
+    return Profile(name, raw.get("eingang", ""), raw.get("archiv", ""), raw.get("unbekannt", ""), recs,
+                   str(raw.get("name_vorlage") or ""), {str(k): str(v) for k, v in types.items() if str(k).strip()})
+
+
+def apply_profile_names(settings: Settings, profile: Profile) -> None:
+    """Namensvorlagen des Profils fuer die Zielberechnung bereitstellen (wird nicht gespeichert)."""
+    settings.profil_namen = (profile.name_vorlage, dict(profile.name_typen))
 
 
 def load_profiles(settings: Settings) -> dict[str, Profile]:
@@ -105,6 +117,27 @@ def resolve_profile(settings: Settings, name: str | None = None) -> Profile:
     if not p.empfaenger:
         p.empfaenger = [Recipient("", settings.target_dir)]
     return p
+
+
+def startup_profile(settings: Settings) -> str:
+    """Profil beim Start der Oberflaeche: festgelegtes Standardprofil, sonst das zuletzt verwendete."""
+    names = load_profiles(settings)
+    for cand in (settings.start_profil, settings.letztes_profil, settings.aktives_profil):
+        if cand and cand in names:
+            return cand
+    return sorted(names, key=str.casefold)[0] if names else ""
+
+
+def remember_last_profile(name: str) -> None:
+    """Zuletzt verwendetes Profil merken (ohne festes Standardprofil gilt es auch fuer die Kommandozeile)."""
+    st = Settings.load()
+    changed = False
+    if name and st.letztes_profil != name:
+        st.letztes_profil, changed = name, True
+    if name and not st.start_profil and st.aktives_profil != name:
+        st.aktives_profil, changed = name, True
+    if changed:
+        st.save()
 
 
 # ---------------------------------------------------------------- Empfaenger erkennen

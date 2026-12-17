@@ -18,7 +18,7 @@ from pathlib import Path
 from app import cli
 from app.pdf.reader import PageContent, PdfProblem, read_pdf
 from app.pdf.splitter import Segment, propose_segments
-from app.profiles import resolve_profile
+from app.profiles import apply_profile_names, resolve_profile
 from app.recognition.category import load_categories
 from app.recognition.doctype import load_doctypes
 from app.settings import Settings
@@ -105,6 +105,57 @@ def _iso(display: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
 
 
+class LazyRow(dict):
+    """Erkennungs-Ergebnis, das erst bei Bedarf berechnet wird (wiederhergestellte Liste: schneller Start).
+
+    Wird nur fuer Vorschlaege, XML und Lernen gebraucht; die Werte selbst sind gespeichert.
+    """
+
+    def __init__(self, loader):
+        super().__init__()
+        self._loader, self._loaded = loader, False
+
+    def _load(self) -> None:
+        if not self._loaded:
+            self._loaded = True
+            try:
+                super().update(self._loader())
+            except Exception:                       # z. B. Datei inzwischen weg: ohne Vorschlaege weiter
+                pass
+
+    def __getitem__(self, k):
+        self._load()
+        return super().__getitem__(k)
+
+    def get(self, k, default=None):
+        self._load()
+        return super().get(k, default)
+
+    def __contains__(self, k):
+        self._load()
+        return super().__contains__(k)
+
+    def __iter__(self):
+        self._load()
+        return super().__iter__()
+
+    def __len__(self):
+        self._load()
+        return super().__len__()
+
+    def keys(self):
+        self._load()
+        return super().keys()
+
+    def items(self):
+        self._load()
+        return super().items()
+
+    def values(self):
+        self._load()
+        return super().values()
+
+
 class Session:
     def __init__(self, settings: Settings | None = None, profile: str | None = None,
                  ablage: str | Path | None = None, use_ocr: bool = True, ki_mode: str | None = None):
@@ -113,6 +164,7 @@ class Session:
         if ablage:
             for r in self.profile.empfaenger:
                 r.ablage = str(ablage)
+        apply_profile_names(self.settings, self.profile)
         self.settings.eigene_namen = list(dict.fromkeys([*self.profile.own_names(),
                                                          *(self.settings.eigene_namen or [])]))
         self.use_ocr = use_ocr
@@ -136,6 +188,7 @@ class Session:
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
         self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
+        self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -167,7 +220,7 @@ class Session:
 
         progress(seite, seiten) nach jeder gelesenen Seite.
         """
-        pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
+        pages = self.read_pages(pdf, progress=progress)
         self.pages[pdf] = pages
         out = []
         for i, seg in enumerate(propose_segments(pages, self.settings.eigene_namen), 1):
@@ -175,13 +228,25 @@ class Session:
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
         return out
 
+    def read_pages(self, pdf: Path, progress=None) -> list[PageContent]:
+        """Seiten lesen - aus dem Seiten-Zwischenspeicher, wenn die Datei schon einmal gelesen wurde."""
+        from app.pdf import pagecache
+        pages = pagecache.load_pages(pdf, self.settings, self.use_ocr)
+        if pages is not None:
+            if progress:
+                progress(len(pages), len(pages))
+            return pages
+        pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
+        pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
+        return pages
+
     def add(self, docs: list[Doc]) -> None:
         self.docs.extend(docs)
         self.replan()
 
     def known_files(self) -> set[Path]:
         """Dateien, die schon in der Liste sind (oder gelesen wurden)."""
-        return set(self.pages) | {p.pdf for d in self.docs for p in d.parts}
+        return set(self.pages) | {p.pdf for d in self.docs for p in d.parts} | set(self._restored_files)
 
     def insert_sorted(self, docs: list[Doc]) -> int:
         """Nachtraeglich erkannte Dokumente nach Dateinamen einreihen. Liefert die Position des ersten."""
@@ -206,27 +271,127 @@ class Session:
             if progress:
                 progress(k, len(pdfs), pdf)
 
-    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int) -> dict:
+    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True) -> dict:
         return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
-                                   self.ki if self.ki.active else None, self.doctypes, None, self.aliases,
+                                   self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
                                    self.router, planned=False)
 
-    def _analyze_parts(self, parts: list[Part]) -> dict:
+    def _analyze_parts(self, parts: list[Part], ki: bool = True) -> dict:
         """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
         virt, n = [], 0
         for p in parts:
             if p.pdf not in self.pages:               # z. B. nach Profilwechsel: Datei noch einmal lesen
-                self.pages[p.pdf] = read_pdf(self.local_path(p.pdf), self.settings, use_ocr=self.use_ocr)
+                self.pages[p.pdf] = self.read_pages(p.pdf)
             for no in range(p.page_from, p.page_to + 1):
                 n += 1
                 src = self.pages[p.pdf][no - 1]
                 virt.append(PageContent(n, src.text, src.method))
-        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1)
+        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki)
 
     def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
         single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""
         values, conf = row_values(r, self.settings, single)
         return Doc(parts, values, dict(values), conf, r)
+
+    # ------------------------------------------------------------ Liste speichern / wiederherstellen
+    STATE_VERSION = 1
+
+    def state_path(self) -> Path:
+        from app.settings import data_dir
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", self.profile.name or "_ohne_Profil")
+        d = data_dir() / "sitzungen"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / f"{name}.json"
+
+    def save_state(self) -> Path | None:
+        """Erkannte Dokumente (mit Korrekturen, Haken, Reihenfolge, Positionen) fuer dieses Profil speichern.
+
+        Abgelegte Dokumente werden nicht gespeichert; ihre Dateien gelten aber als bekannt und werden beim
+        naechsten Oeffnen nicht noch einmal erkannt.
+        """
+        import json
+        from dataclasses import asdict
+        from datetime import datetime
+        from app.pdf.pagecache import file_stamp
+        files = {}
+        for pdf in self.known_files():
+            stamp = file_stamp(pdf)
+            if stamp:
+                files[str(pdf)] = list(stamp)
+        docs = []
+        for d in self.docs:
+            if d.filed or any(str(p.pdf) not in files for p in d.parts):
+                continue
+            docs.append({
+                "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
+                "values": d.values, "detected": d.detected, "confidence": d.confidence,
+                "checked": d.checked,
+                "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, t in d.tables.items()],
+            })
+        data = {"version": self.STATE_VERSION, "profil": self.profile.name,
+                "eingang": str(self.input_dir) if self.input_dir else "",
+                "gespeichert": datetime.now().isoformat(timespec="seconds"), "dateien": files, "dokumente": docs}
+        p = self.state_path()
+        try:
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            import os
+            os.replace(tmp, p)
+        except OSError:
+            return None
+        return p
+
+    def restore_state(self) -> list[Path] | None:
+        """Gespeicherte Liste dieses Profils laden.
+
+        Liefert None, wenn nichts gespeichert ist (oder fuer einen anderen Eingangsordner) - dann wie bisher
+        alles erkennen. Sonst die Dateien, die noch erkannt werden muessen: neu im Eingang oder seither
+        geaendert. Dokumente, deren Datei fehlt oder geaendert wurde, fallen weg.
+        """
+        import json
+        from app.pdf.pagecache import file_stamp
+        from app.pdf.tables import Table
+        p = self.state_path()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if data.get("version") != self.STATE_VERSION or not self.input_dir:
+            return None
+        if Path(data.get("eingang") or ".") != Path(self.input_dir):
+            return None
+        files = {Path(k): tuple(v) for k, v in (data.get("dateien") or {}).items()}
+        unchanged = {f for f, stamp in files.items() if file_stamp(f) == stamp}
+        docs = []
+        for raw in data.get("dokumente") or []:
+            try:
+                parts = [Part(Path(a), int(b), int(c)) for a, b, c in raw["parts"]]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not parts or any(pt.pdf not in unchanged for pt in parts):
+                continue
+            row = LazyRow(lambda parts=parts: self._analyze_parts(parts, ki=False))
+            d = Doc(parts, dict(raw.get("values") or {}), dict(raw.get("detected") or {}),
+                    {k: float(v) for k, v in (raw.get("confidence") or {}).items()}, row)
+            d.checked = bool(raw.get("checked"))
+            for t in raw.get("tables") or []:
+                try:
+                    tab = dict(t["tabelle"])
+                    tab["area"] = tuple(tab["area"])
+                    d.tables[(Path(t["pdf"]), int(t["seite"]))] = Table(**tab)
+                except (KeyError, TypeError, ValueError):
+                    pass
+            docs.append(d)
+        self.docs = docs
+        self.pages.clear()
+        self.errors.clear()
+        self._restored_files = unchanged
+        self.replan()
+        try:
+            in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
+        except OSError:
+            in_input = []
+        return [f for f in in_input if f not in unchanged]
 
     # ------------------------------------------------------------ Ziel berechnen
     def replan(self) -> None:
@@ -245,8 +410,9 @@ class Session:
             supplier=supplier or "Unbekannt", doctype=spec.get("ordner") or v.get("Typ", ""),
             number=v.get("Nummer", ""), date_iso=_iso(v.get("Datum", "")), date_display=v.get("Datum", ""),
             service=v.get("Leistung", ""), category=v.get("Leistungsart", ""),
-            service_date=v.get("Leistungsdatum", ""), amount=v.get("Betrag", ""), currency=v.get("Waehrung", ""))
-        t = make_target(values, self.settings, spec)
+            service_date=v.get("Leistungsdatum", ""), amount=v.get("Betrag", ""), currency=v.get("Waehrung", ""),
+            recipient=v.get("Empfaenger", ""))
+        t = make_target(values, self.settings, spec, doctype=v.get("Typ", ""))
         if not supplier and route.unknown_root:
             t.folder, t.type_part = [], None
             d.root, planner = route.unknown_root, route.unknown_planner
@@ -459,11 +625,27 @@ class Session:
     # ------------------------------------------------------------ Positionen
     def words_for(self, pdf: Path, page_no: int) -> list:
         """Woerter mit Lage einer Seite (zwischengespeichert; bei Scans per Texterkennung)."""
+        from app.pdf import pagecache
         from app.pdf.tables import page_words
         key = (pdf, page_no)
         if key not in self._words:
-            self._words[key] = page_words(self.local_path(pdf), page_no, self.settings, self.use_ocr)
+            words = pagecache.load_words(pdf, page_no, self.settings, self.use_ocr)
+            if words is None:
+                words = page_words(self.local_path(pdf), page_no, self.settings, self.use_ocr)
+                if self.needs_ocr_words(pdf, page_no):  # Texterkennung war noetig: merken
+                    pagecache.save_words(pdf, page_no, self.settings, self.use_ocr, words)
+            self._words[key] = words
         return self._words[key]
+
+    def needs_ocr_words(self, pdf: Path, page_no: int) -> bool:
+        """Wurde die Seite per Texterkennung gelesen (Scan oder unlesbare Schrift)?"""
+        pages = self.pages.get(pdf)
+        if pages is None:                            # wiederhergestellte Liste: aus dem Seiten-Zwischenspeicher
+            try:
+                pages = self.pages[pdf] = self.read_pages(pdf)
+            except Exception:
+                return False
+        return len(pages) >= page_no and pages[page_no - 1].method == "ocr"
 
     def _slip_only(self, pdf: Path, no: int) -> bool:
         """Reine Zahlschein-Seite: dort gibt es keine Positionen (Betragsfelder sind keine Tabelle)."""
@@ -551,7 +733,8 @@ class Session:
         msgs = []
         missing = {r.ablage for r in self.profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()}
         self.checkpoint("Ablegen", kind="ablage")
-        writer = Writer(local=self.local_path)
+        writer = Writer(local=self.local_path, settings=self.settings, ocr=self.use_ocr,
+                        words_for=lambda pdf, no: self.words_for(pdf, no) if self.needs_ocr_words(pdf, no) else None)
         for i in todo:
             d = self.docs[i]
             if not d.root or not d.target:

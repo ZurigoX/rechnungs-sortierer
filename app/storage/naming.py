@@ -5,6 +5,9 @@ Vorlagen (settings.json, je Dokumenttyp in dokumenttypen.json ueberschreibbar):
   name_lang       z. B. "{Lieferant}_{Typ}_{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
   name_kurz       z. B. "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"
 Leere Platzhalter fallen samt Trennzeichen weg. Datum im Format jjjj.mm.tt.
+
+Profile koennen eigene Namensvorlagen haben (Profil.name_vorlage, abweichend je Dokumenttyp in
+Profil.name_typen). Sie gehen den allgemeinen Vorlagen vor und gelten fuer den gewaehlten Dateinamen.
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
 _SEP_RUN = re.compile(r"([_\-])(?:\s*[_\-])+")
+_EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]")
 _LEGAL_END = re.compile(
     r"[\s,]+(?:AG|GmbH|SA|S[àa]rl|S\.A\.|Ltd\.?|Limited|Inc\.?|LLC|KG|OHG|UG|e\.V\.|eG|SE|BV|NV|"
     r"S\.r\.l\.|SRL|SpA|Genossenschaft)\.?$")
@@ -38,8 +42,10 @@ def supplier_folder_name(name: str, remove_legal_form: bool = True) -> str:
 def render(template: str, values: dict[str, str]) -> str:
     """Platzhalter fuellen; leere fallen samt doppeltem Trennzeichen weg."""
     out = _PLACEHOLDER.sub(lambda m: clean_part(values.get(m.group(1), "")), template)
+    out = _EMPTY_BRACKETS.sub("", out)
     out = _SEP_RUN.sub(r"\1", out)
-    out = re.sub(r"\s{2,}", " ", out).strip(" _-.")
+    out = re.sub(r"\s+([_\-])\s+", r" \1 ", out)
+    out = re.sub(r"\s{2,}", " ", out).strip(" _-.,")
     if out.upper().split(".")[0] in _RESERVED:
         out += "_"
     return out
@@ -83,8 +89,9 @@ class Target:
 
 def build_values(*, supplier: str = "", doctype: str = "", number: str = "", date_iso: str = "",
                  date_display: str = "", service: str = "", category: str = "", service_date: str = "",
-                 amount: str = "", currency: str = "") -> dict[str, str]:
+                 amount: str = "", currency: str = "", recipient: str = "") -> dict[str, str]:
     return {
+        "Empfaenger": recipient if recipient != "?" else "",
         "Lieferant": supplier, "Typ": doctype, "Nummer": number, "Datum": date_display,
         "Inhalt": service or category, "Leistung": service, "Leistungsart": category,
         "Leistungsdatum": service_date, "Jahr": date_iso[:4], "Monat": date_iso[5:7],
@@ -92,11 +99,42 @@ def build_values(*, supplier: str = "", doctype: str = "", number: str = "", dat
     }
 
 
-def make_target(values: dict[str, str], settings, type_spec: dict | None = None) -> Target:
+PLACEHOLDERS = ["Lieferant", "Typ", "Nummer", "Datum", "Leistung", "Leistungsart", "Inhalt", "Leistungsdatum",
+                "Jahr", "Monat", "Betrag", "Waehrung", "Empfaenger"]
+
+
+def profile_template(profile_names, doctype: str = "") -> str:
+    """Namensvorlage des Profils fuer diesen Dokumenttyp ('' = keine eigene).
+
+    profile_names: (Standardvorlage, {Dokumenttyp: Vorlage}) - siehe Profil.name_vorlage/name_typen.
+    """
+    if not profile_names:
+        return ""
+    default, per_type = profile_names
+    per_type = per_type or {}
+    if doctype:
+        hit = per_type.get(doctype)
+        if hit is None:                     # Gross-/Kleinschreibung egal
+            hit = next((v for k, v in per_type.items() if k.casefold() == doctype.casefold()), None)
+        if hit and hit.strip():
+            return hit.strip()
+    return (default or "").strip()
+
+
+def make_target(values: dict[str, str], settings, type_spec: dict | None = None, doctype: str = "") -> Target:
+    """doctype: Name des Dokumenttyps (fuer abweichende Namensvorlagen des Profils)."""
     spec = type_spec or {}
     folder, type_idx = render_folder(spec.get("ablage_vorlage") or settings.ablage_vorlage, values)
     lang = shorten(render(spec.get("name_lang") or settings.name_lang, values), settings.max_dateiname)
     kurz = shorten(render(spec.get("name_kurz") or settings.name_kurz, values), settings.max_dateiname)
+    own = profile_template(getattr(settings, "profil_namen", None), doctype or values.get("Typ", ""))
+    if own:
+        name = shorten(render(own, values), settings.max_dateiname)
+        if name:
+            if settings.dateiname == "lang":
+                lang = name
+            else:
+                kurz = name
     fallback = values.get("Datum") or "Dokument"
     return Target(folder, lang or fallback, kurz or lang or fallback,
                   "lang" if settings.dateiname == "lang" else "kurz", type_part=type_idx,

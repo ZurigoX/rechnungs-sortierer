@@ -29,7 +29,8 @@ from app.recognition.fields import extract_all, find_ibans, find_invoice_number
 from app.recognition.pagetypes import is_payment_slip, is_payment_slip_only, strip_payment_slip
 from app.recognition.sender import fingerprint
 from app.recognition.supplier import SupplierGuess, _same, find_payee, find_person, find_supplier, match_known
-from app.profiles import Profile, Recipient, find_recipient, load_profiles, resolve_profile, save_profile
+from app.profiles import (Profile, Recipient, apply_profile_names, find_recipient, load_profiles, resolve_profile,
+                          save_profile)
 from app.settings import Settings
 from app.storage.folders import list_supplier_folders, load_supplier_settings, supplier_aliases
 from app.storage.naming import NamePlanner, build_values, make_target, supplier_folder_name
@@ -224,8 +225,9 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
         date_iso=d.value if d else "", date_display=(d.display or d.value) if d else "",
         service=svc.name if svc else "", category=cat.name if cat else "",
         service_date=(sd.display or sd.value) if sd else "",
-        amount=f["Betrag"].value if "Betrag" in f else "", currency=f["Waehrung"].value if "Waehrung" in f else "")
-    t = make_target(values, settings, dt.spec)
+        amount=f["Betrag"].value if "Betrag" in f else "", currency=f["Waehrung"].value if "Waehrung" in f else "",
+        recipient=r.get("recipient") or "")
+    t = make_target(values, settings, dt.spec, doctype=dt.name)
     r["root"] = route.root if route else None
     if not sup and route and route.unknown_root:
         # eigener Ordner fuer unbekannte Dokumente: direkt hinein, ohne Lieferant/Typ-Unterordner
@@ -725,6 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.ablage:                                  # --ablage gilt fuer alle Empfaenger dieses Laufs
         for r in profile.empfaenger:
             r.ablage = str(args.ablage)
+    apply_profile_names(settings, profile)
     # alle Empfaenger des Profils gelten als "eigene Namen" (nie Lieferant, Trennsignal "Anschrift")
     settings.eigene_namen = list(dict.fromkeys([*profile.own_names(), *(settings.eigene_namen or [])]))
     if args.pfad is None:
@@ -761,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
         if inside:
             print(f"Hinweis: {len(inside)} PDF(s) liegen schon in der Ablage und werden uebersprungen.")
             pdfs = [p for p in pdfs if p not in inside]
-        writer = Writer(first_root)
+        writer = Writer(first_root, settings=settings, ocr=not args.no_ocr)
         if not args.kein_archiv:
             archive_root = args.archiv or (Path(profile.archiv) if profile.archiv else None) \
                 or ((args.pfad if args.pfad.is_dir() else args.pfad.parent) / "_Archiv")

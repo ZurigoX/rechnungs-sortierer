@@ -40,7 +40,7 @@ def version() -> str:
 
 
 def run(cmd: list[str]) -> None:
-    print(">", " ".join(cmd), flush=True)
+    print(">", " ".join(str(c) for c in cmd), flush=True)
     subprocess.run(cmd, check=True, cwd=ROOT)
 
 
@@ -130,9 +130,9 @@ def make_zip(out: Path, variant: str) -> Path:
 
 
 def make_setup(out: Path, variant: str) -> Path | None:
-    iscc = shutil.which("ISCC") or next((str(p) for p in (
-        Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"), Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe") if p.exists()), None)
+    sys.path.insert(0, str(ROOT))
+    from app.buildtools import find_iscc
+    iscc = find_iscc()
     if not iscc:
         print("Inno Setup nicht gefunden - kein Setup.exe (installieren: winget install JRSoftware.InnoSetup).")
         return None

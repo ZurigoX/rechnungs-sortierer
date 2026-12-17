@@ -1855,7 +1855,7 @@ def test_pageview_columns(tmp_path):
     got = []
     v.boundsChanged.connect(got.append)
     v.set_table((50, 110, 480, 195), [68.0, 246.5], visible=True)
-    assert len(v._overlay) == 3                 # Rahmen + 2 Linien
+    assert len(v._overlay) == 7                 # Rahmen + 2 Linien mit je 2 Griffen
     # Maus: Bereich aufziehen, Linie per Klick setzen, per Rechtsklick entfernen
     from PySide6.QtCore import QPoint, QPointF
     from PySide6.QtTest import QTest
@@ -1874,8 +1874,29 @@ def test_pageview_columns(tmp_path):
     v.set_mode("columns")
     QTest.mouseClick(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(400, 150))
     assert got and any(abs(b - 400) < 2 for b in got[-1])
-    QTest.mouseClick(v.viewport(), _Qt.MouseButton.RightButton, pos=vp(400, 150))
+    QTest.mousePress(v.viewport(), _Qt.MouseButton.RightButton, pos=vp(400, 150))   # Menue: Linie loeschen
+    acts = [a for a in v._last_menu.actions() if a.text().startswith("Spaltenlinie löschen")]
+    acts[0].trigger()
+    v._last_menu.close()
     assert not any(abs(b - 400) < 2 for b in got[-1])
+    # ohne Modus 'Spalten': Doppelklick = neue Linie, Ziehen = verschieben, hinausziehen = loeschen
+    v.set_mode("none")
+    n = len(v.bounds)
+    QTest.mouseDClick(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(350, 150))
+    assert len(v.bounds) == n + 1 and any(abs(b - 350) < 2 for b in v.bounds)
+    QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(350, 150))
+    QTest.mouseMove(v.viewport(), vp(370, 150))
+    QTest.mouseRelease(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(370, 150))
+    assert any(abs(b - 370) < 2 for b in got[-1]) and not any(abs(b - 350) < 2 for b in got[-1])
+    QTest.mousePress(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(370, 150))
+    QTest.mouseMove(v.viewport(), vp(430, 150))
+    QTest.mouseMove(v.viewport(), vp(520, 150))                  # rechts aus dem Bereich
+    QTest.mouseRelease(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(520, 150))
+    assert len(got[-1]) == n and not any(b > 480 for b in got[-1])
+    # Einrasten: Linie mitten in ein Wort -> an den Wortrand
+    v.snap = lambda x, area: 300.0 if 290 < x < 310 else x
+    QTest.mouseDClick(v.viewport(), _Qt.MouseButton.LeftButton, pos=vp(296, 150))
+    assert any(abs(b - 300) < 0.2 for b in got[-1])
     v.set_page(None)
     assert v._overlay == []
 
@@ -2398,7 +2419,7 @@ def test_profiles_dialog(tmp_path, monkeypatch):
     abl.mkdir()
     assert main(["--profil", "Familie", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
     d = ProfilesDialog()
-    assert d.active == "Familie" and d.current_profile().name == "Familie"
+    assert d.active == "" and d.current_profile().name == "Familie"      # kein Standard: zuletzt verwendetes
     # Profil-Angaben und Empfaenger aendern
     d.ed_in.setText(str(tmp_path / "Scans"))
     d.ed_in.editingFinished.emit()
@@ -2434,7 +2455,7 @@ def test_profiles_dialog(tmp_path, monkeypatch):
     assert (tmp_path / "Anna").is_dir() and (tmp_path / "Scans").is_dir()
     st = Settings.load()
     prof = load_profiles(st)
-    assert st.aktives_profil == "Firma" and set(prof) == {"Familie", "Firma"}
+    assert st.start_profil == "Firma" and st.aktives_profil == "Firma" and set(prof) == {"Familie", "Firma"}
     fam = prof["Familie"]
     assert fam.eingang == str(tmp_path / "Scans") and [r.name for r in fam.empfaenger] == ["Anna Zürcher", "Markus Zürcher"]
     markus = fam.empfaenger[1]
@@ -2751,3 +2772,373 @@ def test_packaging_files_present():
     iss = (root / "packaging" / "setup.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in iss and "--daten-import" in iss
     assert (root / "app" / "installer" / "install_fertig.ps1").read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_gui_profile_switch_during_long_scan(tmp_path, monkeypatch):
+    """Profilwechsel, waehrend eine lange Datei (viele Seiten OCR) gelesen wird: neuer Eingang wird trotzdem
+    gleich erkannt (frueher wartete der alte Lauf bis zum Dateiende und blockierte das neue Erkennen)."""
+    app = _qt()
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app import session as sess_mod
+    from app.cli import main
+    from app.gui.main import VERSION, MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    other = tmp_path / "Eingang Firma"
+    other.mkdir()
+    make_pdf(other / "f1.pdf", ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: F-1\nTotal CHF 1.00"])
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    assert main(["--profil", "Firma", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    assert main(["--profil", "Firma", "--einstellen", f"eingang={other}"]) == 0
+    real = sess_mod.read_pdf
+
+    def slow(path, settings=None, use_ocr=True, progress=None):
+        if Path(path).parent == src:                  # Eingang von P: jede Seite dauert (wie OCR)
+            for i in range(300):                     # 30 s je Datei
+                if progress:
+                    progress(i, 300)
+                time.sleep(0.1)
+        return real(path, settings, use_ocr=use_ocr, progress=progress)
+    monkeypatch.setattr(sess_mod, "read_pdf", slow)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.show()
+    assert VERSION in w.windowTitle() and VERSION in w.lbl_version.text() and VERSION in w.about_text()
+    w.run()
+    time.sleep(0.4)
+    app.processEvents()
+    assert w.thread.isRunning()
+    t0 = time.time()
+    w.cb_profile.setCurrentText("Firma")
+    w.cb_profile.activated.emit(w.cb_profile.currentIndex())
+    end = time.time() + 10
+    while time.time() < end and not w.session.docs:
+        app.processEvents()
+        time.sleep(0.05)
+    assert w.session.profile.name == "Firma"
+    assert [d.parts[0].pdf.name for d in w.session.docs] == ["f1.pdf"]
+    assert time.time() - t0 < 5                       # nicht erst nach 300 Seiten
+    # Eingang waehrend eines laufenden Erkennens aendern: neuer Ordner wird gelesen
+    w.set_input(src)
+    time.sleep(0.3)
+    app.processEvents()
+    w.set_input(other)
+    end = time.time() + 10
+    while time.time() < end and (w.thread is None or w.thread.isRunning() or not w.session.docs):
+        app.processEvents()
+        time.sleep(0.05)
+    assert w.session.input_dir == other and [d.parts[0].pdf.name for d in w.session.docs] == ["f1.pdf"]
+    w.close()
+
+
+def test_snap_column_line_to_gap():
+    from app.pdf.tables import Word, snap_to_gap
+    words = [Word(100, 10, 160, 20, "MwSt.-Satz"), Word(175, 10, 230, 20, "Betrag"),
+             Word(120, 30, 150, 40, "8.1"), Word(152, 30, 158, 40, "%"), Word(190, 30, 230, 40, "56.45")]
+    area = (90, 5, 240, 45)
+    x = snap_to_gap(words, area, 156)            # mitten durch '%' und 'MwSt.-Satz'
+    assert 160 < x < 175
+    assert snap_to_gap(words, area, 168) == 168   # schon in der Luecke
+    assert snap_to_gap(words, area, 200, max_shift=3) == 200   # zu weit weg: bleibt
+
+
+def test_profile_name_templates(tmp_path, monkeypatch):
+    """Namensschema im Profil: Standard, abweichend je Dokumenttyp, leere Felder fallen weg."""
+    from app.cli import main
+    from app.profiles import load_profiles, save_profile
+    from app.session import Session
+    from app.storage.naming import build_values, make_target, profile_template, render
+    assert render("{Lieferant}_{Leistungsdatum}_{Nummer}", {"Lieferant": "SBB", "Nummer": "7"}) == "SBB_7"
+    assert render("{Datum} ({Leistung})", {"Datum": "2026.12.01"}) == "2026.12.01"
+    pn = ("{Lieferant}_{Datum}", {"kontoauszug": "{Lieferant}_{Jahr}-{Monat}", "Brief": ""})
+    assert profile_template(pn, "Kontoauszug") == "{Lieferant}_{Jahr}-{Monat}"   # Gross/klein egal
+    assert profile_template(pn, "Brief") == "{Lieferant}_{Datum}"                # leer -> Standard
+    assert profile_template(None, "Rechnung") == ""
+    st = Settings()
+    st.profil_namen = pn
+    v = build_values(supplier="UBS", doctype="Kontoauszug", number="", date_iso="2026-11-30",
+                     date_display="2026.11.30", recipient="Anna")
+    assert make_target(v, st, doctype="Kontoauszug").filename == "UBS_2026-11.pdf"
+    assert make_target(v, st, doctype="Rechnung").filename == "UBS_2026.11.30.pdf"
+    st.profil_namen = ("{Empfaenger}_{Lieferant}_{Nummer}", {})
+    assert make_target(v, st, doctype="Rechnung").filename == "Anna_UBS.pdf"
+    # im Profil gespeichert und in der Sitzung angewandt
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    st = Settings.load()
+    p = load_profiles(st)["P"]
+    p.name_vorlage = "{Lieferant}_{Nummer}_{Leistungsdatum}"
+    p.name_typen = {"Rechnung": "R_{Nummer}_{Datum}"}
+    save_profile(st, p)
+    st.save()
+    assert load_profiles(Settings.load())["P"].name_typen == {"Rechnung": "R_{Nummer}_{Datum}"}
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    d = s.docs[1]
+    assert d.values["Typ"] == "Rechnung" and d.target.filename == "R_2026-002_2026.12.01.pdf"
+    s.set_value(1, "Typ", "Brief")                               # anderer Typ: Standard des Profils
+    assert s.docs[1].target.filename == "SBB_2026-002.pdf"
+    # Kommandozeile nutzt dieselben Vorlagen
+    assert main(["--profil", "P", str(src / "Scan 2.pdf")]) == 0
+
+
+def test_profiles_dialog_names_and_start_profile(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from app.cli import main
+    from app.gui.profiles_dialog import LAST, ProfilesDialog
+    from app.profiles import load_profiles, remember_last_profile, startup_profile
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl = tmp_path / "Ablage"
+    abl.mkdir()
+    for n in ("Familie", "Firma"):
+        assert main(["--profil", n, "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    # ohne Standard: zuletzt verwendetes
+    remember_last_profile("Firma")
+    st = Settings.load()
+    assert startup_profile(st) == "Firma" and st.aktives_profil == "Firma" and st.start_profil == ""
+    d = ProfilesDialog()
+    assert d.cb_start.currentText() == LAST and d.current_profile().name == "Firma"
+    # Dateinamen: Standard + abweichend fuer Kontoauszug
+    d.ed_name.setText("{Lieferant}")
+    d.insert_field("Datum")
+    assert d.ed_name.text() == "{Lieferant}_{Datum}"
+    assert "Swisscom_2026.12.04.pdf" in d.lbl_example.text()
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: ("Kontoauszug", True))
+    d.add_type_template()
+    d.tbl_types.item(0, 1).setText("{Lieferant}_{Jahr}-{Monat}")
+    d.tbl_types.setCurrentCell(0, 1)
+    assert "Kontoauszug: Swisscom_2026-12.pdf" in d.lbl_example.text()
+    # Standardprofil festlegen
+    d.lst_prof.setCurrentRow(0)                              # Familie
+    d.set_active()
+    assert d.active == "Familie" and d.cb_start.currentText() == "Familie"
+    d.accept()
+    st = Settings.load()
+    prof = load_profiles(st)
+    assert prof["Firma"].name_vorlage == "{Lieferant}_{Datum}"
+    assert prof["Firma"].name_typen == {"Kontoauszug": "{Lieferant}_{Jahr}-{Monat}"}
+    assert st.start_profil == "Familie" and st.aktives_profil == "Familie"
+    remember_last_profile("Firma")                            # Standard gilt trotzdem
+    assert startup_profile(Settings.load()) == "Familie" and Settings.load().aktives_profil == "Familie"
+    # Standard wieder aufheben (Auswahl 'zuletzt verwendet')
+    d = ProfilesDialog()
+    d.cb_start.setCurrentIndex(0)
+    d._start_chosen()
+    d.accept()
+    assert Settings.load().start_profil == "" and startup_profile(Settings.load()) == "Firma"
+
+
+def test_gui_starts_with_last_or_standard_profile(tmp_path, monkeypatch):
+    app = _qt()
+    from app.cli import main
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    assert main(["--profil", "Firma", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    w = MainWindow(profile="Firma", use_ocr=False)
+    w.close()
+    w = MainWindow(use_ocr=False)
+    assert w.session.profile.name == "Firma"                  # zuletzt verwendet
+    w.close()
+    st = Settings.load()
+    st.start_profil = "P"
+    st.save()
+    w = MainWindow(use_ocr=False)
+    assert w.session.profile.name == "P"                      # festes Standardprofil
+    w.close()
+
+
+def test_list_saved_and_restored_without_rereading(tmp_path, monkeypatch):
+    """Erkannte Liste wird beim Schliessen gespeichert; beim Oeffnen nur neue/geaenderte Dateien erkennen."""
+    app = _qt()
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app import session as sess_mod
+    from app.gui.main import MainWindow
+    from app.pdf.tables import Table
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    from app.cli import main
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    reads = []
+    real = sess_mod.read_pdf
+    monkeypatch.setattr(sess_mod, "read_pdf", lambda p, *a, **k: reads.append(Path(p).name) or real(p, *a, **k))
+    w = MainWindow(profile="P", use_ocr=False)
+    w.run(wait=True)
+    assert len(w.session.docs) == 3 and len(reads) == 3
+    s = w.session
+    s.set_value(0, "Leistung", "Halbtax korrigiert")
+    s.set_checked(1, True)
+    s.move(2, 0)                                              # eigene Reihenfolge
+    s.docs[1].tables[(s.docs[1].parts[0].pdf, 1)] = Table((10, 20, 300, 400), [100.0], ["A", "B"], [["1", "2"]])
+    order = [d.label for d in s.docs]
+    w.close()                                                 # speichert
+    assert (Settings.load().path().parent / "sitzungen" / "P.json").exists()
+    # neue Datei kommt dazu, eine verschwindet
+    make_pdf(src / "Scan 3.pdf", ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-003\n"
+                                  "Rechnungsdatum: 01.12.2026\nTotal CHF 9.00\n"])
+    time.sleep(0.05)
+    reads.clear()
+    w = MainWindow(profile="P", use_ocr=False)
+    w.show()
+    w.autostart()
+    end = time.time() + 10
+    while time.time() < end and (len(w.session.docs) < 4 or (w.thread and w.thread.isRunning())):
+        app.processEvents()
+        time.sleep(0.05)
+    app.processEvents()
+    s = w.session
+    assert reads == ["Scan 3.pdf"]                              # nur die neue Datei gelesen
+    labels = [d.label for d in s.docs]
+    assert set(order) < set(labels) and "Scan 3.pdf S.1" in labels
+    assert [l for l in labels if l in order] == order          # Reihenfolge blieb
+    d0 = next(d for d in s.docs if d.label == order[1])
+    assert d0.values["Leistung"] == "Halbtax korrigiert" and d0.detected["Leistung"] != "Halbtax korrigiert"
+    assert next(d for d in s.docs if d.label == order[2]).checked
+    tabd = next(d for d in s.docs if d.tables)
+    assert list(tabd.tables.values())[0].rows == [["1", "2"]]
+    # Vorschlaege/XML: Erkennungsergebnis wird erst bei Bedarf berechnet (aus dem Seiten-Zwischenspeicher)
+    assert d0.row.get("supplier") is not None and reads == ["Scan 3.pdf"]
+    w.close()
+    # Datei geaendert -> nur diese neu
+    make_pdf(src / "Scan 2.pdf", ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-222\n"
+                                  "Rechnungsdatum: 01.12.2026\nTotal CHF 9.00\n"])
+    reads.clear()
+    w = MainWindow(profile="P", use_ocr=False)
+    w.autostart()
+    end = time.time() + 10
+    while time.time() < end and (len(w.session.docs) < 4 or (w.thread and w.thread.isRunning())):
+        app.processEvents()
+        time.sleep(0.05)
+    assert reads == ["Scan 2.pdf"] and any(d.values["Nummer"] == "2026-222" for d in w.session.docs)
+    # 'Erkennen' liest alles neu, aber ohne Texterkennung (Seiten-Zwischenspeicher)
+    reads.clear()
+    w.run(wait=True)
+    assert reads == [] and len(w.session.docs) == 4
+    w.close()
+
+
+def test_filed_pdf_is_searchable(tmp_path, monkeypatch):
+    """Abgelegte PDFs enthalten lesbaren Text: Bank-PDF/A (private Zeichen) und Scans (OCR-Textebene)."""
+    import sys
+    import pymupdf
+    sys.path.insert(0, str(Path(__file__).parent))
+    from pua_pdf import make_pua_pdf
+    from app.pdf.tables import Word
+    from app.pdf.textlayer import fix_cmap, make_searchable
+    from app.storage.writer import Writer
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    assert fix_cmap("beginbfchar <20> <E020>\n<41> <F041> endbfchar beginbfrange <61> <7A> <E061>\n"
+                    "<30> <31> [<E030> <E031>] endbfrange") == \
+        "beginbfchar <20> <0020>\n<41> <0041> endbfchar beginbfrange <61> <7A> <0061>\n<30> <31> [<0030> <0031>] endbfrange"
+    pua = tmp_path / "bank.pdf"
+    make_pua_pdf(pua, ["Sunrise GmbH", "Rechnungsnummer 1664630880", "Total CHF 56.45"])
+    # Scan: nur ein Bild, Woerter aus der Texterkennung kommen von der Sitzung
+    scan = tmp_path / "scan.pdf"
+    tmp = pymupdf.open()
+    tmp.new_page().insert_text((72, 100), "Rechnung 4711 Total 12.50", fontsize=14)
+    pix = tmp[0].get_pixmap(dpi=100)
+    doc = pymupdf.open()
+    doc.new_page().insert_image(doc[0].rect, pixmap=pix)
+    doc.save(str(scan))
+    st = Settings.load()
+    words = [Word(72, 88, 140, 102, "Rechnung"), Word(145, 88, 180, 102, "4711")]
+    w = Writer(tmp_path / "Ablage", settings=st, ocr=False,
+               words_for=lambda pdf, no: words if pdf.name == "scan.pdf" else None)
+    r1 = w.file(pua, 1, 1, ["Sunrise"], "a.pdf")
+    r2 = w.file_parts([(scan, 1, 1), (pua, 1, 1)], ["X"], "b.pdf")
+    t1 = pymupdf.open(str(r1.path))[0].get_text()
+    assert "Rechnungsnummer 1664630880" in t1 and not any("\ue000" <= c <= "\uf8ff" for c in t1)
+    with pymupdf.open(str(r2.path)) as out:
+        t2 = out[0].get_text()
+        assert "Rechnung" in t2 and "4711" in t2                # unsichtbare Textebene
+        assert [round(x) for x in out[0].search_for("4711")[0]][:1] == [145]
+        assert "Sunrise GmbH" in out[1].get_text()
+    assert w.searchable == {"schriften": 2, "seiten": 1}
+    # Original bleibt unveraendert
+    assert "\ue053" in pymupdf.open(str(pua))[0].get_text()
+    # ausgeschaltet: wie bisher
+    st.ocr_textebene = False
+    pua2 = tmp_path / "bank2.pdf"
+    make_pua_pdf(pua2, ["Sunrise GmbH", "Rechnungsnummer 999"])
+    w2 = Writer(tmp_path / "Ablage2", settings=st, ocr=False)
+    r3 = w2.file(pua2, 1, 1, [], "c.pdf")
+    assert "\ue053" in pymupdf.open(str(r3.path))[0].get_text()
+    # echte Texterkennung beim Ablegen (ohne Woerter aus der Sitzung), wenn Tesseract da ist
+    if st.tesseract_cmd:
+        st.ocr_textebene = True
+        st.ocr_languages = "eng"
+        out = pymupdf.open()
+        out.insert_pdf(pymupdf.open(str(scan)))
+        assert make_searchable(out, st)["seiten"] == 1 and "4711" in out[0].get_text()
+
+
+def test_session_files_scans_with_ocr_text(tmp_path, monkeypatch):
+    """Sitzung: Seite per Texterkennung gelesen -> abgelegtes PDF hat die erkannten Woerter als Text."""
+    import pymupdf
+    from app import session as sess_mod
+    from app.pdf.reader import PageContent
+    from app.pdf.tables import Word
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    scan = src / "scan.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), 0))
+    doc.save(str(scan))
+    text = "SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-777\nTotal CHF 5.00"
+    monkeypatch.setattr(sess_mod, "read_pdf", lambda p, *a, **k: [PageContent(1, text, "ocr")])
+    import app.pdf.tables as tab_mod
+    monkeypatch.setattr(tab_mod, "page_words", lambda *a, **k: [Word(50, 60, 120, 75, "Rechnungsnummer:"),
+                                                                Word(125, 60, 180, 75, "2026-777")])
+    s = Session(use_ocr=True)
+    s.analyze(s.collect(src))
+    assert s.needs_ocr_words(scan, 1)
+    s.set_checked(0, True)
+    s.file(archive=False)
+    d = s.docs[0]
+    assert d.status == "abgelegt"
+    assert "2026-777" in pymupdf.open(str(d.path))[0].get_text()
+    # Woerter der Texterkennung liegen im Seiten-Zwischenspeicher (kein zweites OCR)
+    from app.pdf import pagecache
+    assert [w.text for w in pagecache.load_words(scan, 1, s.settings, True)] == ["Rechnungsnummer:", "2026-777"]
+
+
+def test_gui_build_menu(tmp_path, monkeypatch):
+    app = _qt()
+    import sys
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app import buildtools as bt
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    assert w.build_menu.toolTipsVisible()
+    tips = {v: a.toolTip() for v, a in w.build_actions.items()}
+    assert "ein Ordner" in w.build_actions["pyinstaller"].text() and "Minuten" in tips["pyinstaller"]
+    assert "C" in tips["nuitka"] and "Setup" in w.act_build_setup.toolTip()
+    assert bt.build_command("nuitka", True)[-2:] == ["nuitka", "--setup"]
+    assert bt.build_command("pyinstaller", False)[-1] == "pyinstaller"
+    # Einstellung 'mit Setup' bleibt gespeichert
+    w.act_build_setup.setChecked(False)
+    assert Settings.load().bau_setup is False
+    # Bauen laeuft als eigener Prozess; Ergebnis wird gemeldet
+    monkeypatch.setattr(bt, "build_command", lambda v, s: [sys.executable, "-c",
+                        "print('Programmordner: C:/dist/X'); print('Paket: C:/dist/X.zip')"])
+    shown = []
+    monkeypatch.setattr(QMessageBox, "show", lambda self: shown.append(self.text()))
+    assert w.build_program("pyinstaller")
+    end = time.time() + 20
+    while time.time() < end and w.build_proc is not None:
+        app.processEvents()
+        time.sleep(0.05)
+    assert shown and "C:/dist/X.zip" in shown[0] and "Programm gebaut" in w.log.toPlainText()
+    # im fertigen Programm nicht moeglich (dort: Ganze App exportieren)
+    from app import settings as st_mod
+    monkeypatch.setattr(bt, "is_frozen", lambda: True)
+    ok, why = bt.can_build()
+    assert not ok and "Ganze App exportieren" in why
+    w.close()

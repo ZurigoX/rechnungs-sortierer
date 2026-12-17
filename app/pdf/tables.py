@@ -278,6 +278,33 @@ def propose_columns(words: list[Word], area, min_gap: float = 7.0) -> list[float
 
 
 # ---------------------------------------------------------------- 3. Zellen
+def snap_to_gap(words: list[Word], area, x: float, max_shift: float = 15.0) -> float:
+    """Spaltenlinie nicht mitten durch ein Wort: auf die naechste freie Stelle (Luecke) schieben.
+
+    Liegt bei x ein Wort des Tabellenbereichs, wird die Linie an den naechsten Wortrand geschoben, an dem
+    kein anderes Wort liegt (hoechstens max_shift Punkte; sonst bleibt x).
+    """
+    inside = [w for w in words if _in(w, area)]
+    hits = [w for w in inside if w.x0 < x < w.x1]
+    if not hits:
+        return x
+
+    def free(c: float) -> bool:
+        return area[0] < c < area[2] and not any(w.x0 < c < w.x1 for w in inside)
+    cands = sorted({round(e, 1) for w in hits for e in (w.x0 - 1.5, w.x1 + 1.5)}, key=lambda c: abs(c - x))
+    for c in cands:
+        if abs(c - x) > max_shift:
+            break
+        if free(c):
+            return c
+    # weiter suchen: naechste freie Stelle schrittweise
+    for d in range(1, int(max_shift) + 1):
+        for c in (x - d, x + d):
+            if free(c):
+                return float(c)
+    return x
+
+
 def _cells(ln: list[Word], bounds: list[float]) -> list[str]:
     cells = [""] * (len(bounds) + 1)
     for w in ln:
