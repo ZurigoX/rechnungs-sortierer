@@ -2674,3 +2674,80 @@ def test_private_use_font_text_is_decoded(tmp_path):
     assert "Rechnungsnummer 1664630880" in text and "Sunrise GmbH" in text
     words = [w.text for w in page_words(pdf, 1, use_ocr=False)]
     assert "1664630880" in words and "Sunrise" in words                # Woerter fuer Positionen/Markieren
+
+
+def test_gui_scans_on_profile_switch_and_new_input(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app.cli import main
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)            # Profil P, Eingang src (3 Dateien)
+    other = tmp_path / "Eingang Firma"
+    other.mkdir()
+    make_pdf(other / "f1.pdf", ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: F-1\nTotal CHF 1.00"])
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    assert main(["--profil", "Firma", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    assert main(["--profil", "Firma", "--einstellen", f"eingang={other}"]) == 0
+
+    def wait_done():
+        end = time.time() + 20
+        while time.time() < end:
+            app.processEvents()
+            if w.thread and not w.thread.isRunning() and w.session.docs:
+                break
+            time.sleep(0.05)
+        app.processEvents()
+    w = MainWindow(use_ocr=False)
+    w.show()
+    w.run(wait=True)
+    assert len(w.session.docs) == 3
+    # Profil wechseln -> Eingang des neuen Profils wird ohne Klick gelesen
+    w.cb_profile.setCurrentText("Firma")
+    w._profile_changed()
+    wait_done()
+    assert [d.parts[0].pdf.name for d in w.session.docs] == ["f1.pdf"]
+    # Eingangsordner aendern -> sofort gelesen
+    w.set_input(src)
+    w.thread.wait()
+    app.processEvents()
+    assert len(w.session.docs) == 3 and w.session.input_dir == src
+    w.close()
+
+
+def test_frozen_export_package(tmp_path, monkeypatch):
+    """Fertiges Programm (PyInstaller/Nuitka): Export verpackt den Programmordner, Installer ohne Python."""
+    import zipfile
+    from app import bundle, settings as st_mod
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    prog = tmp_path / "Rechnungs-Sortierer"
+    (prog / "_internal" / "app").mkdir(parents=True)
+    (prog / "Rechnungs-Sortierer.exe").write_bytes(b"MZ")
+    (prog / "rs.exe").write_bytes(b"MZ")
+    (prog / "tesseract").mkdir()
+    (prog / "tesseract" / "tesseract.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(st_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(st_mod, "program_dir", lambda: prog)
+    out = bundle.build(tmp_path / "x.zip", with_data=True)
+    names = zipfile.ZipFile(out).namelist()
+    top = "Rechnungs-Sortierer-Installer/"
+    for n in ("Installieren.bat", "installer/install_fertig.ps1", "installer/uninstall.ps1",
+              "programm/Rechnungs-Sortierer.exe", "programm/rs.exe", "programm/tesseract/tesseract.exe"):
+        assert top + n in names, n
+    assert any("rechnungs-sortierer-daten_" in n for n in names)
+    assert not any(n.endswith(".py") for n in names)                 # kein Python-Quellcode noetig
+    bat = zipfile.ZipFile(out).read(top + "Installieren.bat").decode()
+    assert "install_fertig.ps1" in bat
+    # mitgelieferte Texterkennung wird bevorzugt
+    assert st_mod.find_tesseract() == str(prog / "tesseract" / "tesseract.exe")
+
+
+def test_packaging_files_present():
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    spec = (root / "packaging" / "rechnungs_sortierer.spec").read_text(encoding="utf-8")
+    assert "standard_historie" in spec and 'name="rs"' in spec and "console=False" in spec
+    iss = (root / "packaging" / "setup.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss and "--daten-import" in iss
+    assert (root / "app" / "installer" / "install_fertig.ps1").read_bytes().startswith(b"\xef\xbb\xbf")

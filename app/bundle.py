@@ -71,12 +71,37 @@ def default_target(with_data: bool = True) -> Path:
     return base / f"Rechnungs-Sortierer-{kind}_{__version__.split()[0]}_{datetime.now():%Y-%m-%d}.zip"
 
 
+LIESMICH_FERTIG = """Rechnungs-Sortierer {version} - fertiges Programm (ohne Python)
+=================================================================
+
+AUF DEM NEUEN RECHNER
+  1. Dieses Paket entpacken (Rechtsklick > Alle extrahieren).
+  2. Installieren.bat doppelklicken. Es braucht weder Internet noch Python noch Administratorrechte;
+     die Texterkennung (Tesseract, Deutsch/Englisch) ist dabei, falls sie beim Bauen mitgepackt wurde.
+     Falls Windows warnt: "Weitere Informationen" > "Trotzdem ausfuehren".
+  3. Liegt ein Datenpaket (rechnungs-sortierer-daten_....zip) im Paket, werden Einstellungen, Profile,
+     Gelerntes und Vorlagen uebernommen. Danach meldet der Installer Ordner, die es hier nicht gibt.
+
+Installiert nach:   %LOCALAPPDATA%\\Programs\\Rechnungs-Sortierer
+Benutzerdaten:      %APPDATA%\\rechnungs-sortierer
+Start:              Desktop-Symbol "Rechnungs-Sortierer"
+Entfernen:          Einstellungen > Apps > Rechnungs-Sortierer > Deinstallieren
+"""
+
+
 def build(target: Path | None = None, with_data: bool = True) -> Path:
-    """Installationspaket schreiben. Liefert den Pfad."""
+    """Installationspaket schreiben. Liefert den Pfad.
+
+    Laeuft das Programm als fertiges Programm (PyInstaller/Nuitka), wird der Programmordner selbst
+    verpackt - der andere Rechner braucht dann kein Python.
+    """
+    from app.settings import is_frozen
     target = Path(target) if target else default_target(with_data)
     if target.is_dir():
         target = target / default_target(with_data).name
     target.parent.mkdir(parents=True, exist_ok=True)
+    if is_frozen():
+        return build_frozen(target, with_data)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         inst = APP_DIR / "installer"
         z.write(inst / "Installieren.bat", f"{TOP}/Installieren.bat")
@@ -89,6 +114,30 @@ def build(target: Path | None = None, with_data: bool = True) -> Path:
         for p in sorted(APP_DIR.rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
                 z.write(p, f"{TOP}/programm/app/{p.relative_to(APP_DIR).as_posix()}")
+        if with_data:
+            from app.datenpaket import export_data
+            with tempfile.TemporaryDirectory() as tmp:
+                data = export_data(Path(tmp) / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip")
+                z.write(data, f"{TOP}/{data.name}")
+    return target
+
+
+def build_frozen(target: Path, with_data: bool = True, program: Path | None = None) -> Path:
+    """Paket aus dem Ordner des fertigen Programms (Rechnungs-Sortierer.exe ...) + Installer ohne Python."""
+    from app.settings import program_dir
+    program = program or program_dir()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        inst = APP_DIR / "installer"
+        z.writestr(f"{TOP}/Installieren.bat",
+                   "@echo off\r\nrem Rechnungs-Sortierer (fertiges Programm) installieren\r\n"
+                   'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\\install_fertig.ps1" %*\r\n')
+        for f in ("install_fertig.ps1", "uninstall.ps1"):
+            z.write(inst / f, f"{TOP}/installer/{f}")
+        z.writestr(f"{TOP}/LIESMICH.txt",
+                   "\ufeff" + LIESMICH_FERTIG.format(version=__version__).replace("\n", "\r\n"))
+        for p in sorted(program.rglob("*")):
+            if p.is_file() and p.suffix.lower() != ".zip":
+                z.write(p, f"{TOP}/programm/{p.relative_to(program).as_posix()}")
         if with_data:
             from app.datenpaket import export_data
             with tempfile.TemporaryDirectory() as tmp:

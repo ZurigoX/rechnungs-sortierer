@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -27,11 +28,27 @@ def data_dir() -> Path:
     return base
 
 
+def is_frozen() -> bool:
+    """Als fertiges Programm gestartet (PyInstaller- oder Nuitka-Ordner, kein Python noetig)?"""
+    return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
+
+
+def program_dir() -> Path:
+    """Ordner des Programms: bei PyInstaller/Nuitka der Ordner der .exe, sonst der Projektordner."""
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
 def find_tesseract() -> str:
+    bundled = program_dir() / "tesseract" / "tesseract.exe"
+    if is_frozen() and bundled.exists():           # fertiges Programm: mitgelieferte Texterkennung zuerst
+        return str(bundled)
     found = shutil.which("tesseract")
     if found:
         return found
-    candidates = [DEFAULT_TESSERACT, r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"]
+    candidates = [str(program_dir() / "tesseract" / "tesseract.exe"),   # mitgeliefert (fertiges Programm)
+                  DEFAULT_TESSERACT, r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"]
     if os.environ.get("LOCALAPPDATA"):
         candidates.append(str(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR" / "tesseract.exe"))
     return next((c for c in candidates if Path(c).exists()), "")

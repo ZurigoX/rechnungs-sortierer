@@ -1,0 +1,63 @@
+# Fertiges Windows-Programm automatisch bauen (ohne Python auf dem Zielrechner).
+# Start: GitHub > Actions > "Windows-Programm bauen" > "Run workflow" - oder beim Push eines Tags v*.
+# Ergebnis: unter dem Lauf "Artifacts" herunterladen (Setup.exe und ZIP je Variante).
+name: Windows-Programm bauen
+
+on:
+  workflow_dispatch:
+    inputs:
+      nuitka:
+        description: "Auch die Nuitka-Variante bauen (dauert 30-60 Minuten)"
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: [pyinstaller, nuitka]
+    steps:
+      - name: Variante ueberspringen?
+        id: skip
+        shell: bash
+        run: |
+          if [ "${{ matrix.variante }}" = "nuitka" ] && [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.nuitka }}" != "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.skip.outputs.skip != 'true'
+      - uses: actions/setup-python@v5
+        if: steps.skip.outputs.skip != 'true'
+        with:
+          python-version: "3.13"
+      - name: Pakete
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Tests
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+      - name: Tesseract und Inno Setup
+        if: steps.skip.outputs.skip != 'true'
+        run: |
+          choco install tesseract -y --no-progress
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Bauen
+        if: steps.skip.outputs.skip != 'true'
+        run: python packaging/bauen.py ${{ matrix.variante }} --setup
+      - uses: actions/upload-artifact@v4
+        if: steps.skip.outputs.skip != 'true'
+        with:
+          name: Rechnungs-Sortierer-${{ matrix.variante }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+          retention-days: 30

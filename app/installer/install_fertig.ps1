@@ -1,0 +1,86 @@
+﻿# Rechnungs-Sortierer (fertiges Programm, ohne Python) installieren - ohne Administratorrechte
+# Wird von Installieren.bat gestartet. Kopiert den Ordner 'programm', legt Verknuepfungen an,
+# uebernimmt ein Datenpaket (rechnungs-sortierer-daten_*.zip neben Installieren.bat).
+param([switch]$OhneFragen)
+$ErrorActionPreference = "Stop"
+$Here       = Split-Path -Parent $MyInvocation.MyCommand.Path
+$PaketDir   = Split-Path -Parent $Here
+$Quelle     = Join-Path $PaketDir "programm"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Rechnungs-Sortierer"
+$Log        = Join-Path $env:TEMP "rechnungs-sortierer-installation.log"
+Start-Transcript -Path $Log -Force | Out-Null
+
+function Schritt($text) { Write-Host ""; Write-Host "==> $text" -ForegroundColor Cyan }
+function Info($text)    { Write-Host "    $text" }
+
+function Cli {
+    # Kommandozeile des fertigen Programms: rs.exe (PyInstaller) oder Rechnungs-Sortierer.exe cli (Nuitka)
+    $rs = Join-Path $InstallDir "rs.exe"
+    if (Test-Path $rs) { & $rs @args } else { & (Join-Path $InstallDir "Rechnungs-Sortierer.exe") cli @args }
+}
+
+try {
+    Write-Host "Rechnungs-Sortierer - Installation (fertiges Programm)" -ForegroundColor Green
+    if (-not (Test-Path (Join-Path $Quelle "Rechnungs-Sortierer.exe"))) {
+        throw "Rechnungs-Sortierer.exe fehlt im Ordner 'programm' - bitte das ganze Paket entpacken."
+    }
+
+    Schritt "Programm kopieren"
+    if (Test-Path $InstallDir) {
+        Get-Process -Name "Rechnungs-Sortierer", "rs" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        Get-ChildItem $InstallDir -Exclude "uninstall.ps1" | Remove-Item -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $Quelle "*") $InstallDir
+    Copy-Item -Force (Join-Path $Here "uninstall.ps1") $InstallDir
+    Info "Nach $InstallDir"
+
+    Schritt "Benutzerdaten"
+    $paket = Get-ChildItem -Path $PaketDir -Filter "rechnungs-sortierer-daten*.zip" -ErrorAction SilentlyContinue |
+             Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($paket) {
+        Info "Datenpaket: $($paket.Name)"
+        $a = if ($OhneFragen) { "j" } else { Read-Host "    Daten uebernehmen? [J/n]" }
+        if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
+            Cli --daten-import $paket.FullName | Out-Host
+        }
+    } else {
+        Info "Kein Datenpaket gefunden - es wird leer gestartet."
+    }
+
+    Schritt "Verknuepfungen"
+    $shell = New-Object -ComObject WScript.Shell
+    $exe = Join-Path $InstallDir "Rechnungs-Sortierer.exe"
+    $startmenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Rechnungs-Sortierer"
+    New-Item -ItemType Directory -Force -Path $startmenu | Out-Null
+    foreach ($ziel in @((Join-Path ([Environment]::GetFolderPath("Desktop")) "Rechnungs-Sortierer.lnk"),
+                        (Join-Path $startmenu "Rechnungs-Sortierer.lnk"))) {
+        $l = $shell.CreateShortcut($ziel)
+        $l.TargetPath = $exe
+        $l.WorkingDirectory = $InstallDir
+        $l.Save()
+    }
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RechnungsSortierer"
+    New-Item -Path $key -Force | Out-Null
+    Set-ItemProperty -Path $key -Name DisplayName -Value "Rechnungs-Sortierer"
+    Set-ItemProperty -Path $key -Name InstallLocation -Value $InstallDir
+    Set-ItemProperty -Path $key -Name DisplayIcon -Value $exe
+    Set-ItemProperty -Path $key -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`""
+    Set-ItemProperty -Path $key -Name NoModify -Value 1 -Type DWord
+    Set-ItemProperty -Path $key -Name NoRepair -Value 1 -Type DWord
+
+    Schritt "Pruefen"
+    Cli --version | Out-Host
+    Write-Host ""
+    Write-Host "Fertig. Start ueber das Symbol 'Rechnungs-Sortierer' auf dem Desktop." -ForegroundColor Green
+}
+catch {
+    Write-Host "FEHLER: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "Details im Protokoll: $Log"
+    Stop-Transcript | Out-Null
+    if (-not $OhneFragen) { Read-Host "Enter zum Schliessen" | Out-Null }
+    exit 1
+}
+Stop-Transcript | Out-Null
+if (-not $OhneFragen) { Read-Host "Enter zum Schliessen" | Out-Null }

@@ -815,6 +815,7 @@ class MainWindow(QMainWindow):
     def manage_profiles(self) -> None:
         from app.gui.profiles_dialog import ProfilesDialog
         dlg = ProfilesDialog(parent=self)
+        old_input = self.session.input_dir
         if self.session.profile.name in dlg.profiles:
             names = sorted(dlg.profiles, key=str.casefold)
             dlg.lst_prof.setCurrentRow(names.index(self.session.profile.name))
@@ -822,6 +823,9 @@ class MainWindow(QMainWindow):
             keep = self.session.profile.name if self.session.profile.name in dlg.profiles else dlg.active
             self._reload_session(keep)
             self.say("Profile gespeichert.")
+            new_input = Path(self.session.profile.eingang) if self.session.profile.eingang else None
+            if new_input and (old_input is None or Path(old_input) != new_input):
+                self.set_input(new_input, previous=old_input)     # Eingang geaendert: gleich lesen
 
     def export_app(self) -> None:
         from app.bundle import build, default_target
@@ -899,7 +903,11 @@ class MainWindow(QMainWindow):
         self.model.s = self.session
         self.model.refresh()
         self._load_profile_combo()
+        self._start = []
+        self.rebuild_preview()
         self.show_doc(-1)
+        self._update_title()
+        self.autostart()                         # Eingang des neuen Profils gleich lesen
 
     # ------------------------------------------------------------ Meldungen
     def say(self, text: str) -> None:
@@ -921,23 +929,36 @@ class MainWindow(QMainWindow):
         start = str(self.session.input_dir or "")
         d = QFileDialog.getExistingDirectory(self, "Eingangsordner wählen", start)
         if d:
-            self.session.input_dir = Path(d)
-            self.lbl_input.setText(f"  Eingang: {d}")
+            self.set_input(Path(d))
+
+    _UNSET = object()
+
+    def set_input(self, d: Path, previous=_UNSET) -> None:
+        """Neuer Eingangsordner: sofort lesen (bei offenen Korrekturen wird vorher gefragt)."""
+        old = self.session.input_dir if previous is MainWindow._UNSET else previous
+        self.session.input_dir = d
+        self.lbl_input.setText(f"  Eingang: {d}")
+        self._watch_input()
+        if old is not None and Path(old) == Path(d) and self.session.docs:
+            return
+        if not self.run():
+            self.session.input_dir = old                  # abgelehnt: alter Eingang bleibt
+            self.lbl_input.setText(f"  Eingang: {old or '(nicht gesetzt)'}")
             self._watch_input()
 
-    def run(self, wait: bool = False) -> None:
+    def run(self, wait: bool = False) -> bool:
+        """Eingang (neu) lesen. Liefert False, wenn abgebrochen."""
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
-            return
+            return False
         if not self.session.input_dir:
-            self.choose_folder()
-            if not self.session.input_dir:
-                return
+            self.choose_folder()                         # liest den gewaehlten Ordner selbst
+            return bool(self.session.input_dir)
         unfiled = [d for d in self.session.docs if not d.filed]
         if unfiled and not wait and QMessageBox.question(
                 self, "Neu erkennen", f"{len(unfiled)} nicht abgelegte Dokumente und Korrekturen gehen verloren. "
                                       "Weiter?") != QMessageBox.StandardButton.Yes:
-            return
+            return False
         s = self.session
         s.docs.clear()
         s.pages.clear()
@@ -947,7 +968,7 @@ class MainWindow(QMainWindow):
         pdfs = s.collect(s.input_dir)
         if not pdfs:
             self.say(f"Keine PDFs in {s.input_dir}")
-            return
+            return True
         self.lbl_input.setText(f"  Eingang: {s.input_dir}")
         self.say(f"Erkenne {len(pdfs)} Datei(en) aus {s.input_dir} (Reihenfolge nach Dateinamen)…")
         self.progress.setRange(0, 0)                   # bis die Seiten gezaehlt sind: laufender Balken
@@ -966,6 +987,7 @@ class MainWindow(QMainWindow):
         if wait:                       # fuer Tests: synchron
             self.thread.wait()
             QApplication.processEvents()
+        return True
 
     def autostart(self) -> None:
         """Beim Start: Eingang des Profils gleich erkennen, falls dort PDFs liegen."""

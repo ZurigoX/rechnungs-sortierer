@@ -16,8 +16,14 @@ ablage/
 archiv/
 *.pdf
 !tests/fixtures/*.pdf
+*.csv
+kategorien.json
 
 # Build
 build/
 dist/
 *.spec
+
+# Datenpakete (persoenliche Daten) und Installationspakete
+rechnungs-sortierer-daten*.zip
+*-sicherung_*.zip

@@ -20,6 +20,28 @@ ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySid
 Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
 (bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
+## Fertiges Programm ohne Python (PyInstaller oder Nuitka)
+Fuer Rechner ohne Python wird das Programm als Ordner mit `Rechnungs-Sortierer.exe` gebaut - mit
+Python, allen Paketen und (falls auf dem Bau-Rechner installiert) Tesseract samt deutschen und englischen
+Sprachdaten. Bauen nur unter Windows:
+
+    packaging\bauen_pyinstaller.bat      (PyInstaller, Modus "ein Ordner", wenige Minuten)
+    packaging\bauen_nuitka.bat           (Nuitka: Python-Code nach C uebersetzt, 20-60 Minuten)
+    python packaging\bauen.py pyinstaller|nuitka [--setup] [--ohne-tesseract]
+
+Ergebnis in `dist\`: Programmordner, ZIP mit `Installieren.bat` (kopiert nach
+`%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`, Verknuepfungen, Daten-Import) und mit `--setup` eine
+`Rechnungs-Sortierer-Setup_<Version>_<Variante>.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`).
+Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Daten uebernommen.
+- PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
+- Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
+- Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
+  Tag `v0.9.3` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+- *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
+  neue Rechner braucht dann weder Python noch Internet.
+Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
+selten faelschlich; die Variante "ein Ordner" ist dafuer weniger anfaellig als eine einzelne .exe.
+
 ## Einrichtung fuer die Entwicklung (einmalig)
     py -3.13 -m venv .venv
     .venv\Scripts\activate            (Eingabeaufforderung; in PowerShell: .venv\Scripts\Activate.ps1)
@@ -31,7 +53,8 @@ dokumenttypen.json, lieferanten.json, protokolle\). Fuer Tests kann der Ordner m
 
 ## Oberflaeche
 Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--profil NAME`, `--no-ocr`,
-`--ohne-start`). Beim Start werden die PDFs im Eingangsordner des aktiven Profils sofort erkannt
+`--ohne-start`). Beim Start, beim Wechsel des Profils und wenn der Eingangsordner geaendert wird (*Ordner
+waehlen* oder *Profile verwalten*), werden die PDFs im Eingangsordner sofort erkannt
 (Eingang einstellen: `python -m app.cli --profil NAME --einstellen eingang="C:\Scans"`). Ohne
 eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
 
