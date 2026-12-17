@@ -318,8 +318,17 @@ class Session:
         if with_image and self.settings.ollama_vision_model and d.pages:
             images = [self.page_image(*d.pages[0])]
         ex = similar(text, d.values.get("Lieferant", "")) if self.settings.ki_beispiele else []
+        lay = ""
+        if d.pages:
+            try:
+                from app.recognition.pagelayout import describe
+                lay = describe(cli.page_layout(self.local_path(d.pages[0][0]), d.pages[0][1], self.settings,
+                                               self.use_ocr))
+            except Exception:
+                lay = ""
         return suggest_service(text, self.category_names(), d.row.get("positions") or [], self.settings,
-                               self.doctype_names(), images=images, known=self.known_folders(), examples=ex)
+                               self.doctype_names(), images=images, known=self.known_folders(), examples=ex,
+                               layout=lay)
 
     def learn_logo(self, d: Doc, data: dict | None = None) -> int:
         """Logos der ersten Seite dem Lieferanten des Dokuments zuordnen (beim Ablegen und Lernen)."""

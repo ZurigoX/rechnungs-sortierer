@@ -34,12 +34,15 @@ PROMPT = """Bestimme fuer das folgende Dokument:
   ohne Firmennamen, Datum oder Betrag. Beispiele: "Halbtax-Abo", "Dentalhygiene", "Internet-Abo",
   "Reifenwechsel", "Kreditkartenabrechnung", "Definitive Steuerrechnung 2025". Bei mehreren Leistungen
   die wichtigsten (max. 3) mit " + " verbinden. Leer bei Dokumenten ohne Leistung (z. B. Lebenslauf).
+  Haeufig ist die Leistung die groesste Ueberschrift im oberen Teil der Seite (im Seitenaufbau mit
+  "gross"/"GROSS" markiert) - aber nicht der Firmenname bzw. das Logo im Briefkopf, nicht die Adresse und
+  nicht nur das Wort "Rechnung".
 - "kategorie": genau eine aus dieser Liste: {categories}
 - "nummer": Rechnungs- bzw. Dokumentnummer (nicht Kunden- oder Vertragsnummer), leer wenn keine.
 - "datum": Datum des Dokuments im Format TT.MM.JJJJ, leer wenn unklar.
 - "betrag": zu bezahlender Gesamtbetrag als Zahl mit Punkt (z. B. 56.45), leer wenn keiner.
 - "sicherheit": Zahl von 0 bis 1, wie sicher du bist.
-{known}{examples}
+{known}{examples}{layout}
 Rechnungspositionen (Text und Betrag):
 {positions}
 
@@ -52,6 +55,16 @@ Dokumenttext (gekuerzt):
 
 class OllamaUnavailable(Exception):
     """Server nicht erreichbar oder Modell fehlt - fuer den restlichen Lauf abschalten."""
+
+
+LAYOUT_NOTE = """
+Seitenaufbau der ersten Seite, Zeile fuer Zeile von oben nach unten (Lage auf der Seite | Schriftgroesse
+im Vergleich zum Fliesstext, leer = normal | Text). Der Briefkopf mit dem Firmennamen steht meist oben,
+der Empfaenger oben links oder rechts in normaler Schrift:
+\"\"\"
+{layout}
+\"\"\"
+"""
 
 
 IMAGE_NOTE = ("\nDas Bild zeigt die erste Seite des Dokuments. Nutze es vor allem fuer Logo, Briefkopf und "
@@ -133,21 +146,24 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
 
 
 def build_prompt(text: str, categories: list[str], doctypes: list[str], positions=None, known=None,
-                 examples=None, with_image: bool = False) -> str:
+                 examples=None, with_image: bool = False, layout: str = "") -> str:
+    """layout: Seitenaufbau aus app.recognition.pagelayout.describe (Lage und Schriftgroesse je Zeile)."""
     pos = "\n".join(f"- {p.text}: {p.amount}" for p in (positions or [])[:15]) or "(keine erkannt)"
     return (PROMPT.format(categories=", ".join(categories), doctypes=", ".join(doctypes), positions=pos,
                           text=(text or "(kein Text - nur das Bild)")[:MAX_TEXT], known=_known_block(known),
-                          examples=_examples_block(examples))
+                          examples=_examples_block(examples),
+                          layout=LAYOUT_NOTE.format(layout=layout) if layout else "")
             + (IMAGE_NOTE if with_image else ""))
 
 
 def suggest_service(text: str, categories: list[str], positions: list[Position] | None = None,
                     settings: Settings | None = None, doctypes: list[str] | None = None,
                     images: list[str] | None = None, known: list[str] | None = None,
-                    examples: list[dict] | None = None) -> ServiceGuess | None:
+                    examples: list[dict] | None = None, layout: str = "") -> ServiceGuess | None:
     """Fragt Ollama nach Dokumenttyp, Ersteller, Leistung, Kategorie, Nummer, Datum und Betrag.
 
     images: Seitenbilder (Base64-PNG) fuer das Bildmodell; ohne Bildmodell wird nur der Text geschickt.
+    layout: Seitenaufbau (Zeilen mit Lage und Schriftgroesse), damit die KI Ueberschriften erkennt.
     Wirft OllamaUnavailable, wenn Ollama fehlt.
     """
     settings = settings or Settings.load()
@@ -155,7 +171,8 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
     types = list(dict.fromkeys(list(doctypes or ["Rechnung"]) + ["Sonstiges"]))
     vision = bool(images) and bool(getattr(settings, "ollama_vision_model", ""))
     model = settings.ollama_vision_model if vision else settings.ollama_model
-    user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision)}
+    user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision,
+                                                            layout)}
     if vision:
         user["images"] = list(images)
     payload = {

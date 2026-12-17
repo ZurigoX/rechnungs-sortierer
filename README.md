@@ -434,6 +434,16 @@ dann im Menue *KI > Bildmodell* waehlen. Damit sieht die KI die Seite als Bild -
 Text, bei unsicherem Lieferanten oder Dokumenttyp. Sie liefert Typ, Lieferant, Leistungsart, Leistung und
 fuellt fehlende Nummer, Datum und Betrag (Hinweis "KI (Bild)").
 
+**Seitenaufbau:** Die KI bekommt nicht nur den Text, sondern auch den Aufbau der ersten Seite: jede Zeile
+mit Lage (oben/mitte/unten, links/mitte/rechts) und Schriftgroesse im Vergleich zum Fliesstext
+(`gross x1.4`, `GROSS x2.0`). So erkennt sie Briefkopf, Empfaenger und Ueberschriften - auch ohne Bildmodell.
+Die Schriftgroesse kommt aus der Hoehe der Woerter (Text-PDF oder Texterkennung).
+
+**Groesste Ueberschrift als Leistung (auch ohne KI):** Findet das Woerterbuch nichts, nimmt die Erkennung die
+groesste Schrift unter dem Briefkopf als Leistung (Hinweis "groesste Schrift"). Nicht in Frage kommen:
+Logo/Firmenname, Adresse, Beschriftungen (Datum, Nummer ...), Datum, Betrag und reine Dokumenttypen
+('Rechnung Nr. 123'). Ist bereits ein Betreff erkannt, wird die Ueberschrift nur als Alternative angeboten.
+
 **Logo markieren:** Wird beim Lieferanten-Picken ein Bereich ohne Text markiert (Logo), liest zuerst die
 Texterkennung den Schriftzug; klappt das nicht, fragt die App das Bildmodell, wem das Logo gehoert.
 

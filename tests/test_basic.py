@@ -4319,3 +4319,77 @@ def test_archive_retries_when_file_briefly_locked(tmp_path, monkeypatch):
     w.release = lambda p: released.append(p)
     res = w.archive(src, tmp_path / "Archiv")
     assert res.status == "archiviert" and len(calls) == 2 and released == [src]
+
+
+# ---------- Seitenaufbau: Schriftgroesse und Lage ----------
+def _headline_pdf(path, title="Zahnreinigung und Kontrolle", logo="AVADENT", firm="Zahnarztpraxis Muster AG"):
+    import pymupdf
+    d = pymupdf.open()
+    p = d.new_page()
+    p.insert_text((50, 60), logo, fontsize=30)                         # Logo-Schriftzug im Briefkopf
+    p.insert_text((50, 85), f"{firm}, Bahnhofstrasse 1, 8000 Zürich", fontsize=8)
+    p.insert_text((50, 150), "Herr Markus Muster", fontsize=10)
+    p.insert_text((50, 163), "Baumgartenweg 1", fontsize=10)
+    p.insert_text((50, 176), "5300 Turgi", fontsize=10)
+    p.insert_text((50, 260), "Rechnung Nr. 2026-0815", fontsize=14)
+    if title:
+        p.insert_text((50, 290), title, fontsize=20)
+    y = 330
+    for t in ["Datum: 01.12.2026", "Sehr geehrter Herr Muster", "Wir danken Ihnen fuer Ihren Besuch.",
+              "Behandlung gemaess Tarif, siehe Rueckseite.", "Total CHF 180.00"]:
+        p.insert_text((50, y), t, fontsize=10)
+        y += 14
+    d.save(str(path))
+
+
+def test_pagelayout_describe_and_headline(tmp_path):
+    from app.cli import page_layout
+    from app.recognition.pagelayout import clean_headline, describe, find_headline
+    from app.settings import Settings
+    f = tmp_path / "a.pdf"
+    _headline_pdf(f)
+    lay = page_layout(f, 1, Settings.load(), False)
+    txt = describe(lay)
+    assert "| GROSS x2.0 | Zahnreinigung und Kontrolle" in txt
+    assert txt.splitlines()[0].startswith("oben links") and "GROSS" in txt.splitlines()[0]   # Logo oben
+    assert "|            | Baumgartenweg 1" in txt                                           # normale Schrift
+    hit = find_headline(lay, ["Zahnarztpraxis Muster"])
+    assert hit[0] == "Zahnreinigung und Kontrolle" and 1.9 < hit[1] < 2.1
+    # ohne Leistungs-Ueberschrift: 'Rechnung Nr. ...' ist nur Dokumenttyp, Logo/Firma zaehlt nicht
+    _headline_pdf(f, title="")
+    assert find_headline(page_layout(f, 1, Settings.load(), False), ["Zahnarztpraxis Muster"]) is None
+    _headline_pdf(f, title="Zahnarztpraxis Muster")
+    assert find_headline(page_layout(f, 1, Settings.load(), False), ["Zahnarztpraxis Muster AG"]) is None
+    assert clean_headline("Rechnung 2026-77: Reifenwechsel") == "Reifenwechsel"
+    assert clean_headline("2. Klasse GA") == "2. Klasse GA" and clean_headline("Faktura 12345") == ""
+
+
+def test_headline_becomes_service_and_goes_to_ki(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _headline_pdf(src / "praxis.pdf", title="Schienenanpassung Nacht")
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    d = s.docs[0]
+    assert d.values["Leistung"] == "Schienenanpassung Nacht"
+    assert d.row["service"].confidence >= 0.6           # Betreff und groesste Schrift stimmen ueberein
+    import app.recognition.service as svc_mod
+    monkeypatch.setattr(svc_mod, "find_subject", lambda *a, **k: None)     # nur die Ueberschrift
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze(s2.collect(src))
+    assert s2.docs[0].values["Leistung"] == "Schienenanpassung Nacht"
+    assert s2.docs[0].row["service"].source.startswith("groesste Schrift")
+    srv = _FakeOllama({"dokumenttyp": "Rechnung", "ersteller": "Zahnarztpraxis Muster",
+                       "leistung": "Schienenanpassung Nacht", "kategorie": "Sonstiges", "nummer": "",
+                       "datum": "", "betrag": "", "sicherheit": 0.8})
+    try:
+        s.settings = _ki_settings(srv.url, vision="")
+        s.ask_ki(0)
+        prompt = srv.requests[-1]["messages"][1]["content"]
+        assert "Seitenaufbau der ersten Seite" in prompt
+        assert "GROSS x2.0 | Schienenanpassung Nacht" in prompt
+        assert "groesste Ueberschrift" in prompt
+    finally:
+        srv.close()

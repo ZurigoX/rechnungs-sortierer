@@ -24,7 +24,7 @@ from app.pdf.splitter import boundary_scores, page_of, propose_segments, split_t
 from app.llm.ollama import OllamaUnavailable, suggest_service
 from app.recognition.category import CategoryGuess, categories_path, find_category, load_categories
 from app.recognition.doctype import DocTypeGuess, doctypes_path, find_doctype, load_doctypes
-from app.recognition.service import find_positions, find_service
+from app.recognition.service import ServiceGuess, find_positions, find_service
 from app.recognition.fields import extract_all, find_ibans, find_invoice_number
 from app.recognition.pagetypes import is_payment_slip, is_payment_slip_only, strip_payment_slip
 from app.recognition.sender import fingerprint
@@ -96,7 +96,8 @@ class KiState:
 
 
 def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki: KiState,
-              doctypes: dict, known: list[str], page_image=None) -> None:
+              doctypes: dict, known: list[str], page_image=None, page_layout=None) -> None:
+    """page_layout(): Woerter der ersten Seite mit Lage (fuer den Seitenaufbau in der Anfrage)."""
     svc, cat, dt, sup = r["service"], r["category"], r["doctype"], r["supplier"]
     wants = dt.spec.get("leistung", True) is not False      # bei 'Sonstiges' darf die KI eine Leistung nennen
     poor_text = len(main_text.strip()) < 80                  # Scan ohne Texterkennung, Foto, nur Logo
@@ -118,10 +119,17 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
             examples = similar(main_text, sup.name if sup else "")
         except Exception:
             examples = []
+    layout_text = ""
+    if page_layout:
+        try:
+            from app.recognition.pagelayout import describe
+            layout_text = describe(page_layout())
+        except Exception:
+            layout_text = ""
     try:
         ki.calls += 1
         g = suggest_service(main_text, list(categories), r["positions"], settings, list(doctypes),
-                            images=images, known=known, examples=examples)
+                            images=images, known=known, examples=examples, layout=layout_text)
     except OllamaUnavailable as e:
         ki.error = str(e)
         print(f"\nHINWEIS KI: {e} - KI fuer den restlichen Lauf abgeschaltet.")
@@ -333,6 +341,36 @@ def _fill_by_layout(r: dict, layout) -> None:
             r["fields"][fkey] = found_for(key, v, 0.55, f"Lage: {how}")
 
 
+def _service_from_headline(svc, seg_layout, sup, known: list[str], settings: Settings, payee=None):
+    """Groesste Ueberschrift (kein Firmenname/Logo, keine Adresse) als Leistung, wenn die Regeln unsicher sind.
+
+    Bei vielen Rechnungen steht die Leistung gross oben ('Zahnreinigung', 'Halbtax-Abo').
+    """
+    from app.recognition.pagelayout import find_headline
+    try:
+        lay = seg_layout(1)
+    except Exception:
+        return svc
+    names = list(known) + list(settings.eigene_namen or [])
+    if sup:
+        names += [sup.name, sup.detected or ""] + list(sup.alternatives)
+    if payee:
+        names.append(getattr(payee, "name", "") or str(payee))
+    hit = find_headline(lay, names)
+    if not hit:
+        return svc
+    text, rel = hit
+    if svc and svc.name.lower() == text.lower():
+        svc.confidence = max(svc.confidence, 0.6)
+        return svc
+    if svc and svc.confidence >= 0.55:                 # Betreff gefunden: Ueberschrift nur als Alternative
+        if text not in svc.alternatives:
+            svc.alternatives.insert(0, text)
+        return svc
+    alts = ([svc.name] + [a for a in svc.alternatives if a != svc.name]) if svc else []
+    return ServiceGuess(text, 0.6, f"groesste Schrift (x{rel:.1f})", alternatives=alts[:3])
+
+
 def _page_image(pdf: Path, no: int) -> str:
     from app import formats
     from app.llm.ollama import page_image
@@ -453,11 +491,14 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         "positions": find_positions(main_text), "service": svc,
         "recipient": route.recipient if route else "", "route_note": route.note if route else "",
     }
-    if ki:
-        _apply_ki(r, main_text, categories, settings, ki, doctypes, known,
-                  (lambda: page_image(seg.page_from)) if page_image else None)
     # layout(seite im Dokument, 1-basiert) -> Woerter mit Lage; nur bei Bedarf geholt (Scans: Texterkennung)
     seg_layout = (lambda i: layout(seg.page_from + i - 1)) if layout else None
+    if seg_layout and dt.wants_service and (svc is None or svc.confidence < 0.6):
+        r["service"] = _service_from_headline(svc, seg_layout, sup, known, settings, r["payee"])
+    if ki:
+        _apply_ki(r, main_text, categories, settings, ki, doctypes, known,
+                  (lambda: page_image(seg.page_from)) if page_image else None,
+                  (lambda: seg_layout(1)) if seg_layout else None)
     r["logos"] = logo_hashes                       # Fingerabdruecke der Logos (zum Lernen)
     r["learned"] = apply_learned(r, main_text, doctypes, categories, learned, seg_layout)   # Gelerntes geht vor
     if seg_layout:
