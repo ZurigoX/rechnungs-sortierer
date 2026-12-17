@@ -226,23 +226,28 @@ class Session:
         FS.clear()
         self.replan()
 
-    def reanalyze_untouched(self, checkpoint: bool = True) -> int:
+    def reanalyze_untouched(self, checkpoint: bool = True, progress=None) -> int:
         """Offene Dokumente ohne eigene Korrekturen mit den aktuellen Regeln neu erkennen. Liefert die Anzahl.
 
         checkpoint=False: gehoert zur Regel-Aenderung davor (ein Rueckgaengig nimmt beides zurueck).
+        progress(k, n, label) -> False bricht ab; bereits neu erkannte Dokumente bleiben neu erkannt.
         """
         todo = [i for i, d in enumerate(self.docs) if not d.filed and not d.changed()]
         if not todo:
             return 0
         if checkpoint:
             self.checkpoint("Neu erkennen (geänderte Regeln)")
-        for i in todo:
+        done = 0
+        for k, i in enumerate(todo):
             d = self.docs[i]
+            if progress and progress(k, len(todo), d.label) is False:
+                break
+            done += 1
             new = self._doc_from_row(d.parts, self._analyze_parts(d.parts))
             new.tables, new.uid, new.checked = d.tables, d.uid, d.checked
             self.docs[i] = new
         self.replan()
-        return len(todo)
+        return done
 
     def collect(self, path: str | Path, recursive: bool = False) -> list[Path]:
         path = Path(path)

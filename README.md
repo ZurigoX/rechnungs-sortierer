@@ -523,6 +523,13 @@ der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in 
 - **Dateiliste:** Doppelklick oeffnet die Datei mit dem Standardprogramm; Rechtsklick: *Datei oeffnen*,
   *Im Ordner zeigen*, *Pfad kopieren* (auch Strg+Umschalt+C). Abgelegte Dokumente: die abgelegte Datei.
 - Listen-, Profil-, Erklaer- und KI-Fenster merken sich Groesse und Position.
+- **Logfenster** (unten): jede Aktion mit Uhrzeit; laengere Aktionen melden den Start (▶ …) sofort und das
+  Ergebnis danach. Warnungen und Hinweise aus Meldungsfenstern stehen auch hier (⚠ / ℹ). Beim Erkennen eine
+  Zeile je Datei.
+- **Neu erkennen nach Listen-Aenderungen** mit Fortschritt (Balken in der Statuszeile, Fenster mit
+  *Abbrechen*; bereits neu Erkanntes bleibt).
+- **App-Symbol** in Fenster und Taskleiste (unter Windows mit eigener App-Kennung, auch beim Start mit
+  Python); `packaging/icon.ico` wird fuer die gebauten Programme und das Setup verwendet.
 - **Leistung** ist eine Auswahlliste mit den Leistungen der gewaehlten Leistungsart (frei editierbar).
 - Aenderungen an den Listen (auch direkt in den JSON-Dateien) aktualisieren die Auswahllisten sofort.
 - Die Vorschau oeffnet PDFs aus dem Speicher, die Dateien bleiben also nicht gesperrt. Ist eine Datei beim

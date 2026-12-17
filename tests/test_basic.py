@@ -5082,3 +5082,75 @@ def test_gui_ki_ask_picks_and_applies(tmp_path, monkeypatch):
         w.close()
     finally:
         srv.close()
+
+
+# ---------- App-Symbol, Fortschritt beim Neu-Erkennen ----------
+def test_app_icon_and_taskbar_identity():
+    app = _qt()
+    import sys
+    from pathlib import Path
+    from app.gui.main import ICON, app_icon, set_taskbar_identity
+    assert ICON.exists() and not app_icon().isNull()
+    assert (Path(__file__).resolve().parents[1] / "packaging" / "icon.ico").exists()
+    assert set_taskbar_identity() is (sys.platform == "win32")
+
+
+def test_reanalyze_untouched_progress_and_cancel(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    s.set_value(0, "Leistung", "Eigene")                       # korrigiert: wird nicht neu erkannt
+    seen = []
+    assert s.reanalyze_untouched(progress=lambda k, n, label: seen.append((k, n)) or True) == 2
+    assert seen == [(0, 2), (1, 2)]
+    assert s.reanalyze_untouched(progress=lambda k, n, label: k < 1) == 1          # nach dem ersten abbrechen
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.lists_saved(ask=False)
+    assert "Dokumente mit den geänderten Regeln neu erkannt." in w.statusBar().currentMessage()
+    assert not w.progress.isVisible()
+    w.close()
+
+
+def test_log_messages_before_and_after_actions(tmp_path, monkeypatch):
+    app = _qt()
+    import re
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    log = lambda: w.log.toPlainText()                          # noqa: E731
+    assert re.search(r"^\d\d:\d\d:\d\d  Erkenne 3 Datei", log(), re.M)       # mit Uhrzeit
+    assert "1/3 scan 1.pdf: 1 Dokument(e)" in log()
+    # Start wird geschrieben, BEVOR die Arbeit laeuft
+    seen = []
+    orig = w.session.reanalyze
+    monkeypatch.setattr(w.session, "reanalyze", lambda i: seen.append(log()) or orig(i))
+    w.table.selectRow(1)
+    w.reanalyze()
+    assert "▶ Neu erkennen: Scan 2.pdf S.1 …" in seen[0] and "Neu erkannt: Scan 2.pdf" in log()
+    w.check_and_next()
+    assert "Geprüft: " in log()
+    w.table.selectRow(1)
+    w.clear_field("Leistung")
+    assert "Leistung geleert" in log()
+    w.move_doc(+1)
+    assert "Dokument nach unten verschoben" in log()
+    files = []
+    orig_file = w.session.file
+    monkeypatch.setattr(w.session, "file", lambda *a, **k: files.append(log()) or orig_file(*a, **k))
+    w.file_checked()
+    assert "▶ Ablegen: 1 Dokument(e) …" in files[0]
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+    w.warn("Test", "Etwas ging schief\nDetails")
+    assert "⚠ Test: Etwas ging schief" in log()
+    # mehrzeilige Meldung: Folgezeilen eingerueckt
+    w.say("Zeile 1\nZeile 2")
+    assert "\n          Zeile 2" in log()
+    w.close()

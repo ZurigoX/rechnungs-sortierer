@@ -1022,6 +1022,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._remember_folder("installation", Path(path).parent)
+        self.begin(f"App exportieren nach {path}" + (" (mit Benutzerdaten)" if with_data else ""))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             out = build(Path(path), with_data=with_data)
@@ -1029,7 +1030,7 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         self.say(f"Installationspaket gespeichert: {out}\nAuf dem anderen Rechner entpacken und "
                  "Installieren.bat doppelklicken.")
-        QMessageBox.information(self, "Ganze App exportieren",
+        self.inform("Ganze App exportieren",
                                 f"Gespeichert:\n{out}\n\nAuf dem anderen Rechner entpacken und "
                                 "Installieren.bat doppelklicken.")
 
@@ -1052,10 +1053,11 @@ class MainWindow(QMainWindow):
                                 "Die aktuellen Einstellungen werden ersetzt (vorher gesichert). Weiter?") \
                 != QMessageBox.StandardButton.Yes:
             return
+        self.begin(f"Benutzerdaten importieren aus {path}")
         try:
             msgs = import_data(Path(path))
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Benutzerdaten importieren", str(e))
+            self.warn("Benutzerdaten importieren", str(e))
             return
         self.say("\n".join(msgs))
         self._reload_session(None)
@@ -1084,6 +1086,7 @@ class MainWindow(QMainWindow):
         name = self.cb_profile.currentText()
         if name == self.session.profile.name:
             return
+        self.begin(f"Profil wechseln: {name}")
         self._stop_thread()
         self.save_state()                        # Liste des bisherigen Profils bleibt gespeichert
         self.session = Session(profile=name, use_ocr=self.use_ocr, ablage=self.ablage)
@@ -1142,7 +1145,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QProcess
         from app import buildtools as bt
         if self.build_proc is not None:
-            QMessageBox.information(self, "Programm bauen", "Es wird schon ein Programm gebaut.")
+            self.inform("Programm bauen", "Es wird schon ein Programm gebaut.")
             return False
         label = bt.VARIANTS[variant][0]
         setup = self.act_build_setup.isChecked()
@@ -1226,7 +1229,7 @@ class MainWindow(QMainWindow):
         else:
             tail = "\n".join(self._build_out[-8:])
             self.say(f"Bauen fehlgeschlagen (Code {code}).")
-            QMessageBox.warning(self, "Programm bauen", f"Bauen fehlgeschlagen (Code {code}).\n\n{tail}")
+            self.warn("Programm bauen", f"Bauen fehlgeschlagen (Code {code}).\n\n{tail}")
 
     def about_text(self) -> str:
         from app.settings import data_dir, is_frozen, program_dir
@@ -1240,8 +1243,32 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ Meldungen
     def say(self, text: str) -> None:
-        self.log.appendPlainText(text)
-        self.statusBar().showMessage(text.splitlines()[0] if text else "", 8000)
+        """Meldung ins Logfenster (mit Uhrzeit) und in die Statuszeile - sofort sichtbar, auch wenn danach
+        eine laengere Arbeit folgt (das Fenster wird gleich neu gezeichnet)."""
+        import time as _time
+        if not text:
+            return
+        lines = text.splitlines()
+        stamp = _time.strftime("%H:%M:%S")
+        self.log.appendPlainText(f"{stamp}  {lines[0]}" + "".join(f"\n          {ln}" for ln in lines[1:]))
+        bar = self.log.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.statusBar().showMessage(lines[0], 8000)
+        self.log.repaint()
+        self.statusBar().repaint()
+
+    def begin(self, text: str) -> None:
+        """Start einer Aktion melden (vor der Arbeit)."""
+        self.say(f"▶ {text} …")
+
+    def warn(self, title: str, text: str, *args):
+        """Warnung als Fenster und im Log."""
+        self.say(f"⚠ {title}: {text.splitlines()[0] if text else ''}")
+        return QMessageBox.warning(self, title, text, *args)
+
+    def inform(self, title: str, text: str, *args):
+        self.say(f"ℹ {title}: {text.splitlines()[0] if text else ''}")
+        return QMessageBox.information(self, title, text, *args)
 
     def _update_title(self) -> None:
         docs = self.session.docs
@@ -1271,6 +1298,7 @@ class MainWindow(QMainWindow):
         if old is not None and Path(old) == Path(d) and self.session.docs:
             return
         self._stop_thread()                               # laufendes Erkennen des alten Eingangs beenden
+        self.say(f"Eingangsordner: {d}")
         if not self.run():
             self.session.input_dir = old                  # abgelehnt: alter Eingang bleibt
             self.lbl_input.setText(f"  Eingang: {old or '(nicht gesetzt)'}")
@@ -1311,7 +1339,7 @@ class MainWindow(QMainWindow):
         self.thread = AnalyzeThread(s, pdfs)
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
-        self.thread.status.connect(self.lbl_progress.setText)
+        self.thread.status.connect(self._thread_status)
         self.thread.fileFailed.connect(self._file_failed)
         self.thread.finished.connect(self._run_finished)
         self.thread.start()
@@ -1445,7 +1473,7 @@ class MainWindow(QMainWindow):
         self.thread = AnalyzeThread(s, pdfs)
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
-        self.thread.status.connect(self.lbl_progress.setText)
+        self.thread.status.connect(self._thread_status)
         self.thread.fileFailed.connect(self._file_failed)
         self.thread.finished.connect(self._run_finished)
         self.thread.start()
@@ -1456,6 +1484,7 @@ class MainWindow(QMainWindow):
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
         if self.sender() is not self.thread or self.thread.session is not self.session:
             return                                  # Lauf eines frueheren Profils: verwerfen
+        self.say(f"  {k}/{n} {name}: {len(docs)} Dokument(e)")
         first = len(self.session.docs) == 0
         if self._append_mode and self.session.docs:
             row = self.current()
@@ -1475,6 +1504,10 @@ class MainWindow(QMainWindow):
         if first and self.session.docs:
             self.table.selectRow(0)
         self._update_title()
+
+    def _thread_status(self, text: str) -> None:
+        self.lbl_progress.setText(text)
+        self.say(text)                                   # z. B. 'wird vom Netzlaufwerk geholt'
 
     def _file_failed(self, name: str, err: str) -> None:
         self.say(f"FEHLER {name}: {err}")
@@ -1510,7 +1543,7 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         if not ok:
             self.say(out)
-            QMessageBox.warning(self, "Pakete installieren", "Installation fehlgeschlagen:\n\n" + out[-1500:]
+            self.warn("Pakete installieren", "Installation fehlgeschlagen:\n\n" + out[-1500:]
                                 + "\n\nVon Hand: .venv\\Scripts\\python -m pip install -r requirements.txt")
             return []
         deps.mark_checked()
@@ -1763,6 +1796,7 @@ class MainWindow(QMainWindow):
         if row < 0:
             return
         self.session.set_checked(row, True)
+        self.say(f"Geprüft: {self.session.docs[row].label}")
         self.model.refresh()
         self._update_title()
         nxt = next((i for i in range(row + 1, len(self.session.docs)) if not self.session.docs[i].filed), row)
@@ -1816,6 +1850,9 @@ class MainWindow(QMainWindow):
         if row < 0:
             return
         new = self.session.move(row, row + step)
+        if new != row:
+            self.say(f"Dokument {'nach oben' if step < 0 else 'nach unten'} verschoben: "
+                     f"{self.session.docs[new].label}")
         self._after_move(new)
 
     def move_file(self, step: int) -> None:
@@ -1823,6 +1860,8 @@ class MainWindow(QMainWindow):
         if row < 0:
             return
         new = self.session.move_file(row, step)
+        if new != row:
+            self.say(f"Datei {'nach oben' if step < 0 else 'nach unten'} verschoben")
         self._after_move(new)
 
     def _after_move(self, new: int) -> None:
@@ -1961,6 +2000,7 @@ class MainWindow(QMainWindow):
             return
         self._set_input(key, "")
         self._edited(key)
+        self.say(f"{LABELS.get(key, key)} geleert (Strg+Z = zurück)")
 
     def _fill_services(self, category: str) -> None:
         """Auswahl 'Leistung': die Leistungen der gewaehlten Leistungsart (freie Eingabe bleibt moeglich)."""
@@ -2112,6 +2152,7 @@ class MainWindow(QMainWindow):
                                     "Neueste PDFs je Lieferanten-Ordner (erste Seite):", 5, 1, 50)
         if not ok:
             return {}
+        self.begin(f"Logos aus der Ablage lernen ({n} PDFs je Lieferant)")
         dlg = QProgressDialog("Logos werden gelernt …", "Abbrechen", 0, 100, self)
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.setMinimumDuration(300)
@@ -2139,10 +2180,11 @@ class MainWindow(QMainWindow):
     def test_ki(self) -> None:
         from app.llm.ollama import OllamaUnavailable, list_models
         st = self.session.settings
+        self.begin("KI-Verbindung testen")
         try:
             models = list_models(st)
         except OllamaUnavailable as e:
-            QMessageBox.warning(self, "KI", f"{e}\n\nOllama installieren: https://ollama.com – danach "
+            self.warn("KI", f"{e}\n\nOllama installieren: https://ollama.com – danach "
                                 f"'ollama pull {st.ollama_model}'.")
             return
         lines = [f"Ollama läuft ({len(models)} Modelle installiert)."]
@@ -2153,7 +2195,7 @@ class MainWindow(QMainWindow):
                 lines.append(f"{label} {m}: installiert ✓")
             else:
                 lines.append(f"{label} {m}: fehlt – installieren mit 'ollama pull {m}'")
-        QMessageBox.information(self, "KI", "\n".join(lines))
+        self.inform("KI", "\n".join(lines))
 
     def toggle_ki_examples(self) -> None:
         self._save_setting(ki_beispiele=self.act_ki_examples.isChecked())
@@ -2194,6 +2236,10 @@ class MainWindow(QMainWindow):
         self._open_ki_dialog(row, autostart=False)
 
     def _open_ki_dialog(self, row: int, autostart: bool) -> None:
+        st = self.session.settings
+        models = ", ".join(st.ki_fragen_modelle or [m for m in (st.ollama_vision_model, st.ollama_model) if m][:1])
+        self.begin(f"KI {'fragen' if autostart else 'vergleichen'}: {self.session.docs[row].label}"
+                   + (f" ({models})" if autostart and models else ""))
         dlg = self._make_compare_dialog(row, autostart)
         remember_geometry(dlg, "ki_vergleich")
         uid = self.session.docs[row].uid
@@ -2261,6 +2307,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             self.session.undo_stack.pop()
             return False
+        self.say("Listen gespeichert – Auswahllisten aktualisiert.")
         self.lists_saved()
         return True
 
@@ -2276,6 +2323,7 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes:
                 self.session.undo_stack.pop()
                 return
+            self.begin("Gelerntes zurücksetzen")
             self.say(dlg.run())
         elif res == 2:                                     # Sicherung zurueckgespielt
             self.say(dlg.result_msg)
@@ -2297,15 +2345,49 @@ class MainWindow(QMainWindow):
         if untouched and (not ask or QMessageBox.question(
                 self, "Regeln geändert", f"{untouched} offene Dokumente ohne eigene Korrekturen mit den geänderten "
                 "Regeln neu erkennen?") == QMessageBox.StandardButton.Yes):
-            n = self.session.reanalyze_untouched(checkpoint=False)
+            n, total, stopped = self.reanalyze_with_progress(untouched)
             self.model.refresh()
-            self.say(f"{n} Dokumente mit den geänderten Regeln neu erkannt.")
+            self.say(f"{n} Dokumente mit den geänderten Regeln neu erkannt."
+                     + (f" Abgebrochen – {total - n} unverändert." if stopped else ""))
         row = self.current()
         if row >= 0:
             self.show_doc(row)
         self._update_undo()
         if self._explain is not None and self._explain.isVisible():
             self.explain_current()
+
+    def reanalyze_with_progress(self, total: int) -> tuple[int, int, bool]:
+        """Neu erkennen mit Fortschritt (Balken in der Statuszeile und Fenster mit 'Abbrechen')."""
+        from PySide6.QtWidgets import QProgressDialog
+        self.begin(f"Neu erkennen mit geänderten Regeln: {total} Dokument(e)")
+        dlg = QProgressDialog("Dokumente werden neu erkannt …", "Abbrechen", 0, max(total, 1), self)
+        dlg.setWindowTitle("Neu erkennen")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(400)                      # kurze Laeufe ohne Fenster
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(0)
+        self.progress.show()
+        self.lbl_progress.show()
+        stopped = False
+
+        def step(k: int, n: int, label: str) -> bool:
+            nonlocal stopped
+            dlg.setMaximum(max(n, 1))
+            dlg.setValue(k)
+            dlg.setLabelText(f"{k + 1} von {n}: {label}")
+            self.progress.setRange(0, max(n, 1))
+            self.progress.setValue(k)
+            self.lbl_progress.setText(f"Neu erkennen {k + 1}/{n}")
+            QApplication.processEvents()
+            stopped = dlg.wasCanceled()
+            return not stopped
+        try:
+            n = self.session.reanalyze_untouched(checkpoint=False, progress=step)
+        finally:
+            dlg.close()
+            self.progress.hide()
+            self.lbl_progress.hide()
+        return n, total, stopped
 
     _explain = None
 
@@ -2357,7 +2439,10 @@ class MainWindow(QMainWindow):
     def reanalyze(self) -> None:
         row = self.current()
         if row >= 0:
+            label = self.session.docs[row].label
+            self.begin(f"Neu erkennen: {label}")
             self.session.reanalyze(row)
+            self.say(f"Neu erkannt: {label} (Korrekturen verworfen, Strg+Z holt sie zurück)")
             self.model.refresh()
             self.table.selectRow(row)
             self.show_doc(row)
@@ -2368,6 +2453,7 @@ class MainWindow(QMainWindow):
         if not n:
             self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
             return
+        self.begin(f"Ablegen: {n} Dokument(e)")
         before = {d.uid for d in self.session.docs if d.status == "Fehler"}
         self.session.release_hooks = [self._docs.close]   # Vorschau gibt Dateien frei (Archivieren)
         msgs = self.session.file()
@@ -2411,7 +2497,7 @@ class MainWindow(QMainWindow):
                         "verwalten die Ablage ändern.")
             lines.append(f"• {d.label}\n   Ordner: {folder or d.root or '(keiner)'}\n   Grund: {msg}\n   {hint}")
         more = f"\n… und {len(failed) - 12} weitere" if len(failed) > 12 else ""
-        QMessageBox.warning(self, "Nicht abgelegt",
+        self.warn("Nicht abgelegt",
                             f"{len(failed)} Dokument(e) konnten nicht gespeichert werden:\n\n"
                             + "\n\n".join(lines) + more)
 
@@ -2566,6 +2652,29 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+ICON = Path(__file__).resolve().parent / "assets" / "icon.png"
+APP_ID = "Rechnungs-Sortierer.App"
+
+
+def app_icon():
+    """Symbol der App (Fenster, Taskleiste, Alt+Tab)."""
+    from PySide6.QtGui import QIcon
+    return QIcon(str(ICON)) if ICON.exists() else QIcon()
+
+
+def set_taskbar_identity() -> bool:
+    """Windows: eigene App-Kennung, damit die Taskleiste das App-Symbol zeigt und die Fenster gruppiert -
+    sonst erscheint beim Start mit python.exe das Python-Symbol. Andere Systeme: nichts zu tun."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        return True
+    except Exception:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description="Rechnungs-Sortierer (Oberfläche)")
@@ -2574,7 +2683,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-ocr", action="store_true")
     ap.add_argument("--ohne-start", action="store_true", help="beim Start nicht automatisch erkennen")
     args = ap.parse_args(argv)
+    set_taskbar_identity()                 # vor dem ersten Fenster: eigenes Symbol in der Taskleiste
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Rechnungs-Sortierer")
+    app.setApplicationDisplayName("Rechnungs-Sortierer")
+    app.setWindowIcon(app_icon())
     apply_theme(app)
     _install_error_handler()
     try:

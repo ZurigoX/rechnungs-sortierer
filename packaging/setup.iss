@@ -31,6 +31,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\Rechnungs-Sortierer.exe
+SetupIconFile=icon.ico
 CloseApplications=yes
 
 [Languages]

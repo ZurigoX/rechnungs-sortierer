@@ -70,6 +70,7 @@ def build_nuitka() -> Path:
            "--include-data-dir=app/recognition/standard_historie=app/recognition/standard_historie",
            "--include-data-files=app/recognition/standard_kategorien.json=app/recognition/standard_kategorien.json",
            "--include-data-dir=app/installer=app/installer",
+           "--include-data-dir=app/gui/assets=app/gui/assets",
            "--include-data-files=app/db/schema.sql=app/db/schema.sql",
            "--include-data-files=README.md=README.md",
            "--nofollow-import-to=pytest,tkinter,IPython,matplotlib,numpy,pandas,scipy,pymupdf.layout",
