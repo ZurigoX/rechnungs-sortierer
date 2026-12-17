@@ -199,11 +199,44 @@ class Session:
         return names + ["?"] if len(names) > 1 or not names else names
 
     def known_folders(self) -> list[str]:
+        """Lieferanten fuer die Auswahl: Ordner der Ablagen + eingetragene (lieferanten.json)."""
         out: set[str] = set()
         for r in self.profile.empfaenger:
             if r.ablage:
                 out.update(self.router.known(Path(r.ablage)))
+        out.update(self.router.registered())
         return sorted(out, key=str.casefold)
+
+    def reload_lists(self) -> None:
+        """Listen neu laden (nach 'Listen bearbeiten' oder einem neuen Eintrag)."""
+        from app.storage.naming import FS
+        self.categories = load_categories()
+        self.doctypes = load_doctypes()
+        self.supplier_settings = load_supplier_settings()
+        self.aliases = supplier_aliases(self.supplier_settings)
+        type_folders = sorted({spec.get("ordner") or n for n, spec in self.doctypes.items()})
+        self.router.type_folders, self.router.supplier_settings = type_folders, self.supplier_settings
+        self.router._known.clear()
+        FS.clear()
+        self.replan()
+
+    def reanalyze_untouched(self, checkpoint: bool = True) -> int:
+        """Offene Dokumente ohne eigene Korrekturen mit den aktuellen Regeln neu erkennen. Liefert die Anzahl.
+
+        checkpoint=False: gehoert zur Regel-Aenderung davor (ein Rueckgaengig nimmt beides zurueck).
+        """
+        todo = [i for i, d in enumerate(self.docs) if not d.filed and not d.changed()]
+        if not todo:
+            return 0
+        if checkpoint:
+            self.checkpoint("Neu erkennen (geänderte Regeln)")
+        for i in todo:
+            d = self.docs[i]
+            new = self._doc_from_row(d.parts, self._analyze_parts(d.parts))
+            new.tables, new.uid, new.checked = d.tables, d.uid, d.checked
+            self.docs[i] = new
+        self.replan()
+        return len(todo)
 
     def collect(self, path: str | Path, recursive: bool = False) -> list[Path]:
         path = Path(path)
@@ -471,7 +504,8 @@ class Session:
         return sorted(self.categories, key=str.casefold)
 
     # ------------------------------------------------------------ Rueckgaengig (alle Aktionen)
-    UNDO_FILES = ("gelernt.json", "lieferanten.json", "tabellen_vorlagen.json", "dokumenttypen.json")
+    UNDO_FILES = ("gelernt.json", "lieferanten.json", "tabellen_vorlagen.json", "dokumenttypen.json",
+                  "kategorien.json")
     UNDO_MAX = 100
 
     @staticmethod
@@ -526,9 +560,7 @@ class Session:
                             p.write_text(content, encoding="utf-8")
                 except OSError:
                     pass
-            self.doctypes = load_doctypes()
-            self.supplier_settings = load_supplier_settings()
-            self.aliases = supplier_aliases(self.supplier_settings)
+            self.reload_lists()
         self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
         from app.storage.naming import FS
         FS.clear()
@@ -552,6 +584,16 @@ class Session:
             if add_doctype(value):                     # neuer Typ: dauerhaft in dokumenttypen.json
                 self.learned.append(f"neuer Dokumenttyp '{value.strip()}' angelegt (dokumenttypen.json)")
             self.doctypes = load_doctypes()
+        if key == "Lieferant" and value.strip() and value.strip() not in self.known_folders():
+            from app.lists import add_supplier
+            if add_supplier(value):                    # neuer Lieferant: sofort in der Auswahl
+                self.learned.append(f"neuer Lieferant '{value.strip()}' eingetragen (lieferanten.json)")
+                self.reload_lists()
+        if key == "Leistungsart" and value.strip() and value.strip() not in self.categories:
+            from app.lists import add_category
+            if add_category(value):
+                self.learned.append(f"neue Leistungsart '{value.strip()}' angelegt (kategorien.json)")
+                self.categories = load_categories()
         d.values[key] = value.strip()
         self.replan()
 

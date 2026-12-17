@@ -3368,3 +3368,318 @@ def test_gui_shows_mail_and_office_files(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert [d.label for d in w.session.docs] == labels
     w.close()
+
+
+# ---------- Listen, Erklaerung, Pakete ----------
+def test_new_supplier_appears_in_dropdown_immediately(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(0)
+    w.show_doc(0)
+    cb = w.inputs["Lieferant"]
+    assert cb.findText("Muster Elektro AG") < 0
+    cb.setCurrentText("Muster Elektro AG")
+    w._edited("Lieferant")
+    assert cb.findText("Muster Elektro AG") >= 0 and cb.currentText() == "Muster Elektro AG"
+    assert "Muster Elektro AG" in w.session.known_folders()
+    assert "neuer Lieferant" in w.log.toPlainText()
+    # auch in der Liste (Tabelle) und in einer neuen Sitzung (lieferanten.json)
+    from app.session import Session
+    assert "Muster Elektro AG" in Session(profile="P", use_ocr=False).known_folders()
+    # neue Leistungsart ebenso
+    w.inputs["Leistungsart"].setCurrentText("Elektro-Service")
+    w._edited("Leistungsart")
+    assert w.inputs["Leistungsart"].findText("Elektro-Service") >= 0
+    assert "Elektro-Service" in w.session.category_names()
+    # Rueckgaengig nimmt den Eintrag wieder heraus
+    w.undo()
+    w.undo()
+    assert "Muster Elektro AG" not in w.session.known_folders()
+    w.close()
+
+
+def test_lists_dialog_edit_rename_delete(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app import lists
+    from app.gui.lists_dialog import ListsDialog
+    from app.recognition.category import load_categories
+    from app.recognition.doctype import load_doctypes
+    from app.recognition.learned import load_learned, save_learned
+    from app.cli import main
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    save_learned({"SBB": {"Typ": [{"wenn": "Rechnung", "dann": "Quittung"}], "Betrag": {"label": "Total"}},
+                  "_iban": {"CH9300762011623852957": "SBB"}})
+    st = Settings.load()
+    from app.profiles import load_profiles, save_profile
+    p = load_profiles(st)["P"]
+    p.name_typen = {"Quittung": "{Lieferant}_{Datum}"}
+    save_profile(st, p)
+    st.save()
+    d = ListsDialog([abl])
+    names = [d.sup_list.item(i).data(0x0100) for i in range(d.sup_list.count())]
+    assert names == ["SBB", "Swisscom"]                              # Ordner der Ablage
+    # Lieferant: weitere Namen, Typ-Unterordner, neu, umbenennen
+    d.open_at("lieferanten", "SBB")
+    d.sup_aliases.setPlainText("Schweizerische Bundesbahnen\nsbb.ch")
+    d.sup_sub.setCurrentIndex(1)
+    d._commit_supplier()
+    d.new_supplier("Muster AG")
+    d.rename_supplier("Muster Elektro AG")
+    d.open_at("lieferanten", "SBB")
+    d.rename_supplier("SBB CFF FFS")
+    assert all(r["lieferant"] == "SBB CFF FFS" for r in d.rules)
+    # Dokumenttyp: Stichwoerter, umbenennen (Regeln und Profil-Vorlagen ziehen nach), neu, loeschen
+    d.open_at("typen", "Quittung")
+    d.type_strong.setPlainText("quittung\nkassenzettel")
+    d.rename_type("Beleg")
+    d.new_type("Garantieschein")
+    d.open_at("typen", "Lebenslauf")
+    d.delete_type(confirm=False)
+    # Leistungsart mit Leistungen
+    d.open_at("leistungsarten", "Strom")
+    d.add_service("Solarstrom", "solar, photovoltaik")
+    d.rename_cat("Elektrizität")
+    # Regel aendern
+    d.open_at("regeln")
+    k = next(i for i, r in enumerate(d._rule_rows) if r["art"] == "Beschriftung")
+    d.rule_table.item(k, 4).setText("Total CHF")
+    d.accept()
+    sup = lists.entries(lists.supplier_settings_raw())
+    assert sup["SBB CFF FFS"]["aliase"] == ["Schweizerische Bundesbahnen", "sbb.ch", "SBB"]
+    assert sup["SBB CFF FFS"]["typ_unterordner"] is True and "Muster Elektro AG" in sup and "SBB" not in sup
+    types = load_doctypes()
+    assert "Beleg" in types and "Quittung" not in types and types["Beleg"]["stark"] == ["quittung", "kassenzettel"]
+    assert "Garantieschein" in types and "Lebenslauf" not in types
+    cats = load_categories()
+    assert "Elektrizität" in cats and cats["Elektrizität"]["leistungen"]["Solarstrom"] == ["solar", "photovoltaik"]
+    learned = load_learned()
+    assert learned["SBB CFF FFS"]["Typ"] == [{"wenn": "Rechnung", "dann": "Beleg"}]
+    assert learned["SBB CFF FFS"]["Betrag"] == {"label": "Total CHF"} and "SBB" not in learned
+    assert learned["_iban"]["CH9300762011623852957"] == "SBB CFF FFS"
+    assert load_profiles(Settings.load())["P"].name_typen == {"Beleg": "{Lieferant}_{Datum}"}
+    # Erkennung nutzt den neuen Namen ueber den weiteren Namen
+    from app.session import Session
+    s = Session(profile="P", use_ocr=False)
+    assert "SBB CFF FFS" in s.known_folders() and s.aliases.get("SBB") == "SBB CFF FFS"
+
+
+def test_explain_recognition_and_change_rules(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from app.explain import as_text
+    from app.gui.main import MainWindow
+    from app.recognition.learned import load_learned
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    items = {e.key: e for e in w.explain_items(1)}
+    assert items["Lieferant"].value == "SBB" and items["Lieferant"].target == ("lieferant", "SBB")
+    assert "rechnung" in items["Typ"].reason and items["Typ"].target == ("typ", "Rechnung")
+    assert any(line.startswith("Rechnung:") and "Punkte" in line for line in items["Typ"].details)
+    assert items["Nummer"].value == "2026-002" and "Rechnungsnummer" in items["Nummer"].reason
+    assert items["Betrag"].target == ("beschriftung", "Betrag")
+    assert "Warum:" in w.inputs["Typ"].toolTip()
+    txt = as_text(list(items.values()))
+    assert "Typ: Rechnung" in txt and "%" in txt
+    # Dialog: Beschriftung festlegen -> gelernte Regel -> neu erkennen -> als gelernt markiert
+    w.explain_current()
+    dlg = w._explain
+    assert dlg.isVisible() and dlg.table.rowCount() == len(items)
+    k = [e.key for e in dlg.items].index("Nummer")
+    dlg.table.setCurrentCell(k, 0)
+    assert dlg.btn_label.isEnabled()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Rechnungsnummer", True))
+    assert dlg.set_label()
+    assert load_learned()["SBB"]["Nummer"] == {"label": "Rechnungsnummer"}
+    e = {x.key: x for x in w.explain_items(1)}["Nummer"]
+    assert e.learned and "gelernte Beschriftung" in e.reason              # alle unveraenderten neu erkannt
+    # gelernte Regel wieder loeschen
+    dlg.show_items("x", w.explain_items(1), "SBB")
+    dlg.table.setCurrentCell(k, 0)
+    assert dlg.btn_forget.isEnabled()
+    dlg.forget(confirm=False)
+    assert "Nummer" not in load_learned().get("SBB", {})
+    # Rueckgaengig stellt die Regel wieder her
+    w.undo()
+    assert load_learned()["SBB"]["Nummer"] == {"label": "Rechnungsnummer"}
+    # 'Regel aendern' beim Typ oeffnet die Liste der Dokumenttypen an der richtigen Stelle
+    opened = []
+    monkeypatch.setattr(w, "open_lists", lambda tab, name="": opened.append((tab, name)))
+    dlg.table.setCurrentCell([x.key for x in dlg.items].index("Typ"), 0)
+    dlg.change_rule()
+    assert opened == [("typen", "Rechnung")]
+    w.close()
+
+
+def test_missing_packages_check(tmp_path, monkeypatch):
+    from app import deps
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    req = tmp_path / "requirements.txt"
+    req.write_text("pymupdf\nextract-msg>=0.40\nnichtda-paket\npywin32; sys_platform == \"win32\"\npytest\n")
+    monkeypatch.setattr(deps, "requirements_file", lambda: req)
+    names = deps.requirements()
+    assert "extract-msg" in names and "pytest" in names and ("pywin32" in names) == (deps.sys.platform == "win32")
+    assert deps.missing() == ["nichtda-paket"] if deps.sys.platform != "win32" else "nichtda-paket" in deps.missing()
+    assert deps.needs_check()
+    deps.mark_checked()
+    assert not deps.needs_check()
+    req.write_text("pymupdf\nneu\n")
+    assert deps.needs_check()                                   # requirements.txt geaendert
+    assert deps.package_from_message("Outlook-Mails (.msg) brauchen das Paket extract-msg (pip install "
+                                     "extract-msg)") == "extract-msg"
+    cmd = deps.install_command(["extract-msg"])
+    assert cmd[1:4] == ["-m", "pip", "install"] and cmd[-1] == "extract-msg"
+
+
+def test_gui_offers_install_when_package_missing(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QMessageBox
+    from app import deps, formats
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (src / "Ein schwieriger Satz.msg").write_bytes(b"x")
+    real = formats._parse_msg
+    state = {"installed": False}
+
+    def fake_parse(path):
+        if not state["installed"]:
+            raise formats.FormatProblem("Outlook-Mails (.msg) brauchen das Paket extract-msg (pip install extract-msg)")
+        return formats.MailInfo("Rechnung", "SBB <a@sbb.ch>", "", None, "SBB AG\nRechnung\nRechnungsnummer: M-1\n"
+                                "Herr Markus Zürcher\n" + "Text " * 80, [])
+    monkeypatch.setattr(formats, "_parse_msg", fake_parse)
+    calls = []
+
+    def fake_install(names):
+        calls.append(names)
+        state["installed"] = True
+        return True, "ok"
+    monkeypatch.setattr(deps, "install", fake_install)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    assert calls == [["extract-msg"]]
+    import time
+    end = time.time() + 10
+    while time.time() < end and not any(d.label.endswith(".msg") for d in w.session.docs):
+        app.processEvents()
+        time.sleep(0.05)
+    assert any(d.label == "Ein schwieriger Satz.msg" for d in w.session.docs)   # danach gleich gelesen
+    w.close()
+
+
+def _html_mail(path, html, logo=None, plain=None, attachments=()):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"] = "Sunrise <rechnung@sunrise.ch>"
+    m["To"] = "Markus Zürcher <markus@example.ch>"
+    m["Subject"] = "Ihre Rechnung Dezember"
+    m["Date"] = "Fri, 04 Dec 2026 08:00:00 +0100"
+    if plain is not None:
+        m.set_content(plain)
+        m.add_alternative(html, subtype="html")
+        html_part = m.get_payload()[1]
+    else:
+        m.set_content(html, subtype="html")
+        html_part = m
+    if logo:
+        html_part.add_related(logo, maintype="image", subtype="png", cid="<logo123>")
+    for name, data, mt in attachments:
+        a, b = mt.split("/")
+        m.add_attachment(data, maintype=a, subtype=b, filename=name)
+    path.write_bytes(m.as_bytes())
+
+
+HTML_INVOICE = """<html><head><style>.r{text-align:right} @media (max-width:600px){.x{display:none}}</style>
+<script>alert(1)</script></head><body>
+<table width="680" style="width:680px;border:1px solid #ccc"><tr><td><img src="cid:logo123" width="120" alt="Logo">
+</td><td class="r"><b>Ihre Rechnung</b></td></tr>
+<tr><td>Herr Markus Zürcher</td><td></td></tr>
+<tr><td>Rechnungsnummer</td><td class="r">1664630880</td></tr><tr><td>Rechnungsdatum</td><td class="r">04.12.2026</td></tr>
+<tr><td>Internet, Festnetz und TV</td><td class="r">56.45</td></tr>
+<tr><td><b>Total CHF</b></td><td class="r"><b>56.45</b></td></tr></table>
+<p>Freundliche Grüsse<br>Sunrise GmbH</p><img src="https://track.example.com/pixel.gif" alt=""></body></html>"""
+
+
+def test_html_mail_rendered_and_recognized(tmp_path, monkeypatch):
+    import pymupdf
+    from app import formats
+    from app.pdf.reader import read_pdf
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 240, 60), 0)
+    pix.set_rect(pix.irect, (200, 30, 30))
+    _html_mail(src / "Sunrise.eml", HTML_INVOICE, logo=pix.tobytes("png"), plain="Ihre Rechnung (Textfassung)")
+    info = formats.parse_mail(src / "Sunrise.eml")
+    assert "logo123" in info.inline and info.attachments == []         # eingebettetes Logo ist kein Anhang
+    assert info.html and info.body.startswith("Ihre Rechnung (Textfassung)")
+    prev = formats.preview_pdf(src / "Sunrise.eml")
+    with pymupdf.open(str(prev)) as d:
+        page = d[0]
+        assert len(page.get_images()) == 1                              # Logo ja, Zaehlpixel nein
+        assert page.rect.width > 595                                    # breite Mail: breitere Seite, nichts abgeschnitten
+        assert max(w[2] for w in page.get_text("words")) < page.rect.width - 36
+    text = read_pdf(src / "Sunrise.eml", use_ocr=False)[0].text
+    assert "Betreff: Ihre Rechnung Dezember" in text                    # Ligatur 'ff' aufgeloest
+    import re as _re
+    assert _re.search(r"Rechnungsnummer\s+1664630880", text) and _re.search(r"Total CHF\s+56.45", text)
+    assert "alert" not in text and "max-width" not in text
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    (d,) = s.docs
+    assert d.values["Nummer"] == "1664630880" and d.values["Betrag"] == "56.45"
+    assert d.values["Datum"] == "2026.12.04" and d.target.filename.endswith(".eml")
+
+
+def test_html_only_mail_and_msg_html(tmp_path, monkeypatch):
+    from app import formats
+    from app.pdf.reader import read_pdf
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _html_mail(tmp_path / "nur_html.eml", HTML_INVOICE)              # ohne Textfassung
+    info = formats.parse_mail(tmp_path / "nur_html.eml")
+    assert "Rechnungsnummer" in info.body and "<td" not in info.body
+    import re as _re
+    assert _re.search(r"Total CHF\s+56.45", read_pdf(tmp_path / "nur_html.eml", use_ocr=False)[0].text)
+    # data:-Bild wird angezeigt, kaputtes HTML faellt auf Text zurueck
+    import base64
+    import pymupdf
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), 0)
+    data_img = "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode()
+    arch = pymupdf.Archive()
+    css, body = formats._clean_html(f'<p>A<img src="{data_img}"></p><img src="http://x/y.png" alt="Logo X">', {}, arch)
+    assert "bild1.png" in body and "Logo X" in body and "http" not in body
+    # Outlook .msg mit HTML und eingebettetem Bild (nachgebildet)
+    pytest.importorskip("extract_msg")
+    import extract_msg
+
+    class Att:
+        def __init__(self, name, data, cid=None):
+            self.longFilename, self.data, self.cid = name, data, cid
+
+    class Msg:
+        subject, sender, to, body = "Rechnung", "Swisscom <x@swisscom.ch>", "M", ""
+        htmlBody = HTML_INVOICE.encode()
+        date = None
+        attachments = [Att("image001.png", pix.tobytes("png"), "logo123"), Att("Rechnung.pdf", b"%PDF-1.4 x")]
+
+        def close(self):
+            pass
+    monkeypatch.setattr(extract_msg, "openMsg", lambda p: Msg())
+    (tmp_path / "m.msg").write_bytes(b"x")
+    info = formats.parse_mail(tmp_path / "m.msg")
+    assert list(info.inline) == ["logo123"] and [n for n, _ in info.attachments] == ["Rechnung.pdf"]
+    assert _re.search(r"Rechnungsnummer\s+1664630880", read_pdf(tmp_path / "m.msg", use_ocr=False)[0].text)

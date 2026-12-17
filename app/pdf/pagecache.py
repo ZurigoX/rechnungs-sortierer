@@ -38,7 +38,9 @@ def _key(pdf: Path, settings, use_ocr: bool) -> str | None:
     stamp = file_stamp(pdf)
     if stamp is None:
         return None
-    parts = [VERSION, os.path.normcase(str(Path(pdf).resolve())), *stamp, bool(use_ocr),
+    from app import formats
+    pv = formats.PREVIEW_VERSION if formats.keeps_original(pdf) else 0   # neue Vorschau -> neu lesen
+    parts = [VERSION, pv, os.path.normcase(str(Path(pdf).resolve())), *stamp, bool(use_ocr),
              getattr(settings, "ocr_dpi", 300), getattr(settings, "ocr_languages", ""),
              getattr(settings, "min_text_chars", 30)]
     return hashlib.sha1(json.dumps(parts).encode("utf-8")).hexdigest()

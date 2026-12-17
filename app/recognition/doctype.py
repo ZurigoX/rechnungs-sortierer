@@ -279,6 +279,23 @@ def find_doctype(text: str, doctypes: dict[str, dict] | None = None, first_page:
     types = doctypes if doctypes is not None else load_doctypes()
     first = first_page if first_page is not None else text
     head = "\n".join([l for l in first.splitlines() if l.strip()][:HEAD_LINES])
+    scored = [x for x in score_doctypes(text, types, first) if x[0] >= MIN_SCORE]
+    if not scored:
+        # Brief ohne erkennbaren Typ (Anrede, keine Rechnungsmerkmale) -> Infoschreiben, unsicher
+        if "Infoschreiben" in types and _LETTER.search(head) and not _found(
+                types["Infoschreiben"].get("gegen", []), first):
+            return DocTypeGuess("Infoschreiben", 0.3, ["Brief ohne Typmerkmale"], spec=types["Infoschreiben"])
+        return DocTypeGuess(FALLBACK, 0.2, [], spec=types.get(FALLBACK, {}))
+    best, second = scored[0][0], (scored[1][0] if len(scored) > 1 else 0)
+    conf = round(min(0.95, best / (best + second + 3)), 2)
+    alts = [n for s, n, _ in scored[1:3] if s >= best * 0.5]
+    return DocTypeGuess(scored[0][1], conf, scored[0][2], alts, types[scored[0][1]])
+
+
+def score_doctypes(text: str, types: dict, first_page: str | None = None) -> list[tuple[float, str, list[str]]]:
+    """Punkte aller Typen (absteigend) mit den Treffern - auch fuer 'Erkennung erklaeren'."""
+    first = first_page if first_page is not None else text
+    head = "\n".join([l for l in first.splitlines() if l.strip()][:HEAD_LINES])
 
     def factor(k: str) -> float:
         if _found([k], head):
@@ -303,16 +320,7 @@ def find_doctype(text: str, doctypes: dict[str, dict] | None = None, first_page:
         if name == "Rechnung" and score > 0 and not _has_invoice_signal(text):
             score = 0.0                             # weder Betrag noch Rechnungsnummer: keine Rechnung
             hits.append("kein Betrag/keine Nummer")
-        if score >= MIN_SCORE:
-            scored.append((score, name, hits))
-    if not scored:
-        # Brief ohne erkennbaren Typ (Anrede, keine Rechnungsmerkmale) -> Infoschreiben, unsicher
-        if "Infoschreiben" in types and _LETTER.search(head) and not _found(
-                types["Infoschreiben"].get("gegen", []), first):
-            return DocTypeGuess("Infoschreiben", 0.3, ["Brief ohne Typmerkmale"], spec=types["Infoschreiben"])
-        return DocTypeGuess(FALLBACK, 0.2, [], spec=types.get(FALLBACK, {}))
+        if hits:
+            scored.append((round(score, 1), name, hits))
     scored.sort(key=lambda x: -x[0])
-    best, second = scored[0][0], (scored[1][0] if len(scored) > 1 else 0)
-    conf = round(min(0.95, best / (best + second + 3)), 2)
-    alts = [n for s, n, _ in scored[1:3] if s >= best * 0.5]
-    return DocTypeGuess(scored[0][1], conf, scored[0][2], alts, types[scored[0][1]])
+    return scored

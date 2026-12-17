@@ -177,8 +177,15 @@ class Router:
     def known(self, root: Path | None) -> list[str]:
         k = str(root or "")
         if k not in self._known:
-            self._known[k] = list_supplier_folders(root)
+            names = list_supplier_folders(root)
+            seen = {n.casefold() for n in names}
+            # eingetragene Lieferanten ohne Ordner werden ebenfalls erkannt (Ordner entsteht beim Ablegen)
+            self._known[k] = names + [n for n in self.registered() if n.casefold() not in seen]
         return self._known[k]
+
+    def registered(self) -> list[str]:
+        """Lieferanten aus lieferanten.json (auch ohne Ordner in der Ablage)."""
+        return [k for k in self.supplier_settings if k != "Beispiel Lieferant"]
 
     def roots(self) -> list[Path]:
         out = [Path(r.ablage) for r in self.profile.empfaenger if r.ablage]

@@ -38,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.5` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.6` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -240,12 +240,36 @@ Rueckgaengig, korrigieren, erneut ablegen.
 - Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
   ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
 
+## Listen bearbeiten und Erkennung erklaeren
+**Menue Listen**: Masken fuer alles, was in den Auswahlfeldern steht:
+- *Lieferanten*: alle Ordner der Ablagen plus eingetragene Lieferanten (📁 = Ordner vorhanden); je
+  Lieferant weitere Namen/Webadressen (Alias) und Typ-Unterordner (automatisch/ja/nein). Neu, Umbenennen
+  (der alte Name wird weiterer Name, gelernte Regeln und Tabellen-Vorlagen ziehen mit), Loeschen.
+  Ordner in der Ablage werden nie umbenannt oder geloescht.
+- *Dokumenttypen*: Stichwoerter (stark/schwach/gegen), Vorrang, Ordnername, ob Leistung bestimmt wird.
+- *Leistungsarten und Leistungen*: Lieferanten, Stichwoerter, genauere Leistungen mit ihren Stichwoertern.
+- *Gelernte Regeln*: alles aus *Korrekturen lernen* (wenn/dann, Beschriftungen, IBAN) ansehen, aendern,
+  loeschen.
+Nach dem Speichern bietet die App an, offene Dokumente ohne eigene Korrekturen neu zu erkennen;
+*Rueckgaengig* nimmt die Aenderung zurueck. Wer im Feld *Lieferant* oder *Leistungsart* einen neuen Namen
+eintippt, legt ihn gleich an - er steht sofort in der Auswahl.
+
+**Warum? – Erkennung erklaeren** (Knopf unter *Korrekturen lernen*, Strg+I, auch als Tooltip der Felder):
+je Feld Wert, Sicherheit und die Regel dahinter (Briefkopf, Stichwoerter mit Punkte-Rangliste aller Typen
+und Leistungsarten, Beschriftung wie "steht bei «Rechnungsnummer»", gelernte Regel). *Regel aendern*
+oeffnet die passende Liste an der richtigen Stelle; *Beschriftung festlegen* merkt fuer diesen Lieferanten,
+hinter welchem Text Nummer/Datum/Betrag stehen; *Gelernte Regel loeschen*. Das Fenster bleibt offen und
+folgt dem gewaehlten Dokument.
+
+Pakete: Fehlt nach einem Update ein Paket (z. B. extract-msg fuer .msg), fragt die App beim Start bzw.
+nach dem Erkennen *Jetzt installieren?* und liest die betroffenen Dateien danach gleich.
+
 ## Andere Dateitypen (Mail, Office, Text, Bild)
 Ausser PDFs werden im Eingang auch erkannt und abgelegt:
 
 | Typ | Endungen | Vorschau / Erkennung |
 |---|---|---|
-| E-Mail | .eml, .msg (Outlook) | Kopf (Von, An, Datum, Betreff) und Mailtext; **Anhaenge werden einzeln erkannt** |
+| E-Mail | .eml, .msg (Outlook) | Kopf (Von, An, Datum, Betreff) und Mailtext; HTML-Mails wie im Mailprogramm (Tabellen, Formatierung, eingebettete Bilder; Bilder aus dem Internet werden nicht geladen); **Anhaenge werden einzeln erkannt** |
 | Office | .docx .docm .xlsx .xlsm .pptx .odt .ods .odp .doc .xls .ppt | mit Microsoft Office originalgetreu (Word/Excel/PowerPoint, unsichtbar, nur lesend); ohne Office der Text der Datei (alte .doc/.ppt brauchen Office) |
 | Text | .txt .csv .md .rtf .html .htm .log .tsv | Text als Seiten |
 | Bild | .jpg .png .tif .bmp .gif .webp .heic | Texterkennung wie bei Scans (.heic braucht pillow-heif) |

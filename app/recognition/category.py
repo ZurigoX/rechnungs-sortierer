@@ -400,6 +400,18 @@ def find_category(text: str, supplier: str = "",
     first_page: Stichwoerter, die nur auf Folgeseiten stehen (AGB, Beilagen), zaehlen 0.4-fach.
     """
     cats = categories if categories is not None else load_categories()
+    scored = [x for x in score_categories(text, supplier, cats, first_page) if x[0] >= MIN_SCORE]
+    if not scored:
+        return None
+    best, second = scored[0][0], (scored[1][0] if len(scored) > 1 else 0)
+    conf = round(min(0.95, best / (best + second + 3)), 2)
+    alts = [n for s, n, _ in scored[1:3] if s >= best * 0.5]
+    return CategoryGuess(scored[0][1], conf, scored[0][2], alts)
+
+
+def score_categories(text: str, supplier: str, cats: dict,
+                     first_page: str | None = None) -> list[tuple[float, str, list[str]]]:
+    """Punkte aller Leistungsarten (absteigend) mit Treffern - auch fuer 'Erkennung erklaeren'."""
     first = first_page if first_page is not None else text
 
     def w(k: str) -> float:
@@ -427,12 +439,7 @@ def find_category(text: str, supplier: str = "",
         for k in _found(spec.get("gegen", []), text):
             score -= W_AGAINST * w(k)
             hits.append(f"gegen:{k}")
-        if score >= MIN_SCORE:
-            scored.append((score, name, hits))
-    if not scored:
-        return None
+        if hits:
+            scored.append((round(score, 1), name, hits))
     scored.sort(key=lambda x: -x[0])
-    best, second = scored[0][0], (scored[1][0] if len(scored) > 1 else 0)
-    conf = round(min(0.95, best / (best + second + 3)), 2)
-    alts = [n for s, n, _ in scored[1:3] if s >= best * 0.5]
-    return CategoryGuess(scored[0][1], conf, scored[0][2], alts)
+    return scored

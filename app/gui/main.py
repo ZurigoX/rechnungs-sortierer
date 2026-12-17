@@ -264,7 +264,8 @@ class MainWindow(QMainWindow):
         self.resize(1500, 900)
         self.use_ocr, self.ablage = use_ocr, ablage
         self.thread: AnalyzeThread | None = None
-        self._old_threads: list[AnalyzeThread] = []   # abgebrochene Laeufe, die noch eine Seite beenden
+        self._old_threads: list[AnalyzeThread] = []
+        self._missing_pkgs: set[str] = set()          # beim Erkennen fehlende Pakete (Nachinstallieren)   # abgebrochene Laeufe, die noch eine Seite beenden
         self.page_index = 0                     # Seite innerhalb des aktuellen Dokuments
         self._gp: list[tuple[int, int]] = []    # Vorschau: globale Seite -> (Dokument, Seite im Dokument)
         self._start: list[int] = []             # erste globale Seite je Dokument
@@ -326,6 +327,17 @@ class MainWindow(QMainWindow):
         self._build_menu(m_file)
         m_file.addSeparator()
         m_file.addAction("Beenden", self.close)
+        m_lists = mb.addMenu("&Listen")
+        m_lists.setToolTipsVisible(True)
+        for label, tab, tip in (("Lieferanten…", "lieferanten", "Namen, weitere Namen/Webadressen, Typ-Unterordner"),
+                                ("Dokumenttypen…", "typen", "Typen mit ihren Stichwörtern und Ordnernamen"),
+                                ("Leistungsarten und Leistungen…", "leistungsarten",
+                                 "Leistungsarten mit Stichwörtern und genaueren Leistungen"),
+                                ("Gelernte Regeln…", "regeln", "Was aus 'Korrekturen lernen' gemerkt wurde")):
+            a = m_lists.addAction(label, lambda t=tab: self.open_lists(t))
+            a.setToolTip(tip)
+        m_lists.addSeparator()
+        m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
         m_help = mb.addMenu("&Hilfe")
         self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
         self.lbl_version = QLabel(f"  Version {VERSION}  ")
@@ -461,7 +473,9 @@ class MainWindow(QMainWindow):
         self.btn_learn = QPushButton("Korrekturen lernen")
         self.btn_learn.setToolTip("Geänderte Felder merken: beim nächsten Erkennen (auch 'Neu erkennen') "
                                   "kommen sie für diesen Lieferanten von selbst")
-        for b in (self.btn_ok, self.btn_learn, self.btn_again):
+        self.btn_why = QPushButton("Warum? – Erkennung erklären  (Strg+I)")
+        self.btn_why.setToolTip("Welche Regel hat zu welchem Wert geführt – und wo man sie ändert")
+        for b in (self.btn_ok, self.btn_learn, self.btn_again, self.btn_why):
             form.addRow(b)
 
         self.positions = PositionsPanel(self.session.settings, self.use_ocr,
@@ -579,6 +593,8 @@ class MainWindow(QMainWindow):
         self.btn_copy_all.clicked.connect(self.copy_all_positions)
         self.btn_edit_pos.clicked.connect(lambda: self.tabs.setCurrentWidget(self.pos_tab))
         self.btn_learn.clicked.connect(self.learn_corrections)
+        self.btn_why.clicked.connect(self.explain_current)
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=self.explain_current)
         self.preloader.done.connect(self._preloaded)
         self.positions.tableChanged.connect(self._sync_table_overlay)
         self.positions.modeChanged.connect(self.view.set_mode)
@@ -787,6 +803,7 @@ class MainWindow(QMainWindow):
         self._refresh_summary()
 
     def _list_edited(self, row: int) -> None:
+        self._say_learned()
         self._update_title()
         if row == self.current():
             self.show_doc(row)
@@ -1138,7 +1155,7 @@ class MainWindow(QMainWindow):
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
         self.thread.status.connect(self.lbl_progress.setText)
-        self.thread.fileFailed.connect(lambda name, err: self.say(f"FEHLER {name}: {err}"))
+        self.thread.fileFailed.connect(self._file_failed)
         self.thread.finished.connect(self._run_finished)
         self.thread.start()
         if wait:                       # fuer Tests: synchron
@@ -1272,7 +1289,7 @@ class MainWindow(QMainWindow):
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
         self.thread.status.connect(self.lbl_progress.setText)
-        self.thread.fileFailed.connect(lambda name, err: self.say(f"FEHLER {name}: {err}"))
+        self.thread.fileFailed.connect(self._file_failed)
         self.thread.finished.connect(self._run_finished)
         self.thread.start()
         if wait:
@@ -1302,6 +1319,47 @@ class MainWindow(QMainWindow):
             self.table.selectRow(0)
         self._update_title()
 
+    def _file_failed(self, name: str, err: str) -> None:
+        self.say(f"FEHLER {name}: {err}")
+        from app.deps import package_from_message
+        pkg = package_from_message(err)
+        if pkg:
+            self._missing_pkgs.add(pkg)
+
+    def check_packages(self, startup: bool = True) -> list[str]:
+        """Fehlende Python-Pakete (z. B. nach einem Update) anbieten zu installieren. Liefert installierte."""
+        from app import deps
+        if startup and not deps.needs_check():
+            return []
+        miss = deps.missing()
+        if not miss:
+            deps.mark_checked()
+            return []
+        return self.install_packages(miss)
+
+    def install_packages(self, names: list[str], ask: bool = True) -> list[str]:
+        from app import deps
+        if ask and QMessageBox.question(
+                self, "Pakete installieren",
+                "Für einige Dateitypen fehlen Python-Pakete:\n  " + ", ".join(names)
+                + "\n\nJetzt installieren? (braucht Internet, dauert etwa eine Minute)") \
+                != QMessageBox.StandardButton.Yes:
+            return []
+        self.say("Installiere " + ", ".join(names) + " …")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok, out = deps.install(names)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            self.say(out)
+            QMessageBox.warning(self, "Pakete installieren", "Installation fehlgeschlagen:\n\n" + out[-1500:]
+                                + "\n\nVon Hand: .venv\\Scripts\\python -m pip install -r requirements.txt")
+            return []
+        deps.mark_checked()
+        self.say("Installiert: " + ", ".join(names))
+        return names
+
     def _run_finished(self) -> None:
         if self.sender() is not None and self.sender() is not self.thread:
             return
@@ -1313,6 +1371,10 @@ class MainWindow(QMainWindow):
         self.lbl_progress.hide()
         self.act_run.setText("Erkennen")
         self.save_state()
+        if self._missing_pkgs:                       # z. B. .msg ohne extract-msg: nachinstallieren anbieten
+            pkgs, self._missing_pkgs = sorted(self._missing_pkgs), set()
+            if self.install_packages(pkgs):
+                QTimer.singleShot(300, lambda: self.check_new(force=True))   # betroffene Dateien jetzt lesen
         n = len(self.session.docs)
         unsure = sum(1 for d in self.session.docs if d.unsure())
         self.say(f"Fertig: {n} Dokumente, davon {unsure} mit gelb markierten Feldern zum Prüfen.")
@@ -1336,6 +1398,10 @@ class MainWindow(QMainWindow):
             self.positions.load(None, 1, "")
             return
         d = self.session.docs[row]
+        try:
+            why = {e.key: e.reason for e in self.explain_items(row)}
+        except Exception:                            # Erklaerung ist nur Zusatz
+            why = {}
         for key, w in self.inputs.items():
             val = d.values.get(key, "")
             if isinstance(w, QComboBox):
@@ -1348,7 +1414,10 @@ class MainWindow(QMainWindow):
             self.pick_buttons[key].setEnabled(not d.filed)
             unsure = key in d.unsure()
             w.setStyleSheet("background: #fff4c2; color: #000" if unsure else "")
-            w.setToolTip(self._alternatives(d, key))
+            tip = self._alternatives(d, key)
+            if why.get(key):
+                tip = f"Warum: {why[key]}  (Strg+I: Details und Regel ändern)" + ("\n" + tip if tip else "")
+            w.setToolTip(tip)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
@@ -1359,6 +1428,10 @@ class MainWindow(QMainWindow):
         self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed
                                   and not orig and not prev_orig)
         self._schedule_preload(row)
+        if self._explain is not None and self._explain.isVisible():
+            d0 = self.session.docs[row]
+            self._explain.show_items(f"Dokument {row + 1}: {d0.label}", self.explain_items(row),
+                                     d0.values.get("Lieferant", ""))
         if len(self._start) != len(self.session.docs):
             self.rebuild_preview()
         if self._syncing:                        # Auswahl folgt dem Scrollen: Vorschau bleibt, wo sie ist
@@ -1496,6 +1569,7 @@ class MainWindow(QMainWindow):
         if d.values.get(key, "") == val.strip():
             return
         self.session.set_value(row, key, val)
+        self._say_learned()                              # z. B. neuer Lieferant: sofort in der Auswahl
         self._update_undo()
         self.btn_learn.setEnabled(bool(d.changed()))
         self.model.refresh()
@@ -1617,6 +1691,97 @@ class MainWindow(QMainWindow):
             b = m.addAction("⤒ Dieses Dokument an das vorherige anhängen", lambda: self.merge_doc(row))
             b.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
         m.exec(gpos)
+
+    # ------------------------------------------------------------ Listen und Erklaerung
+    def _refresh_choices(self) -> None:
+        """Auswahllisten neu fuellen, angezeigte Werte bleiben (z. B. nach neuem Lieferanten)."""
+        s = self.session
+        for key, items in (("Empfaenger", s.recipients()), ("Lieferant", s.known_folders()),
+                           ("Typ", s.doctype_names()), ("Leistungsart", [""] + s.category_names())):
+            cb: QComboBox = self.inputs[key]
+            cur = cb.currentText()
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItems(items)
+            if cur and cb.findText(cur) < 0:
+                cb.addItem(cur)
+            cb.setCurrentText(cur)
+            cb.blockSignals(False)
+
+    def _say_learned(self) -> None:
+        for line in self.session.learned:
+            self.say(line)
+        if self.session.learned:
+            self._refresh_choices()
+        self.session.learned.clear()
+
+    def open_lists(self, tab: str = "lieferanten", name: str = "") -> bool:
+        from app.gui.lists_dialog import ListsDialog
+        roots = [Path(r.ablage) for r in self.session.profile.empfaenger if r.ablage]
+        dlg = ListsDialog(roots, parent=self)
+        dlg.open_at(tab, name)
+        self.session.checkpoint("Listen bearbeiten")     # Stand davor: Rueckgaengig moeglich
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            self.session.undo_stack.pop()
+            return False
+        self.lists_saved()
+        return True
+
+    def lists_saved(self, ask: bool = True) -> None:
+        """Nach geaenderten Listen/Regeln: neu laden, Auswahl aktualisieren, Neu-Erkennen anbieten."""
+        self.session.reload_lists()
+        self._refresh_choices()
+        self.model.refresh()
+        untouched = sum(1 for d in self.session.docs if not d.filed and not d.changed())
+        if untouched and (not ask or QMessageBox.question(
+                self, "Regeln geändert", f"{untouched} offene Dokumente ohne eigene Korrekturen mit den geänderten "
+                "Regeln neu erkennen?") == QMessageBox.StandardButton.Yes):
+            n = self.session.reanalyze_untouched(checkpoint=False)
+            self.model.refresh()
+            self.say(f"{n} Dokumente mit den geänderten Regeln neu erkannt.")
+        row = self.current()
+        if row >= 0:
+            self.show_doc(row)
+        self._update_undo()
+        if self._explain is not None and self._explain.isVisible():
+            self.explain_current()
+
+    _explain = None
+
+    def explain_items(self, row: int):
+        from app.explain import explain
+        d = self.session.docs[row]
+        return explain(d.row, d.values, d.detected, self.session.doctypes, self.session.categories)
+
+    def explain_current(self) -> None:
+        from app.gui.explain_dialog import ExplainDialog
+        row = self.current()
+        if row < 0:
+            return
+        if self._explain is None:
+            self._explain = ExplainDialog(self)
+            self._explain.openList.connect(lambda tab, name: self.open_lists(tab, name))
+            self._explain.openProfiles.connect(self.manage_profiles)
+            self._explain.aboutToChange.connect(lambda label: self.session.checkpoint(label))
+            self._explain.rulesChanged.connect(lambda: self.lists_saved())
+            self._explain.reanalyze.connect(self._explain_reanalyze)
+        d = self.session.docs[row]
+        self._explain.show_items(f"Dokument {row + 1}: {d.label}", self.explain_items(row),
+                                 d.values.get("Lieferant", ""))
+        self._explain.show()
+        self._explain.raise_()
+
+    def _explain_reanalyze(self) -> None:
+        row = self.current()
+        if row < 0:
+            return
+        d = self.session.docs[row]
+        if d.changed() and QMessageBox.question(
+                self, "Neu erkennen", "Eigene Korrekturen dieses Dokuments gehen verloren (Rückgängig möglich). "
+                "Weiter?") != QMessageBox.StandardButton.Yes:
+            return
+        self.reanalyze()
+        self.explain_current()
 
     def learn_corrections(self) -> None:
         row = self.current()
@@ -1845,6 +2010,7 @@ def main(argv: list[str] | None = None) -> int:
         QMessageBox.critical(None, "Profil", f"Profil '{args.profil or Settings.load().aktives_profil}' gibt es nicht.")
         return 2
     w.show()
+    w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:
         w.autostart()
     return app.exec()

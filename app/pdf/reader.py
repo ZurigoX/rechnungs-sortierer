@@ -62,12 +62,18 @@ def unreadable_share(text: str) -> float:
     return bad / len(vis)
 
 
+_LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
+                            "\ufb05": "st", "\ufb06": "st"})
+
+
 def page_words_decoded(page) -> list[tuple]:
     """Woerter wie page.get_text('words'), privater Zeichenbereich entschluesselt und an (neuen) Leerzeichen
     in einzelne Woerter geteilt (die x-Lage wird anteilig aufgeteilt)."""
     out = []
     for w in page.get_text("words"):
         t = decode_pua(w[4])
+        if any("\ufb00" <= c <= "\ufb06" for c in t):   # Ligaturen (ff, fi, fl ...) als einzelne Buchstaben
+            t = t.translate(_LIGATURES)
         if t == w[4] or " " not in t.strip():
             out.append((*w[:4], t.strip() or t, *w[5:]))
             continue

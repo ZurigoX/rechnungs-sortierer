@@ -37,7 +37,7 @@ OFFICE = WORD | EXCEL | POWERPOINT
 TEXT = {".txt", ".csv", ".md", ".rtf", ".html", ".htm", ".log", ".tsv"}
 IMAGE = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif"}
 SUPPORTED = PDF | MAIL | OFFICE | TEXT | IMAGE
-PREVIEW_VERSION = 1
+PREVIEW_VERSION = 2
 
 
 class FormatProblem(RuntimeError):
@@ -104,7 +104,9 @@ def preview_pdf(path: str | Path) -> Path:
     elif k == "text":
         _text_pdf(read_text_file(path), path.name, tmp)
     elif k == "mail":
-        _text_pdf(parse_mail(path).as_text(), path.name, tmp)
+        info = parse_mail(path)
+        if not (info.html and _html_mail_pdf(info, path.name, tmp)):
+            _text_pdf(info.as_text(), path.name, tmp)
     elif k == "office":
         _office_pdf(path, tmp)
     os.replace(tmp, target)
@@ -454,6 +456,8 @@ class MailInfo:
     date: datetime | None = None
     body: str = ""
     attachments: list = field(default_factory=list)     # [(Dateiname, bytes)]
+    html: str = ""                                       # HTML-Fassung des Mailtexts (fuer die Vorschau)
+    inline: dict = field(default_factory=dict)           # Content-ID -> (bytes, Dateiendung) fuer cid:-Bilder
 
     def header_text(self) -> str:
         d = self.date.strftime("%d.%m.%Y %H:%M") if self.date else ""
@@ -484,11 +488,31 @@ def _parse_eml(raw: bytes) -> MailInfo:
         info.date = parsedate_to_datetime(msg["date"]) if msg.get("date") else None
     except (TypeError, ValueError):
         info.date = None
-    body = msg.get_body(preferencelist=("plain", "html"))
-    if body is not None:
-        text = body.get_content()
-        info.body = html_to_text(text) if body.get_content_type() == "text/html" else text
+    plain = msg.get_body(preferencelist=("plain",))
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        try:
+            info.html = html_part.get_content()
+        except (LookupError, ValueError):
+            info.html = decode_bytes(html_part.get_payload(decode=True) or b"")
+    if plain is not None:
+        try:
+            info.body = plain.get_content()
+        except (LookupError, ValueError):
+            info.body = decode_bytes(plain.get_payload(decode=True) or b"")
+    if not info.body.strip() and info.html:
+        info.body = html_to_text(info.html)
+    referenced = _cids(info.html)
+    for part in msg.walk():                         # eingebettete Bilder (cid:) fuer die Vorschau
+        cid = (part.get("Content-ID") or "").strip().strip("<>")
+        if cid and part.get_content_maintype() == "image":
+            data = part.get_payload(decode=True)
+            if data:
+                info.inline[cid] = (data, part.get_content_subtype() or "png")
     for part in msg.iter_attachments():
+        cid = (part.get("Content-ID") or "").strip().strip("<>")
+        if cid and cid in referenced:
+            continue                                # Bild im Mailtext, kein eigener Anhang
         name = part.get_filename()
         if part.get_content_type() == "message/rfc822" and not name:
             name = "Weitergeleitet.eml"
@@ -516,13 +540,23 @@ def _parse_msg(path: Path) -> MailInfo:
         except Exception:
             info.date = None
         body = m.body or ""
-        if not body.strip() and getattr(m, "htmlBody", None):
-            hb = m.htmlBody
-            body = html_to_text(hb.decode("utf-8", "replace") if isinstance(hb, bytes) else hb)
+        try:
+            hb = m.htmlBody                          # auch aus RTF eingebettetes HTML (Outlook)
+        except Exception:
+            hb = None
+        if hb:
+            info.html = hb.decode("utf-8", "replace") if isinstance(hb, bytes) else str(hb)
+        if not body.strip() and info.html:
+            body = html_to_text(info.html)
         info.body = body
+        referenced = _cids(info.html)
         for a in m.attachments:
             name = getattr(a, "longFilename", None) or getattr(a, "shortFilename", None) or getattr(a, "name", None)
             data = getattr(a, "data", None)
+            cid = str(getattr(a, "cid", None) or getattr(a, "contentId", None) or "").strip("<>")
+            if cid and cid in referenced and isinstance(data, (bytes, bytearray)):
+                info.inline[cid] = (bytes(data), (Path(name).suffix.lstrip(".") if name else "") or "png")
+                continue
             if hasattr(data, "exportBytes"):                   # angehaengte Mail
                 try:
                     data = data.exportBytes()
@@ -534,6 +568,124 @@ def _parse_msg(path: Path) -> MailInfo:
         return info
     finally:
         m.close()
+
+
+def _cids(html_text: str) -> set[str]:
+    return {m.strip() for m in re.findall(r"cid:([^\"'\s>)]+)", html_text or "", re.I)}
+
+
+_DROP_BLOCKS = re.compile(r"<(script|head|title|iframe|object|embed|form|noscript|svg)\b.*?</\1\s*>", re.I | re.S)
+_DROP_TAGS = re.compile(r"<(link|meta|base|input|button|select|textarea)\b[^>]*>", re.I)
+_CSS_AT = re.compile(r"@(media|import|font-face|supports|keyframes)[^{;]*(\{(?:[^{}]|\{[^{}]*\})*\}|;)", re.I)
+_IMG = re.compile(r"<img\b[^>]*>", re.I)
+
+
+def _clean_html(html_text: str, inline: dict, archive) -> str:
+    """HTML fuer die Vorschau: ohne Skripte/Formulare, ohne Bilder aus dem Internet (Datenschutz,
+    Zaehlpixel); eingebettete Bilder (cid:, data:) werden angezeigt."""
+    import base64
+    styles = "\n".join(re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html_text, re.I | re.S))
+    t = _DROP_BLOCKS.sub("", html_text)
+    t = re.sub(r"<style\b[^>]*>.*?</style\s*>", "", t, flags=re.I | re.S)
+    t = _DROP_TAGS.sub("", t)
+    t = re.sub(r"\sbackground\s*=\s*([\"']).*?\1", "", t, flags=re.I)
+    t = re.sub(r"url\([^)]*\)", "none", t, flags=re.I)
+    counter = [0]
+
+    def img(m):
+        tag = m.group(0)
+        src = re.search(r"\ssrc\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+        alt = re.search(r"\salt\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+        name = None
+        if src:
+            v = html.unescape(src.group(2).strip())
+            if v.lower().startswith("cid:") and v[4:] in inline:
+                data, ext = inline[v[4:]]
+                counter[0] += 1
+                name = f"bild{counter[0]}.{re.sub(r'[^a-z0-9]', '', ext.lower()) or 'png'}"
+                archive.add(data, name)
+            elif v.lower().startswith("data:image/") and ";base64," in v:
+                try:
+                    data = base64.b64decode(v.split(",", 1)[1])
+                    counter[0] += 1
+                    name = f"bild{counter[0]}.{v[11:v.index(';')].split('+')[0] or 'png'}"
+                    archive.add(data, name)
+                except (ValueError, TypeError):
+                    name = None
+        if not name:                                 # Bild aus dem Internet: nicht laden
+            return html.escape(alt.group(2)) if alt and alt.group(2).strip() else ""
+        rest = re.sub(r"\ssrc\s*=\s*([\"']).*?\1", "", tag[4:], flags=re.I | re.S)
+        return f'<img src="{name}"{rest}'.replace("/>", ">")
+    t = _IMG.sub(img, t)
+    m = re.search(r"<body\b[^>]*>(.*)</body\s*>", t, re.I | re.S)
+    body = m.group(1) if m else re.sub(r"</?html\b[^>]*>", "", t, flags=re.I)
+    css = _CSS_AT.sub("", styles)
+    return f"<style>{css}</style>" if css.strip() else "", body
+
+
+def _mail_header_html(info: "MailInfo", title: str) -> str:
+    d = info.date.strftime("%d.%m.%Y %H:%M") if info.date else ""
+    rows = [("Von", info.sender), ("An", info.to), ("Datum", d), ("Betreff", info.subject)]
+    if info.attachments:
+        rows.append(("Anhänge", ", ".join(n for n, _ in info.attachments)))
+    cells = "".join(f"<tr><td style='color:#555;padding-right:8px'>{k}:</td><td>{html.escape(v or '')}</td></tr>"
+                    for k, v in rows)
+    return (f"<div style='font-family:sans-serif;font-size:9pt;background:#eef2f7;padding:6px;margin-bottom:10px'>"
+            f"<div style='color:#666;font-size:8pt'>{html.escape(title)}</div><table>{cells}</table></div>")
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def _html_mail_pdf(info: "MailInfo", title: str, out: Path) -> bool:
+    """HTML-Mail wie im Mailprogramm darstellen (Tabellen, Fettschrift, eingebettete Bilder).
+
+    Breite Mails (Newsletter-Layout 600-800 px) bekommen breitere Seiten, damit nichts abgeschnitten wird.
+    Liefert False, wenn die Darstellung nicht gelingt (dann Text-Vorschau).
+    """
+    try:
+        expected = set(_words(html_to_text(info.html)))
+        best = None
+        for width in (595, 760, 960, 1240):
+            archive = pymupdf.Archive()
+            css, body = _clean_html(info.html, info.inline, archive)
+            doc_html = f"{css}{_mail_header_html(info, title)}<div>{body}</div>"
+            tmp = out.with_suffix(f".{width}.pdf")
+            story = pymupdf.Story(html=doc_html, archive=archive)
+            writer = pymupdf.DocumentWriter(str(tmp))
+            rect = pymupdf.Rect(0, 0, width, width * 1.414)
+            where = rect + (36, 36, -36, -36)
+            more, pages = True, 0
+            while more and pages < 200:
+                dev = writer.begin_page(rect)
+                more, _ = story.place(where)
+                story.draw(dev)
+                writer.end_page()
+                pages += 1
+            writer.close()
+            with pymupdf.open(str(tmp)) as d:
+                got = set(_words(" ".join(p.get_text() for p in d)))
+                right = max((w[2] for p in d for w in p.get_text("words")), default=0)
+            share = len(expected & got) / max(len(expected), 1)
+            if right > width - 40:                     # Text reicht bis an den Rand: evtl. abgeschnitten
+                share -= 0.05
+            if best is None or share > best[0]:
+                if best:
+                    best[1].unlink(missing_ok=True)
+                best = (share, tmp)
+            else:
+                tmp.unlink(missing_ok=True)
+            if share >= 0.97:                          # alles sichtbar
+                break
+        if best is None or best[0] < 0.6:
+            if best:
+                best[1].unlink(missing_ok=True)
+            return False
+        os.replace(best[1], out)
+        return True
+    except Exception:
+        return False
 
 
 _SMALL_IMAGE = 15_000          # kleinere Bilder in Mails sind meist Logos/Signaturen
