@@ -65,7 +65,10 @@ def _file_cells(pdf: Path) -> dict:
 
 
 def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
-    """Alle PDFs eines Ordners (sortiert). Ordner mit '_' oder '.' am Anfang werden uebersprungen."""
+    """Alle verarbeitbaren Dateien eines Ordners (PDF, Mail, Office, Text, Bild; sortiert).
+
+    Ordner mit '_' oder '.' am Anfang werden uebersprungen."""
+    from app.formats import is_supported
     if path.is_file():
         return [path]
     if not path.is_dir():
@@ -76,7 +79,7 @@ def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
         rel = f.relative_to(path).parts
         if any(p.startswith(("_", ".")) for p in rel[:-1]):
             continue
-        if f.is_file() and f.suffix.lower() == ".pdf" and not f.name.startswith("~$"):
+        if f.is_file() and is_supported(f):
             out.append(f)
     return sorted(out, key=lambda p: str(p).lower())
 
@@ -213,7 +216,7 @@ class Router:
 
 
 def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Route | None = None,
-            reserve: bool = True):
+            reserve: bool = True, ext: str = ".pdf"):
     sup, f, svc, cat, dt = r["supplier"], r["fields"], r["service"], r["category"], r["doctype"]
     if sup:
         supplier = sup.folder or supplier_folder_name(sup.name, settings.rechtsform_entfernen)
@@ -228,6 +231,7 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
         amount=f["Betrag"].value if "Betrag" in f else "", currency=f["Waehrung"].value if "Waehrung" in f else "",
         recipient=r.get("recipient") or "")
     t = make_target(values, settings, dt.spec, doctype=dt.name)
+    t.ext = ext                                   # Originale (Mail, Office, Bild) behalten ihre Endung
     r["root"] = route.root if route else None
     if not sup and route and route.unknown_root:
         # eigener Ordner fuer unbekannte Dokumente: direkt hinein, ohne Lieferant/Typ-Unterordner
@@ -249,15 +253,21 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
     aliases = aliases if aliases is not None else supplier_aliases(load_supplier_settings())
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
     rows = []
-    for i, seg in enumerate(propose_segments(pages, settings.eigene_namen), 1):
+    from app.formats import keeps_original
+    from app.pdf.splitter import Segment
+    if keeps_original(pdf):                     # wird als Original abgelegt: ein Dokument
+        segs, ext = [Segment(1, max(len(pages), 1), 1.0, ["ganze Datei"])], Path(pdf).suffix.lower()
+    else:
+        segs, ext = propose_segments(pages, settings.eigene_namen), ".pdf"
+    for i, seg in enumerate(segs, 1):
         rows.append(analyze_segment(pages, seg, i, settings, known, categories, ki, doctypes, planner,
-                                    aliases, router))
+                                    aliases, router, ext=ext))
     return pages, rows
 
 
 def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[str], categories: dict,
                     ki: KiState | None, doctypes: dict, planner: NamePlanner | None, aliases: dict,
-                    router: Router | None = None, planned: bool = True) -> dict:
+                    router: Router | None = None, planned: bool = True, ext: str = ".pdf") -> dict:
     """Ein Dokument (Seitenbereich seg) erkennen. planned=False: noch keinen Dateinamen reservieren."""
     by_no = {p.number: p for p in pages}
     seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
@@ -305,7 +315,7 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
     r["learned"] = apply_learned(r, main_text, doctypes, categories, learned)   # Gelerntes geht vor
     r["route"] = route
-    r["target"] = _target(r, settings, planner if planned else None, route, reserve=planned)
+    r["target"] = _target(r, settings, planner if planned else None, route, reserve=planned, ext=ext)
     return r
 
 
@@ -802,9 +812,11 @@ def main(argv: list[str] | None = None) -> int:
 
     csv_rows: list[dict] = []
     n_docs = n_err = 0
-    for k, pdf in enumerate(pdfs, 1):
-        if len(pdfs) > 1:
-            print(f"\n[{k}/{len(pdfs)}]", end="")
+    from app import formats
+
+    def handle(pdf: Path):
+        """Eine Quelle erkennen, ablegen, ausgeben. Liefert die Dokument-Zeilen (None bei Fehler)."""
+        nonlocal n_docs, n_err
         try:
             pages, rows = analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, ki=ki,
                                        doctypes=doctypes, planner=planner, aliases=aliases, router=router)
@@ -812,12 +824,12 @@ def main(argv: list[str] | None = None) -> int:
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {e}")
             csv_rows.append({**_file_cells(pdf), "Fehler": str(e)})
-            continue
+            return None
         except Exception as e:   # eine kaputte Datei darf den Lauf nicht abbrechen
             n_err += 1
             print(f"\nFEHLER in {pdf.name}: {type(e).__name__}: {e}")
             csv_rows.append({**_file_cells(pdf), "Fehler": f"{type(e).__name__}: {e}"})
-            continue
+            return None
         n_docs += len(rows)
         if writer:
             for r in rows:
@@ -846,15 +858,41 @@ def main(argv: list[str] | None = None) -> int:
                                           parts=[(pdf, r["seg"].page_from, r["seg"].page_to, writer._sha_of(pdf))],
                                           tables=tables, profile=profile.name, target_root=r.get("root"),
                                           target_folder=r["target"].folder)
-            if archive_root and rows and all(r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat") for r in rows):
-                arch = writer.archive(pdf, archive_root)
+        done.append((pdf, pages, rows))
+        return rows
+
+    for k, item in enumerate(pdfs, 1):
+        if len(pdfs) > 1:
+            print(f"\n[{k}/{len(pdfs)}]", end="")
+        done: list = []
+        if formats.kind(item) == "mail":            # Anhaenge einzeln, Mailtext nur wenn er etwas hergibt
+            try:
+                info = formats.parse_mail(item)
+                atts = formats.extract_attachments(item, info, origin=item)
+            except formats.FormatProblem as e:
+                n_err += 1
+                print(f"\nFEHLER in {item.name}: {e}")
+                csv_rows.append({**_file_cells(item), "Fehler": str(e)})
+                continue
+            print(f"\nE-Mail {item.name}: {len(atts)} Anhang/Anhänge")
+            results = [handle(a) for a in atts]
+            if formats.body_relevant(info, any(results)):
+                results.append(handle(item))
+        else:
+            results = [handle(item)]
+        if writer and archive_root and results and all(
+                rows and all(r.get("ablage") and r["ablage"].status in ("abgelegt", "bereits abgelegt", "Duplikat")
+                             for r in rows) for rows in results):
+            arch = writer.archive(item, archive_root)
+            for rows in results:
                 for r in rows:
                     r["archiv"] = arch
-                if arch.status == "Fehler":
-                    n_err += 1
-                    print(f"\nFEHLER beim Archivieren von {pdf.name}: {arch.message}")
-        print_file(pdf, pages, rows, settings, known, args)
-        csv_rows += [_csv_row(pdf, r) for r in rows]
+            if arch.status == "Fehler":
+                n_err += 1
+                print(f"\nFEHLER beim Archivieren von {item.name}: {arch.message}")
+        for src_file, pages, rows in done:
+            print_file(src_file, pages, rows, settings, known, args)
+            csv_rows.extend(_csv_row(src_file, r) for r in rows)
 
     print(f"\n{'=' * 78}\nFertig: {len(pdfs)} Datei(en), {n_docs} Dokument(e), {n_err} Fehler"
           + (f", {ki.calls} KI-Anfrage(n)" if ki.mode != "aus" else ""))

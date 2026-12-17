@@ -123,6 +123,8 @@ _END = re.compile(r"^\s*(total|gesamttotal|rechnungstotal|endbetrag|summe|zwisch
 def page_words(pdf: str | Path, page_no: int, settings: Settings | None = None,
                use_ocr: bool = True) -> list[Word]:
     """Woerter mit Lage; Scan-Seiten ohne Text werden per Texterkennung gelesen (page_no 1-basiert)."""
+    from app import formats
+    pdf = formats.preview_pdf(pdf)                   # andere Dateitypen: Vorschau-PDF
     with fitz.open(str(pdf)) as doc:
         page = doc[page_no - 1]
         from app.pdf.reader import page_words_decoded, unreadable_share

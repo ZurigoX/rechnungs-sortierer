@@ -508,7 +508,7 @@ def test_cli_processes_folder_and_writes_csv(tmp_path, capsys):
     make_pdf(src / "unter" / "c.pdf", [inv("Firma C", "C-3", 1, 1)])
     make_pdf(src / "_archiv" / "alt.pdf", [inv("Alt AG", "X-1", 1, 1)])
     (src / "kaputt.pdf").write_bytes(b"kein pdf")
-    (src / "notiz.txt").write_text("x")
+    (src / "notiz.xyz").write_text("x")                 # unbekannter Typ
 
     assert [p.name for p in collect_pdfs(src)] == ["a.pdf", "B.PDF", "kaputt.pdf"]
     assert [p.name for p in collect_pdfs(src, recursive=True)] == ["a.pdf", "B.PDF", "kaputt.pdf", "c.pdf"]
@@ -3141,4 +3141,230 @@ def test_gui_build_menu(tmp_path, monkeypatch):
     monkeypatch.setattr(bt, "is_frozen", lambda: True)
     ok, why = bt.can_build()
     assert not ok and "Ganze App exportieren" in why
+    w.close()
+
+
+# ---------- andere Dateitypen (Mail, Office, Text, Bild) ----------
+def _docx(path, paragraphs):
+    import zipfile
+    body = "".join(f"<w:p><w:r><w:t xml:space='preserve'>{p}</w:t></w:r></w:p>" for p in paragraphs)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>")
+        z.writestr("word/document.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/"
+                                        f"2006/main'><w:body>{body}</w:body></w:document>")
+
+
+def _eml(path, body, attachments):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"] = "SBB <noreply@sbb.ch>"
+    m["To"] = "Markus Zürcher <markus@example.ch>"
+    m["Subject"] = "Ihre Rechnung"
+    m["Date"] = "Tue, 01 Dec 2026 10:00:00 +0100"
+    m.set_content(body)
+    for name, data, mt in attachments:
+        main_t, sub_t = mt.split("/")
+        m.add_attachment(data, maintype=main_t, subtype=sub_t, filename=name)
+    path.write_bytes(m.as_bytes())
+
+
+def test_formats_text_extraction(tmp_path, monkeypatch):
+    from app import formats
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    assert formats.kind("a.PDF") == "pdf" and formats.kind("m.msg") == "mail" and formats.kind("x.xlsx") == "office"
+    assert formats.kind("f.HEIC") == "image" and formats.kind("n.txt") == "text" and formats.kind("z.zip") is None
+    assert not formats.is_supported(tmp_path / "~$Rechnung.docx")
+    assert formats.rtf_to_text(r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\f0 Rechnung Nr.\~4711\par Betrag 12.50 \'e4\u8364?}") \
+        == "Rechnung Nr. 4711\nBetrag 12.50 ä€"
+    assert formats.html_to_text("<html><style>x{}</style><p>Rechnung</p><table><tr><td>Total</td><td>9.00</td>"
+                                "</tr></table></html>").split() == ["Rechnung", "Total", "9.00"]
+    assert formats.decode_bytes("Grüsse".encode("cp1252")) == "Grüsse"
+    d = tmp_path / "r.docx"
+    _docx(d, ["Swisscom (Schweiz) AG", "Rechnung Nr. 99-1", "Total CHF 49.00"])
+    assert "Rechnung Nr. 99-1" in formats.office_text(d)
+    with pytest.raises(formats.FormatProblem):
+        (tmp_path / "alt.doc").write_bytes(b"\xd0\xcf\x11\xe0 kein Word")
+        formats.office_text(tmp_path / "alt.doc")
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    wb.active.title = "Rechnung"
+    wb.active.append(["Position", "Betrag"])
+    wb.active.append(["Miete Dezember", 1850.5])
+    wb.save(tmp_path / "m.xlsx")
+    t = formats.office_text(tmp_path / "m.xlsx")
+    assert "Blatt Rechnung" in t and "Miete Dezember\t1850.5" in t
+
+
+def test_formats_preview_and_mail(tmp_path, monkeypatch):
+    import pymupdf
+    from app import formats
+    from app.pdf.reader import read_pdf
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    txt = tmp_path / "notiz.txt"
+    txt.write_text("SBB AG\nRechnung\nRechnungsnummer: 2026-7\n" + "Zeile\n" * 120, encoding="utf-8")
+    prev = formats.preview_pdf(txt)
+    assert prev.suffix == ".pdf" and prev.parent.name == "vorschau" and formats.preview_pdf(txt) == prev
+    assert pymupdf.open(str(prev)).page_count >= 2
+    pages = read_pdf(txt, use_ocr=False)
+    assert "Rechnungsnummer: 2026-7" in pages[0].text
+    # Mail mit PDF-Anhang und kleinem Logo
+    att = tmp_path / "a.pdf"
+    make_pdf(att, ["SBB AG\nRechnung\nRechnungsnummer: 2026-9\nTotal CHF 5.00"])
+    mail = tmp_path / "mail.eml"
+    _eml(mail, "Guten Tag\nim Anhang Ihre Rechnung.\nFreundliche Grüsse", [
+        ("Rechnung 2026-9.pdf", att.read_bytes(), "application/pdf"), ("logo.png", b"\x89PNG" + b"0" * 100, "image/png")])
+    info = formats.parse_mail(mail)
+    assert info.subject == "Ihre Rechnung" and "noreply@sbb.ch" in info.sender and info.date.day == 1
+    assert [n for n, _ in info.attachments] == ["Rechnung 2026-9.pdf", "logo.png"]
+    files = formats.extract_attachments(mail, info)
+    assert [f.name for f in files] == ["Rechnung 2026-9.pdf"]            # Logo uebersprungen
+    assert formats.origin_of(files[0]) == mail and formats.is_attachment(files[0])
+    assert formats.display_name(files[0]) == "mail.eml › Rechnung 2026-9.pdf"
+    assert not formats.body_relevant(info, True) and formats.body_relevant(info, False)
+    assert "Betreff: Ihre Rechnung" in read_pdf(mail, use_ocr=False)[0].text
+    # Outlook .msg (ueber extract-msg; hier nachgebildet)
+    pytest.importorskip("extract_msg")
+    import extract_msg
+
+    class FakeAtt:
+        longFilename, data = "Rechnung.pdf", att.read_bytes()
+
+    class FakeMsg:
+        subject, sender, to, body, htmlBody = "Rechnung Dezember", "Swisscom <x@swisscom.ch>", "M", "", b"<p>Hallo</p>"
+        from datetime import datetime as _d
+        date = _d(2026, 12, 3, 9, 0)
+        attachments = [FakeAtt()]
+
+        def close(self):
+            pass
+    monkeypatch.setattr(extract_msg, "openMsg", lambda p: FakeMsg())
+    msg = tmp_path / "m.msg"
+    msg.write_bytes(b"x")
+    info = formats.parse_mail(msg)
+    assert info.body == "Hallo" and info.attachments[0][0] == "Rechnung.pdf" and info.date.month == 12
+
+
+def test_image_preview_with_ocr(tmp_path, monkeypatch):
+    import pymupdf
+    from app import formats
+    from app.pdf.reader import read_pdf
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    doc = pymupdf.open()
+    doc.new_page(width=400, height=200).insert_text((30, 80), "Rechnung 4711 Total 12.50", fontsize=20)
+    doc[0].get_pixmap(dpi=150).save(str(tmp_path / "foto.png"))
+    prev = formats.preview_pdf(tmp_path / "foto.png")
+    assert pymupdf.open(str(prev))[0].get_images()
+    st = Settings.load()
+    if not st.tesseract_cmd:
+        pytest.skip("Tesseract fehlt")
+    st.ocr_languages = "eng"
+    pages = read_pdf(tmp_path / "foto.png", st)
+    assert pages[0].method == "ocr" and "4711" in pages[0].text
+
+
+def test_session_mail_office_text_files_kept_as_original(tmp_path, monkeypatch):
+    """Eingang mit PDF, Mail (Anhang), Word- und Textdatei: Anhaenge einzeln, Originale umbenannt abgelegt."""
+    import hashlib
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    att = tmp_path / "att.pdf"
+    make_pdf(att, ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-101\nRechnungsdatum: 01.12.2026\n"
+                   "1  Halbtax 1 Jahr  190.00\nTotal CHF 190.00\n"])
+    _eml(src / "Mail SBB.eml", "Guten Tag, im Anhang die Rechnung.", [("Rechnung.pdf", att.read_bytes(), "application/pdf")])
+    _docx(src / "Brief.docx", ["Swisscom (Schweiz) AG", "Herr Markus Zürcher", "Rechnung", "Rechnungsnummer: 55-2",
+                               "Rechnungsdatum: 03.12.2026", "Total CHF 49.00"])
+    (src / "Notiz.txt").write_text("SBB AG\nRechnung\nHerr Markus Zürcher\nRechnungsnummer: 2026-103\n"
+                                  "Rechnungsdatum: 02.12.2026\nTotal CHF 3.00\n", encoding="utf-8")
+    s = Session(profile="P", use_ocr=False)
+    pdfs = s.collect(src)
+    assert [p.name for p in pdfs] == ["Brief.docx", "Mail SBB.eml", "Notiz.txt"]
+    s.analyze(pdfs)
+    labels = [d.label for d in s.docs]
+    assert labels == ["Brief.docx", "Mail SBB.eml › Rechnung.pdf S.1", "Notiz.txt"]    # Mailtext ohne Inhalt: weg
+    brief, rech, notiz = s.docs
+    assert brief.values["Nummer"] == "55-2" and brief.target.filename.endswith(".docx")
+    assert rech.values["Nummer"] == "2026-101" and rech.target.filename.endswith(".pdf")
+    assert notiz.target.filename.startswith("2026-103_2026.12.02") and notiz.target.filename.endswith(".txt")
+    with pytest.raises(ValueError):
+        s.merge_with_previous(1)                         # Original + PDF: nicht zusammenfuehren
+    for i in range(3):
+        s.set_checked(i, True)
+    msgs = s.file()
+    assert all(d.status == "abgelegt" for d in s.docs), msgs
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    assert brief.path.suffix == ".docx" and brief.path.name.startswith("55-2_2026.12.03")
+    assert notiz.path.suffix == ".txt" and notiz.path.read_text(encoding="utf-8").startswith("SBB AG")
+    # Originale: Mail, Word und Text wurden ins Archiv verschoben, der Anhang nicht
+    archived = sorted(p.name for p in (src / "_Archiv").rglob("*") if p.is_file())
+    assert archived == ["Brief.docx", "Mail SBB.eml", "Notiz.txt"]
+    assert sha(brief.path) == sha(next((src / "_Archiv").rglob("Brief.docx")))
+    # Rueckgaengig: Originale zurueck, abgelegte Dateien weg
+    s.undo_last()
+    assert (src / "Mail SBB.eml").exists() and (src / "Brief.docx").exists() and not notiz.path.exists()
+
+
+def test_mail_with_long_text_and_no_attachment(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    body = ("Sehr geehrter Herr Zürcher\nWir bestätigen Ihre Kündigung des Abos per 31.12.2026. "
+            "Rechnungsnummer: K-77\n" + "Weitere Informationen zu Ihrem Vertrag. " * 10)
+    _eml(src / "Kuendigung.eml", body, [])
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    assert [d.label for d in s.docs] == ["Kuendigung.eml"] and s.docs[0].target.filename.endswith(".eml")
+
+
+def test_cli_files_mail_attachments_and_archives_mail(tmp_path, monkeypatch):
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    src, root = tmp_path / "eingang", tmp_path / "ablage"
+    src.mkdir()
+    root.mkdir()
+    att = tmp_path / "att.pdf"
+    make_pdf(att, ["SBB AG\nRechnung\nRechnungsnummer: 2026-201\nRechnungsdatum: 01.12.2026\nTotal CHF 9.00\n"])
+    _eml(src / "m.eml", "Siehe Anhang.", [("Rechnung.pdf", att.read_bytes(), "application/pdf")])
+    _docx(src / "w.docx", ["Swisscom (Schweiz) AG", "Rechnung", "Rechnungsnummer: 55-9", "Rechnungsdatum: 03.12.2026",
+                           "Total CHF 49.00"])
+    assert main([str(src), "--no-ocr", "--kurz", "--ablage", str(root), "--ablegen"]) == 0
+    files = sorted(p.name for p in root.rglob("*") if p.is_file())
+    assert any(f.startswith("2026-201") and f.endswith(".pdf") for f in files)
+    assert any(f.startswith("55-9") and f.endswith(".docx") for f in files)
+    assert not (src / "m.eml").exists() and list((src / "_Archiv").rglob("m.eml"))
+
+
+def test_gui_shows_mail_and_office_files(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    att = tmp_path / "att.pdf"
+    make_pdf(att, ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-301\nTotal CHF 9.00\n"])
+    _eml(src / "Mail.eml", "Siehe Anhang.", [("Rechnung.pdf", att.read_bytes(), "application/pdf")])
+    _docx(src / "Brief.docx", ["Swisscom (Schweiz) AG", "Rechnung", "Rechnungsnummer: 55-3", "Total CHF 1.00"])
+    from app.cli import main
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    w = MainWindow(profile="P", use_ocr=False)
+    w.show()
+    w.run(wait=True)
+    labels = [d.label for d in w.session.docs]
+    assert "Brief.docx" in labels and "Mail.eml › Rechnung.pdf S.1" in labels and len(labels) == 5
+    row = labels.index("Brief.docx")
+    w.table.selectRow(row)
+    w.show_doc(row)
+    app.processEvents()
+    assert not w.btn_split.isEnabled() and not w.btn_merge.isEnabled()      # Original: nicht trennen/zusammen
+    assert w.view.pages and w.session.target_text(w.session.docs[row]).endswith(".docx")
+    w.close()
+    # gespeicherte Liste: Anhang bleibt, Mail wird nicht neu gelesen
+    w = MainWindow(profile="P", use_ocr=False)
+    w.autostart()
+    end = time.time() + 5
+    while time.time() < end and (w.thread and w.thread.isRunning()):
+        app.processEvents()
+        time.sleep(0.05)
+    assert [d.label for d in w.session.docs] == labels
     w.close()

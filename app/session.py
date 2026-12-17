@@ -46,8 +46,11 @@ class Part:
 
     @property
     def label(self) -> str:
+        from app.formats import display_name, keeps_original
+        if keeps_original(self.pdf):                     # Original (Mail, Office, Bild ...): ganze Datei
+            return display_name(self.pdf)
         pages = f"S.{self.page_from}" if self.page_from == self.page_to else f"S.{self.page_from}-{self.page_to}"
-        return f"{self.pdf.name} {pages}"
+        return f"{display_name(self.pdf)} {pages}"
 
     @property
     def n_pages(self) -> int:
@@ -212,21 +215,51 @@ class Session:
 
     # ------------------------------------------------------------ Erkennen
     def local_path(self, pdf: Path) -> Path:
-        """Datei zum Lesen (lokale Kopie bei Netzlaufwerk)."""
-        return self.local.get(pdf)
+        """PDF zum Lesen und Anzeigen (lokale Kopie bei Netzlaufwerk; andere Dateitypen: Vorschau-PDF)."""
+        from app.formats import preview_pdf
+        return preview_pdf(self.local.get(pdf))
 
     def analyze_pdf(self, pdf: Path, progress=None) -> list[Doc]:
         """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an).
 
         progress(seite, seiten) nach jeder gelesenen Seite.
         """
+        from app import formats
+        if formats.kind(pdf) == "mail":
+            return self._analyze_mail(pdf, progress)
         pages = self.read_pages(pdf, progress=progress)
         self.pages[pdf] = pages
         out = []
-        for i, seg in enumerate(propose_segments(pages, self.settings.eigene_namen), 1):
+        if formats.keeps_original(pdf):                   # Original wird ganz abgelegt: ein Dokument
+            segs = [Segment(1, max(len(pages), 1), 1.0, ["ganze Datei"])]
+        else:
+            segs = propose_segments(pages, self.settings.eigene_namen)
+        for i, seg in enumerate(segs, 1):
             r = self._analyze(pages, seg, i)
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
         return out
+
+    def _analyze_mail(self, mail: Path, progress=None) -> list[Doc]:
+        """E-Mail: jeder Anhang wird fuer sich erkannt; der Mailtext nur, wenn er etwas hergibt."""
+        from app import formats
+        raw = self.local.get(mail)
+        try:
+            info = formats.parse_mail(raw)
+            atts = formats.extract_attachments(raw, info, origin=mail)
+        except formats.FormatProblem as e:
+            raise PdfProblem(str(e)) from e
+        docs: list[Doc] = []
+        for a in atts:
+            try:
+                docs += self.analyze_pdf(a)
+            except PdfProblem as e:
+                self.errors.append((a, str(e)))
+        pages = self.read_pages(mail, progress=progress)
+        self.pages[mail] = pages
+        if formats.body_relevant(info, bool(docs)):
+            seg = Segment(1, max(len(pages), 1), 1.0, ["Mailtext"])
+            docs.insert(0, self._doc_from_row([Part(mail, seg.page_from, seg.page_to)], self._analyze(pages, seg, 1)))
+        return docs
 
     def read_pages(self, pdf: Path, progress=None) -> list[PageContent]:
         """Seiten lesen - aus dem Seiten-Zwischenspeicher, wenn die Datei schon einmal gelesen wurde."""
@@ -413,6 +446,9 @@ class Session:
             service_date=v.get("Leistungsdatum", ""), amount=v.get("Betrag", ""), currency=v.get("Waehrung", ""),
             recipient=v.get("Empfaenger", ""))
         t = make_target(values, self.settings, spec, doctype=v.get("Typ", ""))
+        from app.formats import keeps_original
+        if len(d.parts) == 1 and keeps_original(d.parts[0].pdf):
+            t.ext = d.parts[0].pdf.suffix.lower()        # Original behalten: Endung bleibt
         if not supplier and route.unknown_root:
             t.folder, t.type_part = [], None
             d.root, planner = route.unknown_root, route.unknown_planner
@@ -526,6 +562,10 @@ class Session:
         prev, cur = self.docs[i - 1], self.docs[i]
         if prev.filed or cur.filed:
             raise ValueError("abgelegte Dokumente koennen nicht mehr zusammengefuehrt werden")
+        from app.formats import keeps_original
+        if any(keeps_original(p.pdf) for p in prev.parts + cur.parts):
+            raise ValueError("Mails, Office-, Text- und Bilddateien werden als Original abgelegt und lassen sich "
+                             "nicht zusammenführen (nur PDFs)")
         self.checkpoint("Zusammenführen")
         for p in cur.parts:
             last = prev.parts[-1]
@@ -591,6 +631,10 @@ class Session:
         pages = d.pages
         if d.filed or not 0 < at < len(pages):
             raise ValueError("Trennen nur innerhalb eines offenen Dokuments")
+        from app.formats import keeps_original
+        if any(keeps_original(p.pdf) for p in d.parts):
+            raise ValueError("Mails, Office-, Text- und Bilddateien werden als Original abgelegt und lassen sich "
+                             "nicht trennen (nur PDFs)")
         front, back = self._parts_of(pages[:at]), self._parts_of(pages[at:])
         new = self._doc_from_row(back, self._analyze_parts(back))     # zuerst: scheitert das, bleibt alles
         self.checkpoint("Trennen")
@@ -733,7 +777,7 @@ class Session:
         msgs = []
         missing = {r.ablage for r in self.profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()}
         self.checkpoint("Ablegen", kind="ablage")
-        writer = Writer(local=self.local_path, settings=self.settings, ocr=self.use_ocr,
+        writer = Writer(local=self.local.get, settings=self.settings, ocr=self.use_ocr,
                         words_for=lambda pdf, no: self.words_for(pdf, no) if self.needs_ocr_words(pdf, no) else None)
         for i in todo:
             d = self.docs[i]
@@ -791,8 +835,11 @@ class Session:
         if root is None:
             return []
         msgs = []
+        from app.formats import is_attachment, origin_of
         for pdf in list(self.pages):
-            docs = [d for d in self.docs if any(p.pdf == pdf for p in d.parts)]
+            if is_attachment(pdf):                      # ausgepackter Anhang: die Mail wird archiviert
+                continue
+            docs = [d for d in self.docs if any(origin_of(p.pdf) == pdf for p in d.parts)]
             if not pdf.exists() or not docs or not all(d.filed for d in docs):
                 continue
             res = writer.archive(pdf, root)

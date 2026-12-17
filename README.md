@@ -38,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.4` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.5` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -239,6 +239,29 @@ Rueckgaengig, korrigieren, erneut ablegen.
   allgemein `--einstellen unbekannt=...`); ohne Einstellung `<Ablage>\Unbekannt`.
 - Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
   ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
+
+## Andere Dateitypen (Mail, Office, Text, Bild)
+Ausser PDFs werden im Eingang auch erkannt und abgelegt:
+
+| Typ | Endungen | Vorschau / Erkennung |
+|---|---|---|
+| E-Mail | .eml, .msg (Outlook) | Kopf (Von, An, Datum, Betreff) und Mailtext; **Anhaenge werden einzeln erkannt** |
+| Office | .docx .docm .xlsx .xlsm .pptx .odt .ods .odp .doc .xls .ppt | mit Microsoft Office originalgetreu (Word/Excel/PowerPoint, unsichtbar, nur lesend); ohne Office der Text der Datei (alte .doc/.ppt brauchen Office) |
+| Text | .txt .csv .md .rtf .html .htm .log .tsv | Text als Seiten |
+| Bild | .jpg .png .tif .bmp .gif .webp .heic | Texterkennung wie bei Scans (.heic braucht pillow-heif) |
+
+- In der Ablage landet das **Original** (gleiche Endung), umbenannt nach dem Namensschema:
+  `Swisscom\55-2_2026.12.03.docx`. Danach geht das Original wie bei PDFs ins Archiv.
+- E-Mails: jeder Anhang (PDF, Word, Bild ...) ist ein eigenes Dokument und wird fuer sich abgelegt
+  (PDF-Anhaenge werden wie gewohnt in Dokumente getrennt). Der Mailtext wird nur ein eigenes Dokument
+  (als .eml/.msg abgelegt), wenn die Mail keine verwertbaren Anhaenge hat oder der Text laenger ist
+  (ab etwa 300 Zeichen ohne Signatur/Zitat). Kleine Bilder (Logos, Signaturen) werden uebersprungen.
+  Die Mail wird archiviert, sobald alle ihre Dokumente abgelegt sind. In der Liste: `Mail.msg › Rechnung.pdf`.
+- Originale lassen sich nicht trennen oder mit anderen zusammenfuehren (nur PDFs).
+- Vorschau-PDFs und ausgepackte Anhaenge liegen in `%APPDATA%\rechnungs-sortierer\vorschau` und `anhaenge`.
+- Benoetigte Pakete (in `requirements.txt`): `extract-msg` (Outlook-Mails), `xlrd` (.xls ohne Excel),
+  `pillow-heif` (iPhone-Fotos), `pywin32` (Vorschau ueber Microsoft Office). Fehlt eines, meldet die App
+  das bei der betroffenen Datei; alles andere laeuft weiter.
 
 ## Ablegen, Archiv und Rueckgaengig
 Ohne `--ablegen` ist jeder Lauf ein Probelauf. Mit `--ablegen`:

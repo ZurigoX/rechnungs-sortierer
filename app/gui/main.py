@@ -1353,7 +1353,11 @@ class MainWindow(QMainWindow):
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
         self.btn_learn.setEnabled(bool(d.changed()))
-        self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed)
+        from app.formats import keeps_original
+        orig = any(keeps_original(p.pdf) for p in d.parts)
+        prev_orig = row > 0 and any(keeps_original(p.pdf) for p in self.session.docs[row - 1].parts)
+        self.btn_merge.setEnabled(not d.filed and row > 0 and not self.session.docs[row - 1].filed
+                                  and not orig and not prev_orig)
         self._schedule_preload(row)
         if len(self._start) != len(self.session.docs):
             self.rebuild_preview()
@@ -1449,7 +1453,8 @@ class MainWindow(QMainWindow):
         self.lbl_page.setText(f"Dok. {row + 1} · Seite {k + 1}/{len(pages)}  ·  {pdf.name} S.{no}")
         self.btn_prev.setEnabled(g > 0)
         self.btn_next.setEnabled(g < len(self._gp) - 1)
-        self.btn_split.setEnabled(not d.filed and k > 0)
+        from app.formats import keeps_original
+        self.btn_split.setEnabled(not d.filed and k > 0 and not any(keeps_original(p.pdf) for p in d.parts))
         if self._pos_visible():                 # Positionen nur lesen, wenn der Reiter offen ist
             self._load_positions()
         else:

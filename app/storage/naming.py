@@ -78,10 +78,11 @@ class Target:
     new_folders: list[str] | None = None   # Ordnerteile, die es in der Ablage noch nicht gibt
     type_part: int | None = None           # Index des Typ-Unterordners in folder
     supplier: str = ""                     # fuer lieferanten.json
+    ext: str = ".pdf"                      # Endung: andere Dateitypen werden als Original abgelegt
 
     @property
     def filename(self) -> str:
-        return (self.name_kurz if self.chosen == "kurz" else self.name_lang) + ".pdf"
+        return (self.name_kurz if self.chosen == "kurz" else self.name_lang) + self.ext
 
     def relative(self) -> str:
         return str(PureWindowsPath(*self.folder, self.filename))

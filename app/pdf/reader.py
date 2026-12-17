@@ -125,6 +125,12 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
              use_ocr: bool = True, progress=None) -> list[PageContent]:
     """Text aller Seiten (bei Bedarf per Texterkennung). progress(seite, seiten) nach jeder Seite."""
     settings = settings or Settings.load()
+    from app import formats
+    if formats.kind(path) not in (None, "pdf"):    # Mail, Office, Text, Bild: ueber die Vorschau-PDF
+        try:
+            path = formats.preview_pdf(path)
+        except formats.FormatProblem as e:
+            raise PdfProblem(str(e)) from e
     try:
         doc = fitz.open(str(path))
     except Exception as e:

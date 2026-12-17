@@ -5,3 +5,8 @@ rapidfuzz
 PySide6
 ollama
 pytest
+# andere Dateitypen: Outlook-Mails, alte Excel-Dateien, iPhone-Fotos, Word/Excel-Vorschau unter Windows
+extract-msg
+xlrd
+pillow-heif
+pywin32; sys_platform == "win32"

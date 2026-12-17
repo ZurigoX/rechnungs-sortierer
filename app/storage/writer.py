@@ -97,6 +97,9 @@ class Writer:
         root: Ablage dieses Dokuments (z. B. des Empfaengers); fehlt er, gilt die Standard-Ablage.
         Fehlende Ordner (auch die Ablage selbst) werden angelegt.
         """
+        from app.formats import keeps_original
+        if keeps_original(source):
+            return self.file_original(Path(source), folder, filename, root)
         base = Path(root) if root else self.root
         if base is None:
             return WriteResult("Fehler", None, "keine Ablage fuer dieses Dokument eingestellt")
@@ -142,6 +145,9 @@ class Writer:
         if len(parts) == 1:
             src, a, b = parts[0]
             return self.file(Path(src), a, b, folder, filename, root)
+        from app.formats import keeps_original
+        if any(keeps_original(p[0]) for p in parts):
+            return WriteResult("Fehler", None, "Originale (Mail, Office, Bild) lassen sich nicht zusammensetzen")
         base = Path(root) if root else self.root
         if base is None:
             return WriteResult("Fehler", None, "keine Ablage fuer dieses Dokument eingestellt")
@@ -171,6 +177,38 @@ class Writer:
         for i, ((src, a, b), key) in enumerate(zip(parts, keys)):
             self._log("abgelegt" if i == 0 else "teil", Path(src), key[0], key[1], target, tsha)
             self._done[key] = str(target)
+        return WriteResult("abgelegt", target)
+
+    def file_original(self, source: Path, folder: list[str], filename: str,
+                      root: str | Path | None = None) -> WriteResult:
+        """Ganze Datei unveraendert (Mail, Office, Text, Bild) unter dem neuen Namen ablegen."""
+        base = Path(root) if root else self.root
+        if base is None:
+            return WriteResult("Fehler", None, "keine Ablage fuer dieses Dokument eingestellt")
+        src_sha = self._sha_of(source)
+        pages = "datei"
+        prev = self._done.get((src_sha, pages))
+        if prev and Path(prev).exists():
+            return WriteResult("bereits abgelegt", Path(prev), "diese Datei wurde schon abgelegt")
+        target_dir = base.joinpath(*folder)
+        if target_dir.is_dir():                       # gleicher Inhalt unter gleichem Namen schon da?
+            stem = re.sub(r"_\d+$", "", Path(filename).stem).lower()
+            for p in target_dir.glob("*" + Path(filename).suffix):
+                if re.sub(r"_\d+$", "", p.stem).lower() == stem and _sha(p) == src_sha:
+                    self._log("duplikat", source, src_sha, pages, p, "")
+                    return WriteResult("Duplikat", p, "gleiche Datei liegt schon in der Ablage")
+        chain = [base] + [base.joinpath(*folder[:i + 1]) for i in range(len(folder))]
+        created = [d for d in chain if not d.exists()]
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for d in created:
+                self._log("ordner angelegt", source, src_sha, pages, d, "")
+            target = _free_name(target_dir / filename)
+            shutil.copy2(str(self.read_path(source)), str(target))
+        except Exception as e:
+            return WriteResult("Fehler", None, f"{type(e).__name__}: {e}")
+        self._log("abgelegt", source, src_sha, pages, target, _sha(target))
+        self._done[(src_sha, pages)] = str(target)
         return WriteResult("abgelegt", target)
 
     def _make_searchable(self, out, pages: list[tuple[Path, int]]) -> None:
