@@ -83,6 +83,7 @@ class Settings:
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
+    ollama_kontext: int = 16384  # Kontextlaenge (num_ctx); Ollama-Standard ist zu klein fuer Text+Bild+Aufbau
     neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
     ocr_textebene: bool = True  # abgelegte PDFs durchsuchbar: OCR-Text unsichtbar, kaputte Schriften repariert
     bau_setup: bool = True     # Datei > Programm bauen: zusaetzlich Setup.exe (Inno Setup)

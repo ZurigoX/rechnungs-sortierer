@@ -443,6 +443,11 @@ fuellt fehlende Nummer, Datum und Betrag (Hinweis "KI (Bild)").
 - `glm-ocr` - reines Texterkennungsmodell (sehr klein, sehr gute Texterkennung), aber kein
   Gespraechsmodell: versteht die Fragen nach Lieferant, Leistung und Kategorie nicht zuverlaessig.
   Nicht als Text- oder Bildmodell eintragen.
+Kontextlaenge: die App verlangt 16384 Tokens (`ollama_kontext` in settings.json). Der Ollama-Standard ist
+zu klein fuer Text, Seitenaufbau und Seitenbild zusammen - Ollama schneidet dann still die Anweisungen ab.
+Braucht die Grafikkarte dafuer zu viel Speicher, den Wert auf 8192 senken.
+Liefert ein Modell keine verwertbare Antwort, steht der Grund in der Meldung bzw. unter der Tabelle von
+`app.kivergleich` (Ollama-Fehler, Zeitlimit oder die Rohantwort des Modells).
 Die App schaltet das 'Nachdenken' der Modelle ab (`think: false`); aeltere Ollama-Versionen ohne diesen
 Schalter funktionieren weiter. Neue Modelle brauchen eine aktuelle Ollama-Version.
 

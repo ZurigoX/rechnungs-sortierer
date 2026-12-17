@@ -65,6 +65,7 @@ def ask(model: tuple[str, str], r: dict, pdf: Path, settings, known: list[str], 
         doctypes: dict, use_ocr: bool) -> dict:
     """Ein Modell zu einem Dokument fragen; Fehler stehen in der Spalte 'Typ'."""
     from app import cli
+    from app.llm import ollama
     from app.llm.ollama import OllamaUnavailable, suggest_service
     from app.recognition.pagelayout import describe
     st = copy.copy(settings)
@@ -85,10 +86,11 @@ def ask(model: tuple[str, str], r: dict, pdf: Path, settings, known: list[str], 
         g = suggest_service(r["text"], list(categories), r["positions"], st, list(doctypes), images=images,
                             known=known, layout=layout)
     except OllamaUnavailable as e:
-        return {"Typ": f"FEHLER: {e}", "Sekunden": f"{time.time() - t0:.0f}"}
+        return {"Typ": "FEHLER - siehe unten", "Sekunden": f"{time.time() - t0:.0f}", "_problem": str(e)}
     secs = f"{time.time() - t0:.1f}"
     if g is None:
-        return {"Typ": "(keine/ungueltige Antwort)", "Sekunden": secs}
+        return {"Typ": "(keine Antwort - siehe unten)", "Sekunden": secs,
+                "_problem": ollama.last_problem or "unbekannter Grund"}
     return {"Typ": g.doctype or "", "Lieferant": g.supplier or "", "Leistung": g.name or "",
             "Kategorie": g.category or "", "Nummer": g.number, "Datum": g.date, "Betrag": g.amount,
             "Sicherheit": f"{g.confidence:.2f}", "Sekunden": secs + (" (Bild)" if g.via_image else "")}
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ohne-bild", action="store_true", help="nur Text schicken (kein Seitenbild)")
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel (bekannte Lieferanten); sonst aus den Einstellungen")
     ap.add_argument("--breite", type=int, default=28, help="Spaltenbreite der Tabelle")
+    ap.add_argument("--zeitlimit", type=int, default=300,
+                    help="Sekunden pro Anfrage (Standard 300; das erste Laden eines Modells dauert)")
     ap.add_argument("--no-ocr", action="store_true")
     args = ap.parse_args(argv)
     files, problems = collect(args.dateien)
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     if not files:
         return 2
     settings = Settings.load()
+    settings.ollama_timeout = max(settings.ollama_timeout, args.zeitlimit)
     known = list_supplier_folders(args.ablage or settings.target_dir)
     categories, doctypes = load_categories(), load_doctypes()
     models = [parse_model(m, args.ohne_bild) for m in args.modelle]
@@ -147,6 +152,9 @@ def main(argv: list[str] | None = None) -> int:
                     pass
                 cols.append((spec, v))
             print(table(cols, args.breite))
+            for name, v in cols:
+                if v.get("_problem"):
+                    print(f"   {name}: {v['_problem']}")
     if len(files) > 1 or len(models) > 1:
         print("\nGesamtdauer: " + ", ".join(f"{k} {v:.0f} s" for k, v in totals.items()))
     return 0

@@ -4463,3 +4463,35 @@ def test_kivergleich_table_and_hints(tmp_path, monkeypatch, capsys):
     # PDF an app.pruefen: Hinweis auf kivergleich
     assert pruefen.main([str(pdf), "--ki-immer"]) == 2
     assert "python -m app.kivergleich" in capsys.readouterr().out
+
+
+def test_ki_reports_reason_and_reads_messy_json(monkeypatch):
+    import io
+    import json
+    import urllib.error
+    from app.llm import ollama
+    from app.settings import Settings
+    ans = {"dokumenttyp": "Rechnung", "ersteller": "UBS", "leistung": "Depotgebühr", "kategorie": "ÖV",
+           "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.7}
+    replies = iter([
+        {"message": {"content": "Hier ist das Ergebnis:\n```json\n" + json.dumps(ans) + "\n```"}},
+        {"message": {"content": "", "thinking": json.dumps(ans)}},
+        {"message": {"content": "Ich weiss es nicht."}},
+        {"message": {"content": ""}, "done_reason": "length"},
+    ])
+    sent = []
+    monkeypatch.setattr(ollama, "_post", lambda u, p, t: sent.append(p) or next(replies))
+    st = Settings()
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st).name == "Depotgebühr"   # ```json-Block
+    assert sent[0]["options"]["num_ctx"] == 16384                                        # genug Kontext
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st).supplier == "UBS"      # im Denk-Feld
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st) is None
+    assert ollama.last_problem.startswith("Antwort ist kein lesbares JSON: Ich weiss")
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st) is None
+    assert "leere Antwort" in ollama.last_problem and "length" in ollama.last_problem
+
+    def boom(u, p, t):
+        raise urllib.error.HTTPError(u, 500, "x", {}, io.BytesIO(b'{"error":"model requires more system memory"}'))
+    monkeypatch.setattr(ollama, "_post", boom)
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st) is None
+    assert ollama.last_problem == "Ollama-Fehler 500 (qwen2.5:7b): model requires more system memory"

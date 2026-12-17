@@ -2072,7 +2072,9 @@ class MainWindow(QMainWindow):
         if row < 0:
             return
         if g is None:
-            self.say("Die KI hat keine verwertbare Antwort geliefert.")
+            from app.llm import ollama
+            QMessageBox.warning(self, "KI", "Die KI hat keine verwertbare Antwort geliefert.\n\n"
+                                + (ollama.last_problem or "Grund unbekannt."))
             return
         d = self.session.docs[row]
         prop = proposal(g)

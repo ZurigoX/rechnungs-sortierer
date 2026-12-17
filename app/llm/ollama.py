@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -145,6 +146,18 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+last_problem = ""          # Grund der letzten fehlgeschlagenen Anfrage (fuer Anzeige/Diagnose)
+
+
+def _http_detail(e: Exception) -> str:
+    """Fehlermeldung von Ollama aus einem HTTP-Fehler lesen ({"error": "..."})."""
+    try:
+        body = e.read().decode("utf-8", "replace")      # type: ignore[attr-defined]
+        return json.loads(body).get("error", body)[:300]
+    except Exception:
+        return str(e)[:300]
+
+
 def _chat(url: str, payload: dict, timeout: int) -> dict:
     """/api/chat ohne 'Nachdenken'.
 
@@ -202,32 +215,52 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
         "model": model,
         "stream": False,
         "format": _schema(cats, types),
-        "options": {"temperature": 0},
+        "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
         "messages": [{"role": "system", "content": SYSTEM}, user],
     }
     url = settings.ollama_url.rstrip("/") + "/api/chat"
+    global last_problem
+    last_problem = ""
     try:
         data = _chat(url, payload, settings.ollama_timeout)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
                                     f"(installieren: ollama pull {model})") from e
+        detail = _http_detail(e)
         if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
             payload["format"] = "json"
             try:
                 data = _chat(url, payload, settings.ollama_timeout)
-            except (urllib.error.URLError, OSError, ValueError):
+            except urllib.error.HTTPError as e2:
+                last_problem = f"Ollama-Fehler {e2.code}: {_http_detail(e2)} (vorher: {detail})"
+                return None
+            except (urllib.error.URLError, OSError, ValueError) as e2:
+                last_problem = f"{type(e2).__name__}: {e2}"
                 return None
         else:
+            last_problem = f"Ollama-Fehler {e.code} ({model}): {detail}"
             return None
     except (urllib.error.URLError, ConnectionError) as e:
+        if isinstance(getattr(e, "reason", None), TimeoutError):
+            last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
+            return None
         raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url} "
                                 f"(laeuft die Ollama-App?)") from e
-    except (TimeoutError, OSError, ValueError):
+    except TimeoutError:
+        last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
+        return None
+    except (OSError, ValueError) as e:
+        last_problem = f"{type(e).__name__}: {e}"
         return None
     g = parse_answer(data, cats, types)
     if g:
         g.via_image = vision
+    else:
+        msg = (data or {}).get("message") or {}
+        raw = (msg.get("content") or "").strip() or (msg.get("thinking") or "").strip()
+        last_problem = ("Antwort ist kein lesbares JSON: " + raw[:200].replace("\n", " ")) if raw \
+            else f"leere Antwort von {model}" + (f" ({data.get('done_reason')})" if data.get("done_reason") else "")
     return g
 
 
@@ -242,7 +275,8 @@ def identify_logo(image_b64: str, settings: Settings | None = None, known: list[
     model = getattr(settings, "ollama_vision_model", "")
     if not model:
         raise OllamaUnavailable("Kein Bildmodell eingestellt (Menü KI › Bildmodell)")
-    payload = {"model": model, "stream": False, "options": {"temperature": 0},
+    payload = {"model": model, "stream": False,
+               "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
                "format": {"type": "object", "properties": {"name": {"type": "string"},
                                                             "sicherheit": {"type": "number"}},
                           "required": ["name"]},
@@ -266,10 +300,31 @@ def identify_logo(image_b64: str, settings: Settings | None = None, known: list[
     return name if 2 <= len(name) <= 60 and name.lower() not in ("unbekannt", "keine", "none", "-") else ""
 
 
+def _json_from(text: str):
+    """JSON aus einer Modellantwort: auch in ```json ... ``` oder mit Text davor/danach."""
+    text = (text or "").strip()
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1].strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    m = re.search(r"\{.*\}", text, re.S)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except ValueError:
+            return None
+    return None
+
+
 def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None = None) -> ServiceGuess | None:
     try:
-        ans = json.loads(data["message"]["content"])
-    except (KeyError, TypeError, ValueError):
+        msg = data["message"]
+        ans = _json_from(msg.get("content") or "")
+        if ans is None and msg.get("thinking"):           # manche Modelle antworten im Denk-Feld
+            ans = _json_from(msg["thinking"])
+    except (KeyError, TypeError, AttributeError):
         return None
     if not isinstance(ans, dict):
         return None
