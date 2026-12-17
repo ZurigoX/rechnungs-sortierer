@@ -81,6 +81,7 @@ class Settings:
     # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
     ollama_vision_model: str = ""
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
+    ki_logos_lernen: bool = True  # Logo sofort lernen, wenn KI (Bild) und Regeln denselben Lieferanten finden
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     ollama_kontext: int = 16384  # Kontextlaenge (num_ctx); Ollama-Standard ist zu klein fuer Text+Bild+Aufbau

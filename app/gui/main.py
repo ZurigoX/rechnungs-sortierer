@@ -1534,6 +1534,10 @@ class MainWindow(QMainWindow):
         self.say(f"Fertig: {n} Dokumente, davon {unsure} mit gelb markierten Feldern zum Prüfen.")
         if self.session.ki.calls:
             self.say(f"KI-Anfragen: {self.session.ki.calls}")
+        if self.session.ki_learned:
+            msgs, self.session.ki_learned = self.session.ki_learned, []
+            self.say(f"{len(msgs)} Logo(s) aus KI-Übereinstimmung gelernt: " + "; ".join(msgs[:3])
+                     + (" …" if len(msgs) > 3 else ""))
 
     # ------------------------------------------------------------ Dokument anzeigen
     def current(self) -> int:
@@ -2012,6 +2016,15 @@ class MainWindow(QMainWindow):
         m.addAction("Verbindung testen", self.test_ki)
         m.addAction("KI-Modelle vergleichen…", self.compare_ki).setToolTip(
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
+        m.addAction("Modell-Bewertungen…", self.ki_ratings).setToolTip(
+            "Gespeicherte Bewertungen: je Modell der Durchschnitt aus den letzten X")
+        m.addSeparator()
+        self.act_ki_logos = m.addAction("", self.toggle_ki_logos)
+        self.act_ki_logos.setCheckable(True)
+        self.act_ki_logos.setToolTip("Erkennen KI (Seitenbild) und Regeln denselben Lieferanten, wird das Logo "
+                                     "sofort gelernt – auch ohne Ablegen.")
+        m.addAction("Logos aus der Ablage lernen…", self.learn_logos_from_archive).setToolTip(
+            "Bereits abgelegte PDFs: Ordnername = Lieferant. Lernt die Logos im Briefkopf (ohne KI).")
         m.addSeparator()
         self.act_ki_examples = m.addAction("", self.toggle_ki_examples)
         self.act_ki_examples.setCheckable(True)
@@ -2030,6 +2043,9 @@ class MainWindow(QMainWindow):
         self.act_ki_vision.setText(f"Bildmodell: {st.ollama_vision_model or '(keins)'}…")
         self.act_ki_examples.setChecked(bool(st.ki_beispiele))
         self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
+        if hasattr(self, "act_ki_logos"):
+            self.act_ki_logos.setChecked(bool(getattr(st, "ki_logos_lernen", True)))
+            self.act_ki_logos.setText("Logos lernen, wenn KI-Bild und Regeln einig sind")
 
     def _save_setting(self, **kw) -> None:
         st = Settings.load()
@@ -2084,6 +2100,42 @@ class MainWindow(QMainWindow):
             self._update_ki_menu()
             self.say(f"{name} ist jetzt {'Text' if kind == 'text' else 'Bild'}modell.")
         dlg.useModel.connect(use)
+        dlg.exec()
+
+    def toggle_ki_logos(self) -> None:
+        on = not getattr(self.session.settings, "ki_logos_lernen", True)
+        self._save_setting(ki_logos_lernen=on)
+        self._update_ki_menu()
+        self.say("Logos aus KI-Übereinstimmung werden " + ("gelernt." if on else "nicht mehr gelernt."))
+
+    def learn_logos_from_archive(self) -> dict:
+        from PySide6.QtWidgets import QProgressDialog
+        n, ok = QInputDialog.getInt(self, "Logos aus der Ablage lernen",
+                                    "Neueste PDFs je Lieferanten-Ordner (erste Seite):", 5, 1, 50)
+        if not ok:
+            return {}
+        dlg = QProgressDialog("Logos werden gelernt …", "Abbrechen", 0, 100, self)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(300)
+
+        def progress(i, total, name):
+            dlg.setMaximum(max(total, 1))
+            dlg.setValue(i)
+            dlg.setLabelText(f"{name} ({i + 1} von {total})")
+            QApplication.processEvents()
+            return not dlg.wasCanceled()
+        res = self.session.learn_logos_from_archive(n, progress)
+        dlg.close()
+        self._update_undo()
+        self.say(f"Logos aus der Ablage: {res['neu']} neu gelernt bei {res['lieferanten']} von {res['ordner']} "
+                 f"Lieferanten ({res['dateien']} PDFs angeschaut)" + (" – abgebrochen." if res["abgebrochen"]
+                                                                       else ". Rückgängig mit Strg+Z."))
+        return res
+
+    def ki_ratings(self) -> None:
+        from app.gui.ki_compare import RatingsDialog
+        dlg = RatingsDialog(self)
+        remember_geometry(dlg, "ki_bewertungen")
         dlg.exec()
 
     def _make_compare_dialog(self, row: int):

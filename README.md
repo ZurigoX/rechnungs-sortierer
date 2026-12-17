@@ -267,6 +267,15 @@ Steht der Firmenname nur im Logo (Bild oder Grafik, z. B. «UBS»), fehlt er im 
 - Gescannte Seiten (die ganze Seite ist ein Bild) haben keine einzelnen Logo-Grafiken; dort liest die
   normale Texterkennung den Schriftzug mit.
 
+**Logos schneller lernen:**
+- Beim Ablegen (bestaetigter Lieferant) - wie bisher.
+- *KI > Logos lernen, wenn KI-Bild und Regeln einig sind* (Standard: ein): erkennt die KI auf dem Seitenbild
+  denselben Lieferanten wie die Regeln (Text, IBAN), wird das Logo sofort gelernt - ohne Ablegen. Zwei
+  unabhaengige Quellen; sagt nur die KI etwas, wird nichts gelernt (sonst wuerde sie ihre Fehler einpraegen).
+- *KI > Logos aus der Ablage lernen…*: die neuesten N PDFs jedes Lieferanten-Ordners; der Ordnername ist der
+  richtige Lieferant. Ohne KI, schnell, Rueckgaengig mit Strg+Z. Gleiche Grafik bei mehreren Lieferanten
+  wird als mehrdeutig markiert und nicht verwendet.
+
 **Logo gewinnt:** Ein gelerntes Logo geht vor dem Namen aus dem Text - auch wenn der Text sicher ist
 (z. B. Logo «Credit Suisse», im Kleingedruckten «UBS Switzerland AG»). Mehrdeutige Logos zaehlen nicht.
 
@@ -533,6 +542,18 @@ einzelne), Variante waehlen (mit Bild / nur Text / beides). Je Modell eine Spalt
 gruen = gleich, hellgruen = aehnlich, rot = anders; im Kopf die Trefferzahl. Modelle ohne Bildverstaendnis
 (laut Ollama) werden nur mit Text gefragt. *Als Text-/Bildmodell verwenden* uebernimmt das markierte Modell.
 Tipp: zuerst die Maske korrigieren, dann vergleichen.
+
+### Modelle bewerten
+Im Fenster *KI-Modelle vergleichen* nach dem Lauf je Modell optional eine Note (1-5) waehlen und
+*Bewertung speichern*. Gespeichert werden je Modell und Variante (Bild/Text): Treffer gegenueber der Maske,
+die einzelnen Felder, Dauer und Note (`ki_bewertungen.jsonl` im Datenordner). Nochmals speichern im selben
+Lauf ersetzt, zaehlt nicht doppelt. **Vorher die Maske korrigieren** - sie ist der Massstab.
+
+*Auswertung…* (oder Menue *KI > Modell-Bewertungen…*): je Modell der Durchschnitt aus den **letzten X**
+Bewertungen (einstellbar, 0 = alle) - Treffer %, Note, Sekunden und die Trefferquote je Feld; beste zuerst,
+Spalten sortierbar. Auf der Kommandozeile:
+
+    python -m app.kivergleich --auswertung --letzte 20
 
 ### Modelle mit Sollwerten vergleichen (Trefferquote)
 Mit derselben `soll.csv` nacheinander verschiedene Modelle pruefen (die Einstellungen bleiben unveraendert):

@@ -4780,3 +4780,181 @@ def test_gui_reset_dialog(tmp_path, monkeypatch):
     w.undo()                                                     # Strg+Z stellt Gelerntes wieder her
     assert "SBB" in load_learned()
     w.close()
+
+
+# ---------- Bewertungen der KI-Modelle ----------
+def test_ratings_summary_last_n(tmp_path, monkeypatch, capsys):
+    from app import kivergleich
+    from app.llm import ratings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    full = {"Lieferant": "gleich", "Leistung": "gleich"}
+    half = {"Lieferant": "anders", "Leistung": "aehnlich"}
+    for k in range(6):                                          # alt: schlecht, neu: gut
+        ratings.add([ratings.make(f"r{k}", f"d{k}.pdf", "qwen3.5:9b", "Bild", half if k < 3 else full, 20 + k,
+                                  note=2 if k < 3 else 5)])
+    ratings.add([ratings.make("r9", "x.pdf", "qwen2.5:7b", "Text", {"Lieferant": "leer"}, 5.0)])
+    items = ratings.load()
+    for k, e in enumerate(items):                               # eindeutige Zeiten (Reihenfolge)
+        e["zeit"] = f"2026-12-17T10:00:{k:02d}"
+    allr = {r["modell"]: r for r in ratings.summary(0, items)}
+    assert allr["qwen3.5:9b"]["anzahl"] == 6 and allr["qwen3.5:9b"]["prozent"] == 75.0
+    assert allr["qwen3.5:9b"]["note"] == 3.5 and allr["qwen3.5:9b"]["felder"] == {"Lieferant": 50, "Leistung": 100}
+    last3 = {r["modell"]: r for r in ratings.summary(3, items)}
+    assert last3["qwen3.5:9b"]["prozent"] == 100.0 and last3["qwen3.5:9b"]["note"] == 5.0
+    assert last3["qwen3.5:9b"]["sekunden"] == 24.0 and last3["qwen2.5:7b"]["prozent"] == 0.0
+    assert [r["modell"] for r in ratings.summary(3, items)] == ["qwen3.5:9b", "qwen2.5:7b"]   # beste zuerst
+    # gleicher Lauf nochmals gespeichert: ersetzt
+    ratings.add([ratings.make("r9", "x.pdf", "qwen2.5:7b", "Text", {"Lieferant": "gleich"}, 5.0)])
+    assert len(ratings.load()) == 7
+    assert kivergleich.main(["--auswertung", "--letzte", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "letzten 3" in out and "qwen3.5:9b" in out and "100.0%" in out
+
+
+def test_gui_compare_save_ratings_and_stats(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from app.gui.ki_compare import RatingsDialog
+    from app.gui.main import MainWindow
+    from app.llm import ratings
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    srv = _FakeOllama(lambda req: {"dokumenttyp": "Rechnung", "ersteller": "SBB" if "3.5" in req["model"] else "Swisscom",
+                                   "leistung": "", "kategorie": "ÖV", "nummer": "", "datum": "", "betrag": "",
+                                   "sicherheit": 0.7}, models=("qwen2.5:7b", "qwen3.5:9b"))
+    try:
+        _ki_settings(srv.url, vision="")
+        w = MainWindow(profile="P", use_ocr=False)
+        w.session.input_dir = src
+        w.run(wait=True)
+        w.table.selectRow(1)
+        w.show_doc(1)
+        dlg = w._make_compare_dialog(1)
+        dlg._check_all(True)
+        dlg.start()
+        end = time.time() + 15
+        while time.time() < end and dlg.worker.isRunning():
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+        assert dlg.btn_save.isEnabled()
+        dlg.set_note(1, 2)
+        dlg.set_note(2, 5)
+        assert dlg.save_ratings() == 2
+        assert dlg.save_ratings() == 2 and len(ratings.load()) == 2          # gleicher Lauf: ersetzt
+        by = {e["modell"]: e for e in ratings.load()}
+        assert by["qwen3.5:9b"]["variante"] == "Bild" and by["qwen3.5:9b"]["note"] == 5
+        assert by["qwen2.5:7b"]["variante"] == "Text" and by["qwen2.5:7b"]["felder"]["Lieferant"] == "anders"
+        assert by["qwen3.5:9b"]["felder"]["Lieferant"] == "gleich"
+        st = RatingsDialog(dlg)
+        assert st.table.item(0, 0).text() == "qwen3.5:9b"                   # beste zuerst
+        st.last.setValue(1)
+        assert st.table.rowCount() == 2
+        dlg.reject()
+        w.close()
+    finally:
+        srv.close()
+
+
+# ---------- Lernen mit der KI-Bilderkennung und aus der Ablage ----------
+def _ubs_letter_with_text(path):
+    import pymupdf
+    _bank_letter(path, _logo_png(), "088208127645")
+    d = pymupdf.open(str(path))
+    d[0].insert_text((300, 88), "UBS Switzerland AG, Bahnhofstrasse 45, 8001 Zürich", fontsize=10)
+    d.save(str(path) + ".tmp.pdf")
+    d.close()
+    import os
+    os.replace(str(path) + ".tmp.pdf", str(path))
+
+
+def test_logo_learned_when_ki_image_and_rules_agree(tmp_path, monkeypatch):
+    from app.recognition.learned import load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "UBS").mkdir()
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _ubs_letter_with_text(src / "ubs.pdf")
+    srv = _FakeOllama({"dokumenttyp": "Kontoauszug", "ersteller": "UBS Switzerland AG", "leistung": "",
+                       "kategorie": "Bank & Karten", "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.9})
+    try:
+        st = _ki_settings(srv.url)
+        st.ki_modus = "immer"
+        st.save()
+        s = Session(profile="P", use_ocr=False)
+        s.analyze(s.collect(src))
+        assert s.docs[0].values["Lieferant"] == "UBS"
+        logos = load_learned().get("_logos") or {}
+        assert [e["lieferant"] for e in logos.values()] == ["UBS"]
+        assert s.ki_learned == ["Logo für UBS gelernt (KI-Bild und Regeln einig)"]
+        # zweites Mal: Logo schon bekannt -> nichts Neues
+        s2 = Session(profile="P", use_ocr=False)
+        s2.analyze(s2.collect(src))
+        assert s2.docs[0].values["Lieferant"] == "UBS" and not s2.ki_learned
+        # abgeschaltet: nichts lernen
+        from app.recognition.learned import save_learned
+        save_learned({})
+        st = Settings.load()
+        st.ki_logos_lernen = False
+        st.save()
+        s3 = Session(profile="P", use_ocr=False)
+        s3.analyze(s3.collect(src))
+        assert not (load_learned().get("_logos") or {}) and not s3.ki_learned
+    finally:
+        srv.close()
+
+
+def test_logo_not_learned_when_ki_and_rules_disagree(tmp_path, monkeypatch):
+    from app.recognition.learned import load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "UBS").mkdir()
+    (abl / "Credit Suisse").mkdir()
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _ubs_letter_with_text(src / "ubs.pdf")
+    srv = _FakeOllama({"dokumenttyp": "Kontoauszug", "ersteller": "Credit Suisse", "leistung": "",
+                       "kategorie": "Bank & Karten", "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.9})
+    try:
+        st = _ki_settings(srv.url)
+        st.ki_modus = "immer"
+        st.save()
+        s = Session(profile="P", use_ocr=False)
+        s.analyze(s.collect(src))
+        assert not (load_learned().get("_logos") or {}) and not s.ki_learned     # nur eine Quelle: nicht lernen
+    finally:
+        srv.close()
+
+
+def test_learn_logos_from_archive(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.recognition.learned import load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for name, logo in (("UBS", _logo_png()), ("Swisscom", _logo_png("SWC", (0.1, 0.2, 0.7)))):
+        (abl / name / "2026").mkdir(parents=True)
+        for k in range(3):
+            _bank_letter(abl / name / "2026" / f"{name}_{k}.pdf", logo, f"{k}")
+    s = Session(profile="P", use_ocr=False)
+    calls = []
+    res = s.learn_logos_from_archive(2, lambda i, n, name: calls.append(name) or True)
+    assert res["lieferanten"] == 2 and res["dateien"] == 4 and res["neu"] == 2 and not res["abgebrochen"]
+    sups = sorted(e["lieferant"] for e in load_learned()["_logos"].values())
+    assert sups == ["Swisscom", "UBS"] and "UBS" in calls
+    # danach: Scan ohne Text nur mit Logo -> Lieferant ueber das Logo
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    import pymupdf
+    d = pymupdf.open()
+    p = d.new_page(width=595, height=842)
+    p.insert_image(pymupdf.Rect(60, 40, 230, 100), stream=_logo_png("SWC", (0.1, 0.2, 0.7)))
+    d.save(str(src / "scan.pdf"))
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze(s2.collect(src))
+    assert s2.docs[0].values["Lieferant"] == "Swisscom"
+    # Abbrechen und Rueckgaengig in der Oberflaeche
+    s.undo()
+    assert not (load_learned().get("_logos") or {})
+    res = s.learn_logos_from_archive(2, lambda i, n, name: False)
+    assert res["abgebrochen"] and res["neu"] == 0

@@ -11,6 +11,10 @@ Im Spaltenkopf steht die Trefferzahl (gleiche/aehnliche Werte von den Feldern, d
 sind). Sind die Werte in der Maske richtig, zeigt das, welches Modell dieses Dokument am besten versteht.
 Ein Modell laesst sich direkt als Text- oder Bildmodell uebernehmen.
 
+Bewerten: in der letzten Zeile je Modell eine Note 1-5 waehlen (optional) und 'Bewertung speichern'. Gespeichert
+werden Trefferzahl, Felder, Dauer und Note (app.llm.ratings); 'Auswertung…' zeigt je Modell den Durchschnitt
+aus den letzten X Bewertungen.
+
 Modelle, die laut Ollama keine Bilder verstehen, werden bei 'mit Bild' nur mit Text gefragt.
 """
 from __future__ import annotations
@@ -21,13 +25,15 @@ import time
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel,
-                               QListWidget, QListWidgetItem, QPushButton, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from app.gui.ki_dialog import proposal
 
 ROWS = ["Typ", "Lieferant", "Leistungsart", "Leistung", "Nummer", "Datum", "Betrag", "Sicherheit", "Sekunden",
-        "Hinweis"]
+        "Hinweis", "Note (1–5)"]
+NOTE_ROW = len(ROWS) - 1
+NOTES = ["–", "1 schlecht", "2", "3", "4", "5 sehr gut"]
 COMPARED = ROWS[:7]
 VARIANTS = [("bild", "mit Seitenbild (wenn das Modell Bilder versteht)"), ("text", "nur Text"),
             ("beides", "beides (mit und ohne Bild)")]
@@ -172,6 +178,15 @@ class KiCompareDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._update_buttons)
         for r, k in enumerate(ROWS):
             self.table.setItem(r, 0, QTableWidgetItem(self.current.get(k, "")))
+        self.results: dict[int, dict] = {}
+        self.run_id = ""
+        self.btn_save = QPushButton("Bewertung speichern")
+        self.btn_save.setToolTip("Treffer, Felder, Dauer und Note je Modell speichern (zuerst die Maske korrigieren).\n"
+                                 "Nochmals speichern ersetzt die Bewertung dieses Laufs.")
+        self.btn_save.clicked.connect(self.save_ratings)
+        self.btn_save.setEnabled(False)
+        self.btn_stats = QPushButton("Auswertung…")
+        self.btn_stats.clicked.connect(self.show_stats)
         self.btn_text = QPushButton("Als Textmodell verwenden")
         self.btn_image = QPushButton("Als Bildmodell verwenden")
         self.btn_text.clicked.connect(lambda: self._use("text"))
@@ -182,7 +197,7 @@ class KiCompareDialog(QDialog):
         bb.addWidget(QLabel("Grün = gleich wie aktuell, hellgrün = ähnlich, rot = anders. "
                             "Spalte anklicken, um das Modell zu übernehmen."))
         bb.addStretch(1)
-        for b in (self.btn_text, self.btn_image, close):
+        for b in (self.btn_save, self.btn_stats, self.btn_text, self.btn_image, close):
             bb.addWidget(b)
         right = QVBoxLayout()
         right.addWidget(self.table, 1)
@@ -236,12 +251,19 @@ class KiCompareDialog(QDialog):
         if not models:
             self.status.setText("Bitte mindestens ein Modell ankreuzen.")
             return
+        import uuid
         self.jobs = plan_jobs(models, self.variant.currentData(), self.vision)
+        self.results, self.run_id = {}, uuid.uuid4().hex[:12]
+        self.btn_save.setEnabled(False)
         self.table.setColumnCount(1 + len(self.jobs))
         self.table.setHorizontalHeaderLabels(["Aktuell (Maske)"] + [j[0] for j in self.jobs])
         for c in range(1, 1 + len(self.jobs)):
             for r in range(len(ROWS)):
                 self.table.setItem(r, c, QTableWidgetItem("…" if r == 0 else ""))
+            box = QComboBox()
+            box.addItems(NOTES)
+            box.setToolTip("Eigene Note für dieses Modell bei diesem Dokument (optional)")
+            self.table.setCellWidget(NOTE_ROW, c, box)
         self.btn_start.setText("Anhalten")
         self.status.setText(f"Frage {self.jobs[0][0]} … (das erste Laden eines Modells dauert)")
         self.worker = CompareWorker(self.session, self.row, self.jobs)
@@ -253,7 +275,9 @@ class KiCompareDialog(QDialog):
 
     def _result(self, k: int, name: str, vals: dict) -> None:
         col = k + 1
-        for r, key in enumerate(ROWS):
+        self.results[k] = vals
+        self.btn_save.setEnabled(True)
+        for r, key in enumerate(ROWS[:NOTE_ROW]):
             v = vals.get(key, "")
             it = QTableWidgetItem(v)
             it.setToolTip(v)
@@ -268,8 +292,7 @@ class KiCompareDialog(QDialog):
 
     def _finished(self, _err: str) -> None:
         self.btn_start.setText("Vergleich starten")
-        done = sum(1 for c in range(1, self.table.columnCount()) if self.table.item(len(ROWS) - 2, c)
-                   and self.table.item(len(ROWS) - 2, c).text())
+        done = len(self.results)
         self.status.setText(f"Fertig: {done} von {len(self.jobs)} Abfragen." if not self.worker.stop
                             else f"Angehalten nach {done} von {len(self.jobs)} Abfragen.")
         self._update_buttons()
@@ -291,8 +314,109 @@ class KiCompareDialog(QDialog):
             self.useModel.emit(kind, job[1])
             self.status.setText(f"{job[1]} wird als {'Text' if kind == 'text' else 'Bild'}modell verwendet.")
 
+    # ---------------------------------------------------------------- bewerten
+    def note_of(self, col: int) -> int | None:
+        box = self.table.cellWidget(NOTE_ROW, col)
+        return box.currentIndex() if box is not None and box.currentIndex() > 0 else None
+
+    def set_note(self, col: int, note: int) -> None:
+        self.table.cellWidget(NOTE_ROW, col).setCurrentIndex(note)
+
+    def save_ratings(self) -> int:
+        """Ergebnisse dieses Laufs als Bewertungen speichern. Modelle ohne Antwort zaehlen mit 0 Treffern."""
+        from app.llm import ratings
+        entries = []
+        for k, vals in sorted(self.results.items()):
+            name, text_model, image_model = self.jobs[k]
+            fields = {f: similarity(self.current[f], vals.get(f, ""), f) for f in COMPARED if self.current.get(f)}
+            try:
+                secs = float(str(vals.get("Sekunden", "")).split()[0])
+            except (ValueError, IndexError):
+                secs = None
+            entries.append(ratings.make(self.run_id, self.session.docs[self.row].label, text_model,
+                                        "Bild" if image_model else "Text", fields, secs, self.note_of(k + 1)))
+        n = ratings.add(entries) if entries else 0
+        self.status.setText(f"{n} Bewertungen gespeichert." if n else "Nichts zu speichern.")
+        return n
+
+    def show_stats(self) -> None:
+        dlg = RatingsDialog(self)
+        dlg.exec()
+
     def reject(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.stop = True
             self.worker.wait(500)
         super().reject()
+
+
+class RatingsDialog(QDialog):
+    """Auswertung der gespeicherten Bewertungen: je Modell Durchschnitt aus den letzten X."""
+
+    COLS = ["Modell", "Variante", "Bewertungen", "Treffer %", "Note Ø", "Sekunden Ø"]
+
+    def __init__(self, parent=None):
+        from app.llm.ratings import FIELDS
+        super().__init__(parent)
+        self.setWindowTitle("KI-Modelle – Auswertung der Bewertungen")
+        self.resize(1050, 420)
+        self.fields = FIELDS
+        self.last = QSpinBox()
+        self.last.setRange(0, 1000)
+        self.last.setValue(20)
+        self.last.setSpecialValueText("alle")
+        self.last.setSuffix(" Bewertungen je Modell")
+        self.last.setToolTip("Durchschnitt aus den letzten X Bewertungen jedes Modells (0 = alle)")
+        self.last.valueChanged.connect(lambda _: self.refresh())
+        self.table = QTableWidget(0, len(self.COLS) + len(FIELDS))
+        self.table.setHorizontalHeaderLabels(self.COLS + [f"{f} %" for f in FIELDS])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().hide()
+        self.table.setSortingEnabled(True)
+        self.info = QLabel("")
+        b_clear = QPushButton("Bewertungen löschen…")
+        b_clear.clicked.connect(self.clear)
+        close = QPushButton("Schliessen")
+        close.clicked.connect(self.accept)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Durchschnitt aus den letzten"))
+        top.addWidget(self.last)
+        top.addStretch(1)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.info, 1)
+        bottom.addWidget(b_clear)
+        bottom.addWidget(close)
+        lay = QVBoxLayout(self)
+        lay.addLayout(top)
+        lay.addWidget(self.table, 1)
+        lay.addLayout(bottom)
+        self.refresh()
+
+    def refresh(self) -> list[dict]:
+        from app.llm.ratings import load, summary
+        rows = summary(self.last.value())
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            vals = [row["modell"], row["variante"], row["anzahl"], row["prozent"], row["note"], row["sekunden"]] + \
+                   [row["felder"].get(f) for f in self.fields]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem()
+                if isinstance(v, (int, float)):
+                    it.setData(Qt.ItemDataRole.DisplayRole, v)        # zahlenrichtig sortieren
+                else:
+                    it.setText("" if v is None else str(v))
+                if c == 0:
+                    it.setToolTip(f"{row['von']} bis {row['bis']}")
+                self.table.setItem(r, c, it)
+        self.table.setSortingEnabled(True)
+        self.table.resizeColumnsToContents()
+        self.info.setText(f"{len(load())} Bewertungen gespeichert. Sortieren: Spaltenkopf anklicken.")
+        return rows
+
+    def clear(self) -> None:
+        if QMessageBox.question(self, "Bewertungen", "Alle gespeicherten Bewertungen löschen?") == \
+                QMessageBox.StandardButton.Yes:
+            from app.llm.ratings import clear
+            clear()
+            self.refresh()

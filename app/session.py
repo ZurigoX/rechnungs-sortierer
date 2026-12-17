@@ -195,6 +195,7 @@ class Session:
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
         self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
+        self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
 
     # ------------------------------------------------------------ Auswahl
@@ -385,6 +386,41 @@ class Session:
             save_learned(data)
         return n
 
+    def learn_logos_from_archive(self, per_supplier: int = 5, progress=None) -> dict:
+        """Logos aus der bestehenden Ablage lernen: der Ordnername ist der richtige Lieferant.
+
+        Je Lieferanten-Ordner (aller Empfaenger des Profils) die neuesten `per_supplier` PDFs, erste Seite.
+        Gleiche Grafik bei mehreren Lieferanten (Frankierung, Konzernlogo) wird als mehrdeutig markiert und
+        nicht verwendet. progress(i, n, name) -> False bricht ab. Rueckgaengig mit Strg+Z (checkpoint).
+        """
+        from app.recognition.learned import load_learned, save_learned
+        from app.recognition.logo import page_logos, remember_logos
+        from app.storage.folders import list_supplier_folders
+        roots = [Path(r.ablage) for r in self.profile.empfaenger if r.ablage and Path(r.ablage).is_dir()]
+        folders = [(root, name) for root in roots for name in list_supplier_folders(root)]
+        self.checkpoint("Logos aus der Ablage lernen")
+        data = load_learned()
+        res = {"lieferanten": 0, "dateien": 0, "neu": 0, "ordner": len(folders), "abgebrochen": False}
+        for i, (root, name) in enumerate(folders):
+            if progress and progress(i, len(folders), name) is False:
+                res["abgebrochen"] = True
+                break
+            pdfs = sorted((p for p in (root / name).rglob("*") if p.suffix.lower() == ".pdf" and p.is_file()),
+                          key=lambda p: p.stat().st_mtime, reverse=True)[:per_supplier]
+            got = 0
+            for pdf in pdfs:
+                try:
+                    lgs = page_logos(pdf, 1, self.settings)
+                except Exception:
+                    continue
+                res["dateien"] += 1
+                got += remember_logos(lgs, name, data)
+            if got:
+                res["lieferanten"] += 1
+                res["neu"] += got
+        save_learned(data)
+        return res
+
     def layout_for(self, pdf: Path, page_no: int):
         """Woerter mit Lage und Seitengroesse (gelernte Bereiche, Wert neben/unter Beschriftung)."""
         from app.recognition.layout import Layout
@@ -494,6 +530,8 @@ class Session:
     def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
         single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""
         values, conf = row_values(r, self.settings, single)
+        if r.get("ki_gelernt"):
+            self.ki_learned.append(r["ki_gelernt"])      # Meldung fuer die Oberflaeche (Statuszeile)
         return Doc(parts, values, dict(values), conf, r)
 
     # ------------------------------------------------------------ Liste speichern / wiederherstellen

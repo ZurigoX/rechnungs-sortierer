@@ -136,6 +136,8 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
         return
     if g is None:
         return
+    if g.via_image and g.supplier:                      # fuer das Lernen aus Uebereinstimmung (s. unten)
+        r["ki_bild_lieferant"] = g.supplier if g.supplier in known else (match_known(g.supplier, known) or "")
     # Dokumenttyp: KI nur, wenn die Regeln unsicher sind
     if g.doctype and g.doctype != dt.name:
         if dt.confidence < 0.5:
@@ -343,6 +345,34 @@ def _fill_by_layout(r: dict, layout) -> None:
             r["fields"][fkey] = found_for(key, v, 0.55, f"Lage: {how}")
 
 
+def _learn_logo_if_agreed(sup, ki_folder: str, logos, page_no: int, settings: Settings) -> str:
+    """Logo sofort lernen, wenn KI (Seitenbild) und Regeln unabhaengig denselben Lieferanten finden.
+
+    Zwei unabhaengige Quellen sind sich einig -> das Logo im Briefkopf gehoert sehr wahrscheinlich zu diesem
+    Lieferanten. Danach wird der Lieferant auch bei Scans ohne Text am Logo erkannt. Nur fuer bekannte
+    Lieferanten-Ordner, nicht wenn der Lieferant schon ueber das Logo erkannt wurde, abschaltbar
+    (Einstellung ki_logos_lernen). Liefert eine Meldung oder ''.
+    """
+    if not getattr(settings, "ki_logos_lernen", True) or not ki_folder or sup is None:
+        return ""
+    if sup.confidence < 0.6 or (sup.folder or "") != ki_folder or sup.source.startswith("gelernt (Logo)"):
+        return ""
+    from app.recognition.learned import load_learned, save_learned
+    from app.recognition.logo import remember_logos
+    try:
+        lgs = logos(page_no, False)
+    except Exception:
+        return ""
+    if not lgs:
+        return ""
+    data = load_learned()
+    n = remember_logos(lgs, ki_folder, data)
+    if not n:
+        return ""
+    save_learned(data)
+    return f"Logo für {ki_folder} gelernt (KI-Bild und Regeln einig)"
+
+
 def _service_from_headline(svc, seg_layout, sup, known: list[str], settings: Settings, payee=None):
     """Groesste Ueberschrift (kein Firmenname/Logo, keine Adresse) als Leistung, wenn die Regeln unsicher sind.
 
@@ -501,6 +531,8 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         _apply_ki(r, main_text, categories, settings, ki, doctypes, known,
                   (lambda: page_image(seg.page_from)) if page_image else None,
                   (lambda: seg_layout(1)) if seg_layout else None)
+        if logos and r.get("ki_bild_lieferant"):
+            r["ki_gelernt"] = _learn_logo_if_agreed(sup, r["ki_bild_lieferant"], logos, seg.page_from, settings)
     r["logos"] = logo_hashes                       # Fingerabdruecke der Logos (zum Lernen)
     r["learned"] = apply_learned(r, main_text, doctypes, categories, learned, seg_layout)   # Gelerntes geht vor
     if seg_layout:

@@ -114,8 +114,11 @@ def main(argv: list[str] | None = None) -> int:
     from app.storage.folders import list_supplier_folders
     ap = argparse.ArgumentParser(prog="python -m app.kivergleich", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("dateien", nargs="+", type=Path, help="PDFs/Dateien oder Ordner")
-    ap.add_argument("--modelle", nargs="+", required=True, help="z. B. qwen2.5:7b+qwen2.5vl:7b qwen3.5:9b")
+    ap.add_argument("dateien", nargs="*", type=Path, help="PDFs/Dateien oder Ordner")
+    ap.add_argument("--modelle", nargs="+", help="z. B. qwen2.5:7b+qwen2.5vl:7b qwen3.5:9b")
+    ap.add_argument("--auswertung", action="store_true",
+                    help="gespeicherte Bewertungen zeigen (aus 'KI-Modelle vergleichen' in der Oberflaeche)")
+    ap.add_argument("--letzte", type=int, default=0, help="mit --auswertung: Durchschnitt der letzten X je Modell")
     ap.add_argument("--ohne-bild", action="store_true", help="nur Text schicken (kein Seitenbild)")
     ap.add_argument("--varianten", choices=["bild", "text", "beides"], default="bild",
                     help="bild = mit Seitenbild (Standard), text = nur Text, beides = jedes Modell zweimal")
@@ -125,6 +128,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="Sekunden pro Anfrage (Standard 300; das erste Laden eines Modells dauert)")
     ap.add_argument("--no-ocr", action="store_true")
     args = ap.parse_args(argv)
+    if args.auswertung:
+        from app.llm.ratings import format_table, summary
+        print(("Durchschnitt der letzten %d Bewertungen je Modell\n" % args.letzte if args.letzte else
+               "Alle Bewertungen\n") + format_table(summary(args.letzte)))
+        return 0
+    if not args.dateien or not args.modelle:
+        ap.error("Dateien und --modelle angeben (oder --auswertung)")
     files, problems = collect(args.dateien)
     for p in problems:
         print("FEHLER " + p)
