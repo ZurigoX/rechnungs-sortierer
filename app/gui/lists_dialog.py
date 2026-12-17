@@ -516,7 +516,8 @@ class ListsDialog(QDialog):
         lay = QVBoxLayout(w)
         info = QLabel("Regeln aus 'Korrekturen lernen'. <b>wenn/dann</b>: wurde 'Wenn' erkannt (leer = nichts), "
                       "gilt 'Dann'. <b>Beschriftung</b>: der Wert steht hinter diesem Text. <b>IBAN</b>: diese IBAN "
-                      "gehört zum Lieferanten. Zellen per Doppelklick ändern.")
+                      "gehört zum Lieferanten. <b>Bereich</b>: Stelle auf der Seite (gelernt aus Markieren/Korrigieren). "
+                      "Zellen per Doppelklick ändern.")
         info.setWordWrap(True)
         lay.addWidget(info)
         self.rule_filter = QLineEdit()
@@ -549,7 +550,7 @@ class ListsDialog(QDialog):
             self.rule_table.insertRow(k)
             for c, key in enumerate(("lieferant", "feld", "art", "wenn", "dann")):
                 it = QTableWidgetItem(r[key] if key != "wenn" or r["art"] != "wenn/dann" else (r[key] or "(nichts)"))
-                editable = (key == "dann") or (key == "wenn" and r["art"] in ("wenn/dann", "IBAN"))
+                editable = (key == "dann" and r["art"] != "Bereich") or (key == "wenn" and r["art"] in ("wenn/dann", "IBAN"))
                 if not editable:
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.rule_table.setItem(k, c, it)

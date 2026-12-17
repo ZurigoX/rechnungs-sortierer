@@ -38,7 +38,7 @@ Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Da
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
 - Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.6` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+  Tag `v0.9.7` pushen; Setup und ZIP unter "Artifacts" herunterladen.
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -240,7 +240,24 @@ Rueckgaengig, korrigieren, erneut ablegen.
 - Empfaenger nicht erkannt (mehrere im Profil): in den Unbekannt-Ordner des Profils, darunter Lieferant;
   ohne Unbekannt-Ordner in die Ablage des ersten Empfaengers.
 
+## Erkennung mit der Lage auf der Seite
+- **Gelernte Bereiche:** Wird ein Wert (Nummer, Datum, Leistungsdatum, Betrag) mit *PDF* markiert oder
+  korrigiert und dann *Korrekturen lernen* gedrueckt, merkt sich die App fuer diesen Lieferanten, WO der Wert
+  stand: relativ zur Beschriftung daneben oder darueber (z. B. «Belegnr.») und relativ zur Seite. Bei der
+  naechsten Rechnung wird zuerst dort gelesen - auch wenn der Scan verschoben ist. *Warum?* zeigt dann
+  «gelernter Bereich auf der Seite bei «Belegnr.»»; unter *Listen > Gelernte Regeln* als Art *Bereich*.
+- **Wert neben/unter der Beschriftung:** Fehlt nach der Text-Erkennung Nummer, Datum oder Betrag, sucht die
+  App rechts neben oder direkt unter ueblichen Beschriftungen (Rechnungsnummer, Rechnungsdatum, Total ...).
+  Solche Werte sind gelb (unsicher) und in *Warum?* als «über die Lage gefunden» erkennbar.
+
+## Zusatz im Dateinamen
+Feld *Zusatz*: freier Text fuer den Dateinamen, z. B. die Behandlung beim Arzt ("Knie MRI"). Mit *PDF* aus
+dem Dokument markierbar, wird nicht gelernt. Platzhalter `{Zusatz}` (in den Standardvorlagen nach
+`{Leistung}`; leer = faellt weg).
+
 ## Listen bearbeiten und Erkennung erklaeren
+Mouseover auf ein Feld (oder einen Spaltenkopf der Liste) erklaert, was hineingehoert.
+
 **Menue Listen**: Masken fuer alles, was in den Auswahlfeldern steht:
 - *Lieferanten*: alle Ordner der Ablagen plus eingetragene Lieferanten (📁 = Ordner vorhanden); je
   Lieferant weitere Namen/Webadressen (Alias) und Typ-Unterordner (automatisch/ja/nein). Neu, Umbenennen
@@ -252,7 +269,15 @@ Rueckgaengig, korrigieren, erneut ablegen.
   loeschen.
 Nach dem Speichern bietet die App an, offene Dokumente ohne eigene Korrekturen neu zu erkennen;
 *Rueckgaengig* nimmt die Aenderung zurueck. Wer im Feld *Lieferant* oder *Leistungsart* einen neuen Namen
-eintippt, legt ihn gleich an - er steht sofort in der Auswahl.
+eintippt, legt ihn gleich an - er steht sofort in der Auswahl. Bei einer neuen *Leistungsart* fragt die App
+nach: meist ist das eher eine *Leistung* ("Als Leistung übernehmen").
+
+Leistungsarten (Stand 8): Auto (Service, Reparatur, Versicherung, Verkehrssteuer, Treibstoff), Gesundheit
+(Arzt, Spital, Zahnarzt, Apotheke), Krankenkasse, ÖV, Ferien & Reisen, Bank & Karten (Konto, Depot,
+Kreditkarte), Internet & TV, Handy, Strom, Heizung & Gas, Wasser & Abfall, Miete & Nebenkosten,
+Versicherung, Steuern, Abos & Medien, Handwerker & Haushalt, Einkauf, Bildung & Kinder, Mitgliedschaft &
+Verein, Vorsorge. Beim Update werden die alten, unveraenderten Leistungsarten (Auto Service, Zahnarzt,
+Kreditkarte ...) entfernt und gelernte Regeln umgestellt; selbst geaenderte bleiben stehen.
 
 **Warum? – Erkennung erklaeren** (Knopf unter *Korrekturen lernen*, Strg+I, auch als Tooltip der Felder):
 je Feld Wert, Sicherheit und die Regel dahinter (Briefkopf, Stichwoerter mit Punkte-Rangliste aller Typen

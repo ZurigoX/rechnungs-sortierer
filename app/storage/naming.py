@@ -90,8 +90,9 @@ class Target:
 
 def build_values(*, supplier: str = "", doctype: str = "", number: str = "", date_iso: str = "",
                  date_display: str = "", service: str = "", category: str = "", service_date: str = "",
-                 amount: str = "", currency: str = "", recipient: str = "") -> dict[str, str]:
+                 amount: str = "", currency: str = "", recipient: str = "", extra: str = "") -> dict[str, str]:
     return {
+        "Zusatz": extra,
         "Empfaenger": recipient if recipient != "?" else "",
         "Lieferant": supplier, "Typ": doctype, "Nummer": number, "Datum": date_display,
         "Inhalt": service or category, "Leistung": service, "Leistungsart": category,
@@ -100,7 +101,8 @@ def build_values(*, supplier: str = "", doctype: str = "", number: str = "", dat
     }
 
 
-PLACEHOLDERS = ["Lieferant", "Typ", "Nummer", "Datum", "Leistung", "Leistungsart", "Inhalt", "Leistungsdatum",
+PLACEHOLDERS = ["Lieferant", "Typ", "Nummer", "Datum", "Leistung", "Zusatz", "Leistungsart", "Inhalt",
+                "Leistungsdatum",
                 "Jahr", "Monat", "Betrag", "Waehrung", "Empfaenger"]
 
 

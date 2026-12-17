@@ -146,7 +146,10 @@ def explain(row: dict, values: dict, detected: dict, doctypes: dict, categories:
             continue
         hint = f.hint or ""
         is_learned = hint.startswith("gelernt")
-        reason = (f"gelernte Beschriftung «{hint.split(':', 1)[1].strip()}»" if is_learned
+        reason = (f"gelernter Bereich auf der Seite {hint.split('Bereich', 1)[1].strip()}"
+                  if hint.startswith("gelernt: Bereich")
+                  else f"über die Lage gefunden: {hint[5:].strip()}" if hint.startswith("Lage:")
+                  else f"gelernte Beschriftung «{hint.split(':', 1)[1].strip()}»" if is_learned
                   else "häufigste Währung im Text" if hint == "Haeufigkeit"
                   else f"steht bei «{hint}»" if hint else "Muster im Text")
         out.append(Explanation(key, values.get(key, ""), f.confidence, reason, [],

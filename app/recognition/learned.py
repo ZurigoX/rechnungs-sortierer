@@ -126,8 +126,13 @@ def _value_pos(line: str, key: str, value: str) -> int | None:
 
 
 # ---------------------------------------------------------------- Lernen
-def learn(values: dict, detected: dict, row: dict, text: str, path: Path | None = None) -> list[str]:
-    """Korrekturen eines Dokuments merken. Liefert lesbare Meldungen."""
+def learn(values: dict, detected: dict, row: dict, text: str, path: Path | None = None,
+          zones: dict | None = None) -> list[str]:
+    """Korrekturen eines Dokuments merken. Liefert lesbare Meldungen.
+
+    zones: {Feld: Bereich} aus der Lage auf der Seite (markiert oder gefunden), siehe layout.zone_from_rect.
+    """
+    zones = zones or {}
     from app.storage.folders import remember_alias
     supplier = values.get("Lieferant", "").strip()
     if not supplier:
@@ -156,9 +161,16 @@ def learn(values: dict, detected: dict, row: dict, text: str, path: Path | None 
         new, old = values.get(key, ""), detected.get(key, "")
         if new and new != old:
             label = find_label(text, key, new)
+            rule = {}
             if label:
-                rules[key] = {"label": label}
+                rule["label"] = label
                 msgs.append(f"{supplier}: {key} steht nach '{label}'")
+            if zones.get(key):
+                rule["bereich"] = zones[key]
+                where = f"bei «{zones[key]['anker']}»" if zones[key].get("anker") else "an dieser Stelle der Seite"
+                msgs.append(f"{supplier}: {key} steht {where} (Bereich gemerkt)")
+            if rule:
+                rules[key] = rule
             else:
                 msgs.append(f"{supplier}: {key} '{new}' nicht im Text gefunden - nicht gelernt")
     save_learned(data, path)
@@ -174,8 +186,23 @@ def learned_supplier(ibans: list[str], data: dict | None = None) -> str | None:
     return None
 
 
-def apply_learned(r: dict, text: str, doctypes: dict, categories: dict, data: dict | None = None) -> list[str]:
-    """Regeln des Lieferanten auf ein Erkennungs-Ergebnis anwenden (veraendert r). Liefert Treffer."""
+def found_for(key: str, v: str, conf: float, hint: str):
+    """Found-Objekt fuer ein Feld der Pruefmaske (Datum/Leistungsdatum in ISO umrechnen)."""
+    from app.recognition.fields import Found
+    if key == "Datum":
+        return Found(v.replace(".", "-"), conf, hint, v)
+    if key == "Leistungsdatum":
+        a, _, b = v.partition("-")                      # '2026.12.01-2026.12.31'
+        return Found(a.replace(".", "-") + (("/" + b.replace(".", "-")) if b else ""), conf, hint, v)
+    return Found(v, conf, hint)
+
+
+def apply_learned(r: dict, text: str, doctypes: dict, categories: dict, data: dict | None = None,
+                  layout=None) -> list[str]:
+    """Regeln des Lieferanten auf ein Erkennungs-Ergebnis anwenden (veraendert r). Liefert Treffer.
+
+    layout(seite) -> Layout der Dokumentseite (1-basiert) fuer gelernte Bereiche; ohne nur Beschriftungen.
+    """
     from app.recognition.category import CategoryGuess
     from app.recognition.doctype import DocTypeGuess
     from app.recognition.fields import Found
@@ -204,20 +231,24 @@ def apply_learned(r: dict, text: str, doctypes: dict, categories: dict, data: di
                 hits.append(key)
                 break
     for key, fkey in LABEL_FIELDS.items():
-        label = (rules.get(key) or {}).get("label") if isinstance(rules.get(key), dict) else None
+        rule = rules.get(key) if isinstance(rules.get(key), dict) else {}
+        zone, label = rule.get("bereich"), rule.get("label")
+        if zone and layout:                              # zuerst der gelernte Bereich auf der Seite
+            from app.recognition.layout import read_zone
+            try:
+                lay = layout(int(zone.get("seite", 1)))
+            except Exception:
+                lay = None
+            v, how = read_zone(lay, zone, key) if lay else ("", "")
+            if v:
+                r["fields"][fkey] = found_for(key, v, 0.97, f"gelernt: Bereich {how}")
+                hits.append(key)
+                continue
         if not label:
             continue
         v = _value_after_label(text, label, key)
         if not v:
             continue
-        hint = f"gelernt: {label}"
-        if key == "Datum":
-            r["fields"][fkey] = Found(v.replace(".", "-"), 0.95, hint, v)
-        elif key == "Leistungsdatum":
-            a, _, b = v.partition("-")                      # '2026.12.01-2026.12.31'
-            iso = a.replace(".", "-") + (("/" + b.replace(".", "-")) if b else "")
-            r["fields"][fkey] = Found(iso, 0.95, hint, v)
-        else:
-            r["fields"][fkey] = Found(v, 0.95, hint)
+        r["fields"][fkey] = found_for(key, v, 0.95, f"gelernt: {label}")
         hits.append(key)
     return hits

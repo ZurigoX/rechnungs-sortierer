@@ -27,7 +27,7 @@ from app.storage.metadata import row_values
 from app.storage.naming import Target, build_values, make_target, supplier_folder_name
 from app.storage.writer import Writer, undo
 
-FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Nummer", "Datum", "Leistungsdatum",
+FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum", "Leistungsdatum",
           "Betrag", "Waehrung"]
 FILED = ("abgelegt", "bereits abgelegt", "Duplikat")
 UNSURE = 0.7          # darunter gilt ein Wert als unsicher (gelb)
@@ -75,6 +75,7 @@ class Doc:
     path: Path | None = None
     xml: Path | None = None
     tables: dict = field(default_factory=dict)   # {(pdf, seite): Table} - in der Oberflaeche bearbeitet
+    picks: dict = field(default_factory=dict)    # {Feld: (pdf, seite, Bereich)} - im PDF markiert (zum Lernen)
     uid: int = field(default_factory=lambda: next(_UID))   # bleibt bei Kopien fuer Rueckgaengig gleich
 
     @property
@@ -187,6 +188,7 @@ class Session:
         self.last_protocol: Path | None = None
         self.learned: list[str] = []
         self._words: dict[tuple[Path, int], list] = {}
+        self._sizes: dict[tuple[Path, int], tuple[float, float]] = {}
         from app.pdf.localcache import LocalCopies
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
@@ -267,10 +269,25 @@ class Session:
             segs = [Segment(1, max(len(pages), 1), 1.0, ["ganze Datei"])]
         else:
             segs = propose_segments(pages, self.settings.eigene_namen)
+        layout = lambda no, pdf=pdf: self.layout_for(pdf, no)
         for i, seg in enumerate(segs, 1):
-            r = self._analyze(pages, seg, i)
+            r = self._analyze(pages, seg, i, layout=layout)
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
         return out
+
+    def layout_for(self, pdf: Path, page_no: int):
+        """Woerter mit Lage und Seitengroesse (gelernte Bereiche, Wert neben/unter Beschriftung)."""
+        from app.recognition.layout import Layout
+        key = (pdf, page_no)
+        if key not in self._sizes:
+            import pymupdf
+            with pymupdf.open(str(self.local_path(pdf))) as doc:
+                for i, page in enumerate(doc, 1):
+                    self._sizes[(pdf, i)] = (page.rect.width, page.rect.height)
+        if key not in self._sizes:
+            return None
+        w, h = self._sizes[key]
+        return Layout(self.words_for(pdf, page_no), w, h)
 
     def _analyze_mail(self, mail: Path, progress=None) -> list[Doc]:
         """E-Mail: jeder Anhang wird fuer sich erkannt; der Mailtext nur, wenn er etwas hergibt."""
@@ -337,14 +354,14 @@ class Session:
             if progress:
                 progress(k, len(pdfs), pdf)
 
-    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True) -> dict:
+    def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True, layout=None) -> dict:
         return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
                                    self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
-                                   self.router, planned=False)
+                                   self.router, planned=False, layout=layout)
 
     def _analyze_parts(self, parts: list[Part], ki: bool = True) -> dict:
         """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
-        virt, n = [], 0
+        virt, n, where = [], 0, {}
         for p in parts:
             if p.pdf not in self.pages:               # z. B. nach Profilwechsel: Datei noch einmal lesen
                 self.pages[p.pdf] = self.read_pages(p.pdf)
@@ -352,7 +369,9 @@ class Session:
                 n += 1
                 src = self.pages[p.pdf][no - 1]
                 virt.append(PageContent(n, src.text, src.method))
-        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki)
+                where[n] = (p.pdf, no)
+        layout = lambda k: self.layout_for(*where[k]) if k in where else None
+        return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki, layout=layout)
 
     def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
         single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""
@@ -477,7 +496,7 @@ class Session:
             number=v.get("Nummer", ""), date_iso=_iso(v.get("Datum", "")), date_display=v.get("Datum", ""),
             service=v.get("Leistung", ""), category=v.get("Leistungsart", ""),
             service_date=v.get("Leistungsdatum", ""), amount=v.get("Betrag", ""), currency=v.get("Waehrung", ""),
-            recipient=v.get("Empfaenger", ""))
+            recipient=v.get("Empfaenger", ""), extra=v.get("Zusatz", ""))
         t = make_target(values, self.settings, spec, doctype=v.get("Typ", ""))
         from app.formats import keeps_original
         if len(d.parts) == 1 and keeps_original(d.parts[0].pdf):
@@ -590,7 +609,7 @@ class Session:
                 self.learned.append(f"neuer Lieferant '{value.strip()}' eingetragen (lieferanten.json)")
                 self.reload_lists()
         if key == "Leistungsart" and value.strip() and value.strip() not in self.categories:
-            from app.lists import add_category
+            from app.lists import add_category              # die Oberflaeche fragt vorher nach
             if add_category(value):
                 self.learned.append(f"neue Leistungsart '{value.strip()}' angelegt (kategorien.json)")
                 self.categories = load_categories()
@@ -862,10 +881,37 @@ class Session:
         from app.recognition.learned import learn
         d = self.docs[i]
         self.checkpoint("Korrekturen lernen")
-        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""))
+        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d))
         self.supplier_settings = load_supplier_settings()
         self.aliases = supplier_aliases(self.supplier_settings)
         return msgs
+
+    def zones_for(self, d: Doc) -> dict:
+        """Lage der korrigierten Werte: markierter Bereich, sonst dort, wo der Wert im Dokument steht."""
+        from app.recognition.layout import locate_value, zone_from_rect
+        from app.recognition.learned import LABEL_FIELDS
+        zones = {}
+        pages = d.pages
+        for key in LABEL_FIELDS:
+            new = d.values.get(key, "")
+            if not new or new == d.detected.get(key, ""):
+                continue
+            try:
+                pick = d.picks.get(key)
+                if pick and (pick[0], pick[1]) in pages:
+                    lay = self.layout_for(pick[0], pick[1])
+                    if lay:
+                        zones[key] = zone_from_rect(lay, pick[2], pages.index((pick[0], pick[1])) + 1)
+                    continue
+                for k, (pdf, no) in enumerate(pages[:3], 1):      # Wert auf den ersten Seiten suchen
+                    lay = self.layout_for(pdf, no)
+                    rect = locate_value(lay, key, new) if lay else None
+                    if rect:
+                        zones[key] = zone_from_rect(lay, rect, k)
+                        break
+            except Exception:                         # Lage ist nur ein Zusatz zum Lernen
+                continue
+        return zones
 
     def archive_root(self) -> Path | None:
         if self.profile.archiv:

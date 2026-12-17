@@ -455,12 +455,12 @@ def test_category_examples():
         "Yallo Rechnung\nMobile Abo Unlimited\nRoaming EU 2.50": "Handy",
         "ewz\nStromrechnung\nVerbrauch Hochtarif 1'234 kWh\nNetznutzung": "Strom",
         "Garage Muster AG\nFahrzeug: VW Golf, Kontrollschild ZH 12345\nService 30'000 km\nÖlwechsel\nLuftfilter":
-            "Auto Service",
+            "Auto",
         "Carrosserie Muster\nFahrzeug VW Golf\nReparatur Unfallschaden\nLackierung Stossstange\nErsatzteil":
-            "Auto Reparatur",
-        "Zahnärzte am Stadtturm GmbH\nLeistungsuebersicht\nZahnreinigung\nRöntgen": "Zahnarzt",
+            "Auto",
+        "Zahnärzte am Stadtturm GmbH\nLeistungsuebersicht\nZahnreinigung\nRöntgen": "Gesundheit",
         "Helsana\nPrämienrechnung Januar\nGrundversicherung KVG\nFranchise 2500": "Krankenkasse",
-        "SBB\nGeneralabonnement 2. Klasse\nGültig ab 01.01.2027": "ÖV & Reisen",
+        "SBB\nGeneralabonnement 2. Klasse\nGültig ab 01.01.2027": "ÖV",
     }
     for text, expected in cases.items():
         g = find_category(text, categories=c)
@@ -535,7 +535,7 @@ def test_service_from_dictionary():
            "2  Bearbeitungsgebühr  5.00\nTotal CHF 195.00\n")
     cat = find_category(sbb, "SBB AG", C)
     s = find_service(sbb, cat, C)
-    assert cat.name == "ÖV & Reisen" and s.name == "Halbtax-Abo" and s.confidence >= 0.8
+    assert cat.name == "ÖV" and s.name == "Halbtax-Abo" and s.confidence >= 0.8
     assert "Halbtax 1 Jahr, 2. Klasse" in s.alternatives          # Position als Alternative
     zahn = "Zahnarztpraxis Muster\n13.11.2026  Dentalhygiene 30 Min  120.00\n13.11.2026  Jahreskontrolle  60.00\n"
     s = find_service(zahn, find_category(zahn, "", C), C)
@@ -564,11 +564,13 @@ def test_categories_file_upgrade_keeps_user_changes(tmp_path):
     import json
     from app.recognition.category import CATEGORIES_VERSION, load_categories
     p = tmp_path / "kategorien.json"
-    old = {"ÖV & Reisen": {"stark": ["meinwort"], "schwach": []}, "Velo": {"stark": ["velo"]}}
+    old = {"ÖV": {"stark": ["meinwort"], "schwach": []}, "Velo": {"stark": ["velo"]},
+           "Auto Service": {"stark": ["meins"]}}
     p.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     cats = load_categories(p)
-    assert cats["ÖV & Reisen"]["stark"] == ["meinwort"]                    # eigene Aenderung bleibt
-    assert "Halbtax-Abo" in cats["ÖV & Reisen"]["leistungen"]               # neu ergaenzt
+    assert cats["ÖV"]["stark"] == ["meinwort"]                             # eigene Aenderung bleibt
+    assert "Halbtax-Abo" in cats["ÖV"]["leistungen"]                       # neu ergaenzt
+    assert cats["Auto Service"] == {"stark": ["meins"]} and "Auto" in cats  # selbst geaenderte alte bleibt
     assert "Velo" in cats and "Strom" in cats
     assert json.loads(p.read_text(encoding="utf-8"))["_version"] == CATEGORIES_VERSION
 
@@ -852,7 +854,7 @@ def test_old_name_templates_are_migrated():
         p.write_text(json.dumps({"name_kurz": "{Nummer}_{Datum}_{Inhalt}_{Leistungsdatum}",
                                  "name_lang": "{Typ}_{Inhalt}"}), encoding="utf-8")
         st = Settings.load()
-        assert st.name_kurz == "{Nummer}_{Datum}_{Leistung}_{Leistungsdatum}"   # alter Standard -> neu
+        assert st.name_kurz == "{Nummer}_{Datum}_{Leistung}_{Zusatz}_{Leistungsdatum}"   # alter Standard -> neu
         assert st.name_lang == "{Typ}_{Inhalt}"                                 # eigene Vorlage bleibt
     finally:
         Settings().save()
@@ -913,7 +915,7 @@ def test_negative_keywords_tax_and_credit_card():
     cc = ("TopCard Service AG\nKreditkartenabrechnung in CHF\nKartennummer 5555 xxxx\nHotel Adler  320.00\n"
           "Swisscom Mobile  45.00\nSBB Billett  20.00\nTotal 2926.60")
     c = find_category(cc, "TopCard Service AG", C)
-    assert c.name == "Kreditkarte" and find_service(cc, c, C).name == "Kreditkartenabrechnung"
+    assert c.name == "Bank & Karten" and find_service(cc, c, C).name == "Kreditkartenabrechnung"
     # 'gegen' wirkt bei Kategorien
     cats = {"A": {"stark": ["wort"], "gegen": ["nein"]}, "B": {"stark": ["wort"]}}
     assert find_category("wort nein", categories=cats).name == "B"
@@ -929,7 +931,7 @@ def test_categories_v3_upgrade_replaces_untouched_keeps_custom(tmp_path):
     p.write_text(json.dumps(v3, ensure_ascii=False), encoding="utf-8")
     cats = load_categories(p)
     assert "Definitive Steuerrechnung {Jahr}" in cats["Steuern"]["leistungen"]   # unveraendert -> neu
-    assert "Kreditkarte" in cats and "kreditkarte" not in cats["Bank & Gebühren"]["stark"]
+    assert "Bank & Karten" in cats and "Kreditkarte" not in cats and "Bank & Gebühren" not in cats  # v8
     assert "mein-eigenes-wort" in cats["Strom"]["stark"]                          # eigenes bleibt
 
 
@@ -1252,7 +1254,7 @@ def test_category_and_service_package1():
     t = ("EMMENEGGER  BMW Service\nWerkstatt Rechnung\nKontrollschild AG 325463\nKW: Tacho ers.\n"
          "6211280  Instrumentenkombination aus- und einbauen und Diagnose  282.06")
     c = find_category(t, "Felix Emmenegger AG", C)
-    assert c.name == "Auto Reparatur" and find_service(t, c, C).name == "Tachoersatz"
+    assert c.name == "Auto" and find_service(t, c, C).name == "Tachoersatz"
     p1 = "Migrol AG\nAuftragsbestätigung\nHeizöl Greenlife 1,500 L  2,137.50\nLieferung ab 03.12.2026"
     rest = "\nAGB: Lieferung von Pellets, Bestellung, Versand, Lieferschein, Menge\n"
     c = find_category(p1 + rest, "Migrol AG", C, first_page=p1)
@@ -3392,12 +3394,20 @@ def test_new_supplier_appears_in_dropdown_immediately(tmp_path, monkeypatch):
     # auch in der Liste (Tabelle) und in einer neuen Sitzung (lieferanten.json)
     from app.session import Session
     assert "Muster Elektro AG" in Session(profile="P", use_ocr=False).known_folders()
-    # neue Leistungsart ebenso
+    # neue Leistungsart: Rueckfrage - als Leistung uebernehmen oder neu anlegen
+    monkeypatch.setattr(w, "_ask_new_category", lambda name: "leistung")
+    w.inputs["Leistungsart"].setCurrentText("Kühlschrank-Reparatur")
+    w._edited("Leistungsart")
+    assert w.session.docs[0].values["Leistung"] == "Kühlschrank-Reparatur"
+    assert w.inputs["Leistungsart"].currentText() == w.session.docs[0].values["Leistungsart"]
+    assert "Kühlschrank-Reparatur" not in w.session.category_names()
+    monkeypatch.setattr(w, "_ask_new_category", lambda name: "neu")
     w.inputs["Leistungsart"].setCurrentText("Elektro-Service")
     w._edited("Leistungsart")
     assert w.inputs["Leistungsart"].findText("Elektro-Service") >= 0
     assert "Elektro-Service" in w.session.category_names()
-    # Rueckgaengig nimmt den Eintrag wieder heraus
+    # Rueckgaengig nimmt die Eintraege wieder heraus
+    w.undo()
     w.undo()
     w.undo()
     assert "Muster Elektro AG" not in w.session.known_folders()
@@ -3683,3 +3693,171 @@ def test_html_only_mail_and_msg_html(tmp_path, monkeypatch):
     info = formats.parse_mail(tmp_path / "m.msg")
     assert list(info.inline) == ["logo123"] and [n for n, _ in info.attachments] == ["Rechnung.pdf"]
     assert _re.search(r"Rechnungsnummer\s+1664630880", read_pdf(tmp_path / "m.msg", use_ocr=False)[0].text)
+
+
+# ---------- Lage auf der Seite, Zusatzfeld, Vorschau, Leistungsarten v8 ----------
+def _layout_pdf(path, items, size=(595, 842)):
+    """PDF mit Text an festen Stellen: items = [(x, y, text, groesse), ...]."""
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=size[0], height=size[1])
+    for x, y, text, fs in items:
+        page.insert_text((x, y), text, fontsize=fs)
+    doc.save(str(path))
+
+
+def _elektro(path, nr, dy=0, betrag="120.00"):
+    _layout_pdf(path, [(50, 60, "Muster Elektro AG", 16), (50, 80, "Hauptstrasse 5, 5400 Baden", 9),
+                       (50, 160 + dy, "Herr Markus Zürcher", 10), (50, 175 + dy, "Baumgartenweg 1, 5300 Turgi", 10),
+                       (380, 150 + dy, "Belegnr.", 9), (470, 150 + dy, "Kunde", 9),
+                       (380, 163 + dy, nr, 10), (470, 163 + dy, "K-99812", 10),
+                       (50, 260 + dy, "Rechnung", 14), (50, 300 + dy, "Installation Steckdose", 10),
+                       (450, 300 + dy, betrag, 10), (50, 340 + dy, "Total CHF", 11), (450, 340 + dy, betrag, 11)])
+
+
+def test_learned_zone_reads_value_at_same_place(tmp_path, monkeypatch):
+    from app.recognition.learned import load_learned
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _elektro(src / "a.pdf", "E-1001")
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    d = s.docs[0]
+    # Wert im PDF markieren (wie der Knopf 'PDF') und lernen; erkannt war etwas anderes
+    d.detected["Nummer"] = d.values["Nummer"] = "K-99812"
+    d.picks["Nummer"] = (src / "a.pdf", 1, (375, 152, 440, 166))
+    s.set_value(0, "Nummer", "E-1001")
+    s.set_value(0, "Lieferant", "Muster Elektro AG")
+    msgs = s.learn_doc(0)
+    assert any("Bereich gemerkt" in m for m in msgs), msgs
+    zone = load_learned()["Muster Elektro AG"]["Nummer"]["bereich"]
+    assert zone["anker"] == "Belegnr." and zone["seite"] == 1 and len(zone["rel"]) == 4
+    # naechste Rechnung: alles 60 Punkte tiefer (anderer Briefkopf/Scan) -> ueber den Anker gefunden
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    _elektro(src / "b.pdf", "E-2002", dy=60)
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze(s2.collect(src))
+    d2 = s2.docs[0]
+    assert d2.values["Lieferant"] == "Muster Elektro AG" and d2.values["Nummer"] == "E-2002"
+    hint = d2.row["fields"]["Dokumentnummer"].hint
+    assert hint == "gelernt: Bereich bei «Belegnr.»"
+    from app.explain import explain
+    e = {x.key: x for x in explain(d2.row, d2.values, d2.detected, s2.doctypes, s2.categories)}["Nummer"]
+    assert e.learned and "gelernter Bereich" in e.reason
+    # Regel-Liste zeigt den Bereich; Speichern der Liste behaelt ihn
+    from app import lists
+    rows = lists.learned_rules()
+    assert any(r["art"] == "Bereich" and r["feld"] == "Nummer" for r in rows)
+    lists.save_learned_rules(rows)
+    assert load_learned()["Muster Elektro AG"]["Nummer"]["bereich"] == zone
+
+
+def test_learn_zone_from_typed_value_and_layout_fallback(tmp_path, monkeypatch):
+    from app.recognition.layout import Layout, find_phrase, locate_value, value_near_label, zone_from_rect, read_zone
+    from app.pdf.tables import Word
+    words = [Word(380, 140, 420, 150, "Belegnr."), Word(380, 155, 430, 166, "E-1001"),
+             Word(50, 300, 100, 311, "Total"), Word(105, 300, 130, 311, "CHF"), Word(450, 300, 490, 311, "120.00"),
+             Word(300, 100, 380, 110, "Rechnungsdatum"), Word(300, 113, 360, 123, "04.12.2026")]
+    lay = Layout(words, 595, 842)
+    assert find_phrase(words, "Total CHF") == [(50, 300, 130, 311)]
+    rect = locate_value(lay, "Nummer", "E-1001")
+    assert rect == (380, 155, 430, 166)
+    z = zone_from_rect(lay, rect)
+    assert z["anker"] == "Belegnr." and z["versatz"][:2] == [0.0, 15.0]
+    assert read_zone(lay, z, "Nummer") == ("E-1001", "bei «Belegnr.»")
+    lay2 = Layout([Word(380, 400, 430, 412, "E-7")], 595, 842)                 # ohne Anker: Lage auf der Seite
+    z2 = {"seite": 1, "rel": [380 / 595, 398 / 842, 430 / 595, 412 / 842]}
+    assert read_zone(lay2, z2, "Nummer") == ("E-7", "an gleicher Stelle der Seite")
+    assert value_near_label(lay, "Betrag") == ("120.00", "rechts neben «total chf»")
+    assert value_near_label(lay, "Datum") == ("2026.12.04", "unter «rechnungsdatum»")
+
+
+def test_zusatz_field_in_filename_not_learned(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import HELP, MainWindow
+    from app.recognition.learned import load_learned
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    assert "Zusatz" in w.inputs and "Zusatz" in w.pick_buttons
+    w.inputs["Zusatz"].setText("Knie MRI")
+    w._edited("Zusatz")
+    d = w.session.docs[1]
+    assert d.target.filename == "2026-002_2026.12.01_Halbtax-Abo_Knie MRI.pdf"
+    w.inputs["Zusatz"].setText("")
+    w._edited("Zusatz")
+    assert d.target.filename == "2026-002_2026.12.01_Halbtax-Abo.pdf"        # leer: faellt weg
+    w.inputs["Zusatz"].setText("Knie MRI")
+    w._edited("Zusatz")
+    w.session.learn_doc(1)
+    assert "Zusatz" not in str(load_learned())
+    # Erklaerung per Mouseover
+    assert HELP["Leistungsart"] in w.inputs["Leistungsart"].toolTip()
+    from PySide6.QtCore import Qt
+    tip = w.model.headerData(3, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole)   # Spalte 'Typ'
+    assert tip == HELP["Typ"]
+    w.close()
+
+
+def test_preview_mixed_portrait_landscape(tmp_path):
+    app = _qt()
+    import pymupdf
+    from app.gui.pageview import PageView
+    pdf = tmp_path / "mix.pdf"
+    d = pymupdf.open()
+    for w, h in ((595, 842), (842, 595), (420, 595)):
+        d.new_page(width=w, height=h).insert_text((40, 60), "Text", fontsize=20)
+    d.save(str(pdf))
+    v = PageView()
+    v.resize(600, 800)
+    v.show()
+    long = "Dokument 1 · " + "LA02720000243786_Ertragsabrechnung_20251002094137138745" * 2 + ".pdf"
+    v.set_pages([(pdf, 1), (pdf, 2), (pdf, 3)], groups=[(0, long, "#2f5f9e")])
+    widths = [round(s[0]) for s in v._sizes]
+    assert widths[0] == widths[1]                                     # Querformat gleich breit wie Hochformat
+    assert widths[2] < widths[0] and round(v._x[2]) == round((widths[0] - widths[2]) / 2)   # A5 mittig
+    # Umrechnung Seite <-> Szene stimmt auch auf der verkleinerten Querseite
+    from PySide6.QtCore import QPointF
+    sp = v.to_scene(1, 421, 297)
+    assert abs(sp.x() - widths[1] / 2) < 1
+    texts = [it for it in v.scene().items() if hasattr(it, "text") and it.text().startswith("Dokument")]
+    assert texts and "…" in texts[0].text() and texts[0].boundingRect().width() <= widths[0]
+
+
+def test_categories_v8_merge_and_learned_rules(tmp_path, monkeypatch):
+    import json
+    from app.recognition.category import _HISTORY_DIR, CATEGORIES_VERSION, load_categories
+    from app.recognition.learned import load_learned, save_learned
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    v7 = json.loads((_HISTORY_DIR / "kategorien_v7.json").read_text(encoding="utf-8"))
+    v7["_version"] = 7
+    v7["Zahnarzt"]["stark"].append("mein-wort")                      # selbst geaendert: bleibt
+    v7["Eigene Sache"] = {"stark": ["xyz"]}
+    p = tmp_path / "data" / "kategorien.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(v7, ensure_ascii=False), encoding="utf-8")
+    save_learned({"Garage Meier": {"Leistungsart": [{"wenn": "", "dann": "Auto Service"}],
+                                   "Leistung": [{"wenn": "", "dann": "Radio- und TV-Gebühr"}]}})
+    cats = load_categories()
+    assert json.loads(p.read_text(encoding="utf-8"))["_version"] == CATEGORIES_VERSION == 8
+    for gone in ("Auto Service", "Auto Reparatur", "Auto Versicherung & Steuer", "Treibstoff & Laden",
+                 "Arzt & Spital", "Apotheke", "Bank & Gebühren", "Kreditkarte", "ÖV & Reisen"):
+        assert gone not in cats, gone
+    for new in ("Auto", "Gesundheit", "Bank & Karten", "ÖV", "Ferien & Reisen"):
+        assert new in cats, new
+    assert "mein-wort" in cats["Zahnarzt"]["stark"] and "Eigene Sache" in cats
+    rules = load_learned()["Garage Meier"]
+    assert rules["Leistungsart"] == [{"wenn": "", "dann": "Auto"}]
+    assert rules["Leistung"] == [{"wenn": "", "dann": "Serafe-Abgabe"}]
+    # Aufgeraeumt: keine doppelten Stichwoerter innerhalb einer Leistungsart
+    from app.recognition.category import DEFAULT_CATEGORIES as D
+    for name, c in D.items():
+        kws = [w.strip().lstrip("*").lower() for k in ("lieferanten", "stark", "schwach") for w in c.get(k, [])]
+        assert len(kws) == len(set(kws)), name
+        assert all(w == w.strip() for k in ("lieferanten", "stark", "schwach", "kontext") for w in c.get(k, [])), name

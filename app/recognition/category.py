@@ -32,263 +32,19 @@ from pathlib import Path
 W_SUPPLIER, W_STRONG, W_WEAK, W_AGAINST = 4, 3, 1, 3
 MIN_SCORE = 3
 
-_AUTO = ["fahrzeug", "kontrollschild", "kennzeichen", "km-stand", "kilometerstand", "fahrgestell",
-         "garage", "auto", "pw ", "personenwagen", "chassis", "stammnummer", "typenschein",
-         "bmw", "audi", "vw", "volkswagen", "mercedes", "toyota", "skoda", "škoda", "opel", "ford", "renault",
-         "peugeot", "fiat", "tesla", "volvo", "hyundai", "kia", "mazda", "seat", "subaru", "nissan", "citroën",
-         "porsche", "dacia", "suzuki", "mini", "cupra"]
+# Standard-Leistungsarten (mit Leistungen) stehen in standard_kategorien.json neben diesem Modul.
+DEFAULT_CATEGORIES: dict[str, dict] = json.loads(
+    (Path(__file__).parent / "standard_kategorien.json").read_text(encoding="utf-8"))
 
-DEFAULT_CATEGORIES: dict[str, dict[str, list[str]]] = {
-    "Internet & TV": {
-        "gegen": ["internetseite", "internetseiten", "internetauftritt"],
-        "lieferanten": ["init7", "quickline", "netplus", "upc"],
-        "stark": ["internet", "glasfaser", "breitband", "fernsehen", "blue tv", "festnetz", "router",
-                  "tv-abo", "tv abo", "*internet-abo", "*kabelanschluss", "kabel-tv", "cable tv"],
-        "schwach": ["tv", "fiber", "wlan", "wifi", "download", "mbit", "gbit"],
-    },
-    "Handy": {
-        "lieferanten": ["yallo", "lebara", "m-budget mobile", "coop mobile", "aldi suisse mobile",
-                        "talktalk", "digital republic"],
-        "stark": ["mobile", "mobilabo", "mobil-abo", "handy", "natel", "roaming", "sim-karte", "esim",
-                  "mobilnummer", "mobile services"],
-        "schwach": ["sim", "sms", "anrufe", "datenvolumen", "gesprächsminuten", "*mobil"],
-    },
-    "Strom": {
-        "lieferanten": ["ewz", "ekz", "bkw", "ckw", "iwb", "axpo", "groupe e", "romande energie",
-                        "aew energie", "sak", "ebm", "elektrizitätswerk"],
-        "stark": ["kwh", "stromrechnung", "elektrizität", "netznutzung", "energielieferung",
-                  "*stromverbrauch", "hochtarif", "niedertarif"],
-        "schwach": ["strom", "*strom", "energie", "zählerstand", "zähler"],
-    },
-    "Heizung & Gas": {
-        "vorrang": 3,
-        "lieferanten": ["erdgas", "energie 360", "migrol", "elcotherm", "elco", "fux tank"],
-        "stark": ["heizöl", "fernwärme", "erdgas", "gasverbrauch", "heizkosten", "pellets", "kaminfeger",
-                  "heizöltank", "heizoeltank", "tankrevision", "*kessel", "brenner", "heizungsanlage",
-                  "wärmepumpe", "heizung"],
-        "schwach": ["gas", "heizung", "wärme"],
-    },
-    "Wasser & Abfall": {
-        "lieferanten": [],
-        "stark": ["wasserverbrauch", "abwasser", "kehricht", "abfallgebühr", "grundgebühr wasser",
-                  "wasserzins"],
-        "schwach": ["wasser", "abfall", "m3"],
-    },
-    "Miete & Nebenkosten": {
-        "lieferanten": ["verwaltung", "immobilien"],
-        "stark": ["mietzins", "nebenkosten", "nebenkostenabrechnung", "heiz- und nebenkosten",
-                  "mietvertrag", "parkplatzmiete"],
-        "schwach": ["miete", "wohnung", "liegenschaft", "akonto"],
-    },
-    "Auto Service": {
-        "kontext": _AUTO,
-        "lieferanten": [],
-        "stark": ["service", "inspektion", "ölwechsel", "wartung", "serviceintervall", "reifenwechsel",
-                  "radwechsel", "räderwechsel", "pneuwechsel", "mfk-vorbereitung", "bremsflüssigkeit"],
-        "gegen": ["diagnose", "tacho", "defekt", "probleme"],
-        "schwach": ["motoröl", "luftfilter", "pollenfilter", "zündkerze", "pneu", "reifen"],
-    },
-    "Auto Reparatur": {
-        "kontext": _AUTO,
-        "lieferanten": ["carrosserie", "karosserie"],
-        "stark": ["reparatur", "karosserie", "carrosserie", "instandsetzung", "lackierung",
-                  "windschutzscheibe", "unfallschaden", "*reparatur", "diagnose", "tacho",
-                  "instrumentenkombination", "aus- und einbauen", "einbauen", "fahrzeugtest", "steuergerät",
-                  "testmodul", "werkstatt rechnung", "werkstattrechnung"],
-        "schwach": ["ersatzteil", "defekt", "ersetzen", "ersetzt", "schaden", "austausch", "arbeitszeit"],
-    },
-    "Auto Versicherung & Steuer": {
-        "kontext": _AUTO,
-        "lieferanten": ["strassenverkehrsamt", "strassenverkehrs- und schifffahrtsamt"],
-        "vorrang": 3,
-        "stark": ["motorfahrzeugsteuer", "verkehrssteuer", "motorfahrzeugversicherung",
-                  "autoversicherung", "teilkasko", "vollkasko", "fahrzeugausweis", "police", "prämienrechnung"],
-        "schwach": ["haftpflicht", "kasko", "bonus"],
-    },
-    "Treibstoff & Laden": {
-        "lieferanten": ["tankstelle", "avia", "socar", "agrola", "migrolino", "bp ", "shell", "eniwa",
-                        "tamoil"],
-        "stark": ["benzin", "diesel", "bleifrei", "ladestation", "ladevorgang", "treibstoff"],
-        "schwach": ["liter", "zapfsäule", "laden"],
-    },
-    "ÖV & Reisen": {
-        "lieferanten": ["sbb", "bls", "postauto", "zvv", "swiss pass", "swiss international", "easyjet",
-                        "edelweiss"],
-        "stark": ["generalabonnement", "halbtax", "billett", "fahrausweis", "verbundabo", "flug",
-                  "*-ticket", "hotel"],
-        "schwach": ["ga", "abo", "reise", "zug", "buchung"],
-    },
-    "Zahnarzt": {
-        "lieferanten": ["zahnärztekasse", "zahnarztpraxis", "zahnärzte", "dentalhygiene"],
-        "stark": ["zahnarzt", "zahnärzt", "dental", "implantat", "prophylaxe", "zahnreinigung",
-                  "dentalhygiene", "zahnbehandlung", "kieferorthop", "sso-tarif"],
-        "schwach": ["krone", "füllung", "zahn", "röntgen"],
-    },
-    "Arzt & Spital": {
-        "lieferanten": ["ärztekasse", "spital", "klinik", "kantonsspital", "universitätsspital",
-                        "physiotherapie", "radiologie"],
-        "stark": ["tarmed", "tardoc", "konsultation", "arztbesuch", "hausarzt", "physiotherapie",
-                  "labor", "spitalaufenthalt", "ambulant", "stationär", "physio", "massagetechniken",
-                  "tp-rechnung", "patientenkopie"],
-        "schwach": ["arzt", "ärztin", "praxis", "behandlung", "diagnose", "patient"],
-    },
-    "Apotheke": {
-        "lieferanten": ["apotheke", "amavita", "sunstore", "coop vitality", "zur rose", "drogerie"],
-        "stark": ["medikament", "rezept", "pharmacode", "packungsgrösse"],
-        "schwach": ["tabletten", "dosierung"],
-    },
-    "Vorsorge": {
-        "vorrang": 3,
-        "lieferanten": ["asga", "pensionskasse", "vita sammelstiftung", "swiss life", "swisslife",
-                        "auffangeinrichtung", "ausgleichskasse", "vorsorgestiftung"],
-        "stark": ["vorsorgeausweis", "pensionskasse", "bvg", "altersguthaben", "alterskapital", "säule 3a",
-                  "3. säule", "freizügigkeit", "altersvorsorge", "ahv-beitr"],
-        "schwach": ["altersrente", "invalidenrente", "einkauf", "vorsorge"],
-    },
-    "Krankenkasse": {
-        "lieferanten": ["css", "helsana", "swica", "sanitas", "concordia", "visana", "assura", "kpt",
-                        "atupri", "ökk", "sympany", "groupe mutuel", "egk", "aquilana"],
-        "stark": ["prämienrechnung", "grundversicherung", "kvg", "vvg", "zusatzversicherung",
-                  "leistungsabrechnung", "franchise", "selbstbehalt", "krankenversicherung"],
-        "schwach": ["prämie", "versicherte person", "kostenbeteiligung"],
-    },
-    "Versicherung": {
-        "lieferanten": ["mobiliar", "axa", "zurich", "allianz", "generali", "baloise", "helvetia",
-                        "vaudoise", "smile.direct", "tcs"],
-        "stark": ["hausrat", "privathaftpflicht", "gebäudeversicherung", "rechtsschutz",
-                  "lebensversicherung", "police", "versicherungsprämie", "reiseversicherung"],
-        "schwach": ["versicherung", "prämie", "deckung"],
-    },
-    "Steuern": {
-        "lieferanten": ["steueramt", "steuerverwaltung"],
-        "stark": ["steuerrechnung", "staatssteuer", "gemeindesteuer", "bundessteuer", "direkte bundessteuer",
-                  "steuerperiode", "provisorische rechnung", "schlussrechnung steuer", "steuererklärung"],
-        "schwach": ["steuer", "steuerbares einkommen"],
-    },
-    "Kreditkarte": {
-        "vorrang": 6,
-        "lieferanten": ["topcard", "viseca", "swisscard", "cembra", "cornèrcard", "cornercard", "boncard",
-                        "postfinance card", "american express"],
-        "stark": ["kreditkartenabrechnung", "*kartenabrechnung", "kreditkarte", "kartennummer", "mastercard",
-                  "visa", "american express", "amex", "kartenlimite"],
-        "schwach": ["limite", "mindestzahlung", "transaktionen", "verfügbarer betrag", "fremdwährung"],
-    },
-    "Bank & Gebühren": {
-        "lieferanten": ["ubs", "postfinance", "raiffeisen", "kantonalbank", "credit suisse", "migros bank"],
-        "stark": ["kontoauszug", "kontoführung", "depotgebühr", "zinsabschluss", "vermögensausweis"],
-        "schwach": ["gebühr", "saldo", "zins"],
-        "gegen": ["kreditkartenabrechnung"],
-    },
-    "Abos & Medien": {
-        "lieferanten": ["netflix", "spotify", "disney", "tamedia", "ringier", "nzz", "serafe", "zattoo", "billag"],
-        "stark": ["zeitung", "zeitschrift", "streaming", "radio- und fernsehabgabe", "serafe",
-                  "jahresabo", "digitalabo"],
-        "schwach": ["abonnement", "ausgabe", "magazin"],
-    },
-    "Handwerker & Haushalt": {
-        "lieferanten": ["sanitär", "elektro", "malerei", "schreinerei", "gartenbau", "reinigung"],
-        "stark": ["montage", "regiearbeit", "arbeitsstunden", "anfahrt", "materialkosten", "installation",
-                  "reinigung", "servicemonteur", "haushaltapparate", "haushaltgeräte", "waschmaschine",
-                  "wäschetrockner", "trockner", "kühlschrank", "geschirrspüler", "backofen", "abfluss",
-                  "boiler", "entkalk", "sanitär", "spenglerei", "elektrische hausinstallation", "sicherheitskontrolle",
-                  "reparaturzeit", "anfahrtsweg"],
-        "schwach": ["monteur", "material", "stunden"],
-    },
-    "Einkauf": {
-        "lieferanten": ["digitec", "galaxus", "brack", "amazon", "zalando", "ikea", "microspot", "interdiscount",
-                        "media markt", "jumbo", "hornbach", "coop", "migros"],
-        "stark": ["lieferschein", "bestellnummer", "bestellung", "versandkosten", "artikelnummer",
-                  "rücksendung", "bestellt am", "versendet am", "internet-bestellung", "webshop", "onlineshop"],
-        "schwach": ["artikel", "menge", "lieferung", "versand"],
-    },
-    "Bildung & Kinder": {
-        "lieferanten": ["schule", "kita", "krippe", "musikschule", "hort", "universität", "hochschule"],
-        "stark": ["schulgeld", "kursgebühr", "semestergebühr", "betreuungskosten", "elternbeitrag",
-                  "lager", "studiengebühr"],
-        "schwach": ["kurs", "unterricht", "lektion", "betreuung"],
-    },
-    "Mitgliedschaft & Verein": {
-        "lieferanten": ["verein", "club", "fitness", "verband"],
-        "stark": ["mitgliederbeitrag", "mitgliedsbeitrag", "jahresbeitrag", "mitgliedschaft"],
-        "schwach": ["mitglied", "beitrag", "saison"],
-    },
-}
+# Version 8: Leistungsarten zusammengelegt (alter Name -> neuer). Unveraenderte alte Eintraege werden
+# entfernt, gelernte Regeln umgestellt; selbst geaenderte bleiben stehen (unter Listen loeschbar).
+MERGED_V8 = {"Auto Service": "Auto", "Auto Reparatur": "Auto", "Auto Versicherung & Steuer": "Auto",
+             "Treibstoff & Laden": "Auto", "Arzt & Spital": "Gesundheit", "Zahnarzt": "Gesundheit",
+             "Apotheke": "Gesundheit", "Bank & Gebühren": "Bank & Karten", "Kreditkarte": "Bank & Karten",
+             "ÖV & Reisen": "ÖV"}
+RENAMED_SERVICES_V8 = {"Radio- und TV-Gebühr": "Serafe-Abgabe"}
 
-
-# Genauere Leistung je Kategorie (Stichwoerter wie oben; Reihenfolge = Vorrang)
-DEFAULT_SERVICES: dict[str, dict[str, list[str]]] = {
-    "Internet & TV": {"Internet": ["internet", "glasfaser", "breitband", "!internetseite"],
-                      "TV": ["tv", "blue tv", "tv-abo", "tv abo", "fernsehen"], "Festnetz": ["festnetz"],
-                      "Kabelanschluss": ["kabelanschluss", "*kabelanschluss"], "Router": ["router"]},
-    "Handy": {"Mobile-Abo": ["mobile abo", "mobilabo", "mobil-abo", "natel", "mobile unlimited", "abo mobile",
-                             "mobile services"],
-              "Roaming": ["roaming"], "Prepaid-Aufladung": ["aufladung", "prepaid"],
-              "Handy-Kauf": ["smartphone", "iphone", "galaxy"]},
-    "Strom": {"Akonto Strom": ["akontorechnung", "akonto-rechnung", "teilrechnung", "abschlagsrechnung"],
-              "Stromverbrauch": ["kwh", "stromverbrauch", "energielieferung", "elektrizität", "!akontorechnung"]},
-    "Heizung & Gas": {"Tankrevision": ["tankrevision", "tankreinigung"],
-                      "Heizungsservice": ["service-abo", "serviceabo", "*vertragsrechnung", "wartungsvertrag"],
-                      "Heizöl": ["heizöl", "!tankrevision"], "Fernwärme": ["fernwärme"], "Gas": ["erdgas", "gasverbrauch"],
-                      "Kaminfeger": ["kaminfeger"], "Pellets": ["pellets"]},
-    "Wasser & Abfall": {"Wasser": ["wasserverbrauch", "wasserzins"], "Abwasser": ["abwasser"],
-                        "Kehricht": ["kehricht", "abfallgebühr"]},
-    "Miete & Nebenkosten": {"Nebenkostenabrechnung {Jahr}": ["nebenkostenabrechnung", "heiz- und nebenkosten"],
-                            "Mietzins": ["mietzins"], "Parkplatzmiete": ["parkplatzmiete", "einstellplatz"]},
-    "Auto Service": {"MFK": ["mfk"], "Service": ["service", "inspektion", "wartung"], "Ölwechsel": ["ölwechsel"],
-                     "Reifenwechsel": ["reifenwechsel", "radwechsel", "räderwechsel", "pneuwechsel"],
-                     "Reifeneinlagerung": ["einlagerung"]},
-    "Auto Reparatur": {"Tachoersatz": ["tacho", "instrumentenkombination"], "Karosseriereparatur": ["karosserie", "carrosserie", "spenglerei", "unfallschaden"],
-                       "Scheibenersatz": ["windschutzscheibe"], "Bremsen": ["bremse"],
-                       "Reparatur": ["reparatur", "instandsetzung"]},
-    "Auto Versicherung & Steuer": {"Motorfahrzeugsteuer {Jahr}": ["motorfahrzeugsteuer", "verkehrssteuer"],
-                                   "Autoversicherung": ["motorfahrzeugversicherung", "autoversicherung",
-                                                        "teilkasko", "vollkasko", "prämienrechnung", "police"]},
-    "Treibstoff & Laden": {"Benzin": ["benzin", "bleifrei"], "Diesel": ["diesel"],
-                           "Laden E-Auto": ["ladevorgang", "ladestation"]},
-    "ÖV & Reisen": {"Halbtax-Abo": ["halbtax", "demi-tarif", "metà-prezzo"],
-                    "GA": ["generalabonnement", "ga 1. klasse", "ga 2. klasse", "ga erwachsene"],
-                    "Verbundabo": ["verbundabo", "netzpass", "zvv-abo", "libero-abo"],
-                    "Velo-Pass": ["velo-pass", "velopass"],
-                    "Billett": ["billett", "einzelbillett", "!halbtax", "!generalabonnement"],
-                    "Flug": ["flug", "flight"], "Hotel": ["hotel", "übernachtung"]},
-    "Zahnarzt": {"Dentalhygiene": ["dentalhygiene", "zahnreinigung", "prophylaxe"], "Implantat": ["implantat"],
-                 "Krone": ["krone"], "Füllung": ["füllung"], "Wurzelbehandlung": ["wurzelbehandlung"],
-                 "Kontrolle": ["kontrolle", "jahreskontrolle", "befundaufnahme"],
-                 "Kieferorthopädie": ["kieferorthop"]},
-    "Arzt & Spital": {"Physiotherapie": ["physiotherapie", "physio", "massagetechniken"], "Labor": ["labor"], "Spitalaufenthalt":
-                      ["spitalaufenthalt", "stationär"], "Konsultation": ["konsultation", "arztbesuch"]},
-    "Krankenkasse": {"Prämie": ["prämienrechnung", "prämie"],
-                     "Leistungsabrechnung": ["leistungsabrechnung", "kostenbeteiligung"]},
-    "Versicherung": {"Hausrat": ["hausrat"], "Privathaftpflicht": ["privathaftpflicht"],
-                     "Gebäudeversicherung": ["gebäudeversicherung"], "Rechtsschutz": ["rechtsschutz"],
-                     "Lebensversicherung": ["lebensversicherung"], "Reiseversicherung": ["reiseversicherung"]},
-    "Vorsorge": {"Vorsorgeausweis {Jahr}": ["vorsorgeausweis"],
-                 "Einkauf Pensionskasse": ["freiwilliger einkauf", "einkauf in die pensionskasse"],
-                 "AHV-Beiträge": ["ahv-beitr", "ausgleichskasse"]},
-    "Steuern": {"Definitive Steuerrechnung {Jahr}": ["definitive steuerrechnung", "definitive rechnung",
-                                                     "schlussrechnung", "definitive steuerveranlagung",
-                                                     "definitive veranlagung", "!provisorische steuerrechnung"],
-                "Provisorische Steuerrechnung {Jahr}": ["provisorische", "!definitive steuerrechnung",
-                                                        "!definitive steuerveranlagung", "!schlussrechnung"],
-                "Direkte Bundessteuer": ["bundessteuer"],
-                "Staats- und Gemeindesteuer": ["staatssteuer", "gemeindesteuer", "!direkte bundessteuer"]},
-    "Kreditkarte": {"Kreditkartenabrechnung": ["kreditkartenabrechnung", "*kartenabrechnung",
-                                               "monatsabrechnung", "abrechnung"]},
-    "Bank & Gebühren": {"Kontoauszug": ["kontoauszug"], "Kontoführung": ["kontoführung"],
-                        "Depotgebühr": ["depotgebühr"], "Vermögensausweis": ["vermögensausweis"]},
-    "Abos & Medien": {"Serafe-Abgabe": ["serafe", "radio- und fernsehabgabe"],
-                      "Radio- und TV-Gebühr": ["billag", "empfangsgebühr", "empfangsgebühren"], "Zeitungsabo": ["zeitung"],
-                      "Streaming-Abo": ["netflix", "spotify", "disney", "zattoo"], "Zeitschrift": ["zeitschrift"]},
-    "Bildung & Kinder": {"Kita": ["kita", "krippe", "betreuungskosten"], "Musikschule": ["musikschule"],
-                         "Kurs": ["kursgebühr", "kurs"], "Lager": ["lager"], "Studiengebühr": ["semestergebühr",
-                                                                                              "studiengebühr"]},
-    "Mitgliedschaft & Verein": {"Mitgliederbeitrag {Jahr}": ["mitgliederbeitrag", "mitgliedsbeitrag", "jahresbeitrag"],
-                                "Fitness-Abo": ["fitness"]},
-}
-for _cat, _svc in DEFAULT_SERVICES.items():
-    DEFAULT_CATEGORIES[_cat]["leistungen"] = _svc
-
-CATEGORIES_VERSION = 7
+CATEGORIES_VERSION = 8
 
 
 @dataclass
@@ -341,8 +97,11 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
                 for name, spec in v3.items():
                     if isinstance(raw.get(name), dict):
                         _add_year_placeholders(raw[name].get("leistungen"), spec.get("leistungen", {}))
+            if raw.get("_version", 1) < 8:
+                _merge_v8(raw)
             upgrade_config(raw, DEFAULT_CATEGORIES, ["kategorien_v3.json", "kategorien_v4.json",
-                                                     "kategorien_v5.json", "kategorien_v6.json"])
+                                                     "kategorien_v5.json", "kategorien_v6.json",
+                                                     "kategorien_v7.json"])
             raw["_version"], raw["_hinweis"] = CATEGORIES_VERSION, hint
             path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
         return {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
@@ -350,6 +109,37 @@ def load_categories(path: Path | None = None) -> dict[str, dict[str, list[str]]]
     data.update(DEFAULT_CATEGORIES)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return dict(DEFAULT_CATEGORIES)
+
+
+def _merge_v8(raw: dict) -> None:
+    """Version 8: zusammengelegte Leistungsarten. Unveraenderte alte Standard-Eintraege entfernen, gelernte
+    Regeln (gelernt.json) auf die neuen Namen umstellen."""
+    old_defaults = []
+    for fn in ("kategorien_v3.json", "kategorien_v4.json", "kategorien_v5.json", "kategorien_v6.json",
+               "kategorien_v7.json"):
+        f = _HISTORY_DIR / fn
+        if f.exists():
+            old_defaults.append(json.loads(f.read_text(encoding="utf-8")))
+    for old in MERGED_V8:
+        if old in raw and any(raw[old] == d.get(old) for d in old_defaults):
+            del raw[old]
+    try:
+        from app.recognition.learned import load_learned, save_learned
+        data = load_learned()
+        changed = False
+        for sup, rules in data.items():
+            if sup.startswith("_") or not isinstance(rules, dict):
+                continue
+            for key, mapping in (("Leistungsart", MERGED_V8), ("Leistung", RENAMED_SERVICES_V8)):
+                for r in rules.get(key, []):
+                    for f in ("wenn", "dann"):
+                        if r.get(f) in mapping:
+                            r[f] = mapping[r[f]]
+                            changed = True
+        if changed:
+            save_learned(data)
+    except Exception:                                  # Umstellung der Regeln ist nur ein Zusatz
+        pass
 
 
 def _add_year_placeholders(user: dict | None, default: dict) -> None:

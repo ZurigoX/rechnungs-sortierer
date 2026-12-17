@@ -29,6 +29,27 @@ VERSION = __version__.split()[0]
 COLUMNS = ["✓", "Datei / Seiten", "Empfänger", "Typ", "Lieferant", "Datum", "Leistung", "Betrag", "Ziel", "Status"]
 VALUE_COL = {2: "Empfaenger", 3: "Typ", 4: "Lieferant", 5: "Datum", 6: "Leistung", 7: "Betrag"}
 LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung"}
+COLUMN_KEYS = {COLUMNS[c]: k for c, k in VALUE_COL.items()}
+# Kurze Erklaerung je Feld (Mouseover auf Beschriftung und Feld)
+HELP = {
+    "Empfaenger": "An wen das Dokument gerichtet ist. Bestimmt die Ablage (jeder Empfänger hat seine eigene).\n"
+                  "'?' = nicht eindeutig erkannt.",
+    "Lieferant": "Wer das Dokument geschickt hat: Firma, Amt, Arztpraxis, Person.\n"
+                 "Ist zugleich der Ordner in der Ablage. Ein neuer Name legt einen neuen Lieferanten an.",
+    "Typ": "Was für ein Papier: Rechnung, Mahnung, Gutschrift, Vertrag, Police, Kontoauszug …\n"
+           "Bestimmt den Unterordner (z. B. 'Rechnungen').",
+    "Leistungsart": "Budget-Rubrik: WOFÜR das Geld ausgegeben wurde (Strom, Krankenkasse, Auto, Gesundheit …).\n"
+                    "Wenige, feste Einträge – bearbeiten unter Listen › Leistungsarten.",
+    "Leistung": "WAS genau – kurz und neutral, z. B. 'Internet + TV', 'Halbtax-Abo', 'Prämie Grundversicherung'.\n"
+                "Kommt in den Dateinamen.",
+    "Zusatz": "Freier Zusatz für den Dateinamen, z. B. die Behandlung beim Arzt ('Knie MRI').\n"
+              "Wird nicht gelernt; mit 'PDF' aus dem Dokument markierbar. Leer = fällt im Namen weg.",
+    "Nummer": "Rechnungs- bzw. Dokumentnummer (nicht die Kunden- oder Vertragsnummer).",
+    "Datum": "Datum des Dokuments (Rechnungsdatum), Format jjjj.mm.tt.",
+    "Leistungsdatum": "Tag oder Zeitraum der Leistung, z. B. 2026.12.01-2026.12.31.",
+    "Betrag": "Zu bezahlender Gesamtbetrag, z. B. 56.45 (Gutschrift: negativ).",
+    "Waehrung": "Währung des Betrags: CHF, EUR, USD …",
+}
 C_FILED, C_ERROR, C_UNSURE = QColor("#d9f2d9"), QColor("#f8d0d0"), QColor("#fff4c2")
 C_GROUP = (QColor("#ffffff"), QColor("#e8eef6"))
 C_TEXT = QColor("#000000")
@@ -75,6 +96,9 @@ class DocModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             return COLUMNS[section]
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.ToolTipRole:
+            key = COLUMN_KEYS.get(COLUMNS[section])
+            return HELP.get(key) if key else None
         return None
 
     def flags(self, index):
@@ -458,7 +482,10 @@ class MainWindow(QMainWindow):
             rl.setContentsMargins(0, 0, 0, 0)
             rl.addWidget(w, 1)
             rl.addWidget(pick)
-            form.addRow(LABELS.get(key, key), row_w)
+            lbl = QLabel(LABELS.get(key, key))
+            lbl.setToolTip(HELP.get(key, ""))
+            w.setToolTip(HELP.get(key, ""))
+            form.addRow(lbl, row_w)
         self.lbl_target = QLabel()
         self.lbl_target.setWordWrap(True)
         self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -654,6 +681,7 @@ class MainWindow(QMainWindow):
             self.say("Im markierten Bereich wurde kein Text gefunden (bei Scans: Texterkennung nötig).")
             return
         value = normalize_value(key, text)
+        self.session.docs[row].picks[key] = (pdf, no, tuple(rect))   # Bereich zum Lernen merken
         w = self.inputs[key]
         if isinstance(w, QComboBox):
             if w.findText(value) < 0:
@@ -1417,7 +1445,7 @@ class MainWindow(QMainWindow):
             tip = self._alternatives(d, key)
             if why.get(key):
                 tip = f"Warum: {why[key]}  (Strg+I: Details und Regel ändern)" + ("\n" + tip if tip else "")
-            w.setToolTip(tip)
+            w.setToolTip(HELP.get(key, "") + ("\n\n" + tip if tip else ""))
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
@@ -1568,6 +1596,22 @@ class MainWindow(QMainWindow):
         d = self.session.docs[row]
         if d.values.get(key, "") == val.strip():
             return
+        if key == "Leistungsart" and val.strip() and val.strip() not in self.session.categories:
+            choice = self._ask_new_category(val.strip())
+            if choice == "leistung":                       # war eigentlich eine Leistung
+                self.session.set_value(row, "Leistung", val)
+                w.setCurrentText(d.values.get("Leistungsart", ""))
+                self.inputs["Leistung"].setText(d.values.get("Leistung", ""))
+                self.model.refresh()
+                self._syncing = True                      # Auswahl behalten, Vorschau nicht springen lassen
+                self.table.selectRow(row)
+                self._syncing = False
+                self._show_target(d)
+                self._update_undo()
+                return
+            if choice != "neu":
+                w.setCurrentText(d.values.get("Leistungsart", ""))
+                return
         self.session.set_value(row, key, val)
         self._say_learned()                              # z. B. neuer Lieferant: sofort in der Auswahl
         self._update_undo()
@@ -1707,6 +1751,19 @@ class MainWindow(QMainWindow):
                 cb.addItem(cur)
             cb.setCurrentText(cur)
             cb.blockSignals(False)
+
+    def _ask_new_category(self, name: str) -> str:
+        """Neue Leistungsart eingetippt: 'neu', 'leistung' (als Leistung uebernehmen) oder '' (abbrechen)."""
+        box = QMessageBox(QMessageBox.Icon.Question, "Neue Leistungsart?",
+                          f"«{name}» ist keine bekannte Leistungsart.\n\nLeistungsarten sind wenige, feste "
+                          "Budget-Rubriken (Strom, Krankenkasse, Auto …). Was genau gemeint ist, gehört meist ins "
+                          "Feld 'Leistung'.", parent=self)
+        b_svc = box.addButton("Als Leistung übernehmen", QMessageBox.ButtonRole.AcceptRole)
+        b_new = box.addButton("Neue Leistungsart anlegen", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_svc)
+        box.exec()
+        return {b_svc: "leistung", b_new: "neu"}.get(box.clickedButton(), "")
 
     def _say_learned(self) -> None:
         for line in self.session.learned:

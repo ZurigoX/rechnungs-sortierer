@@ -248,6 +248,50 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
     return planner.reserve(t) if planner and reserve else t
 
 
+def _fill_by_layout(r: dict, layout) -> None:
+    """Fehlende Nummer/Datum/Betrag ueber die Lage suchen (Wert rechts neben oder unter der Beschriftung)."""
+    from app.recognition.layout import value_near_label
+    from app.recognition.learned import found_for
+    missing = [(k, f) for k, f in (("Nummer", "Dokumentnummer"), ("Datum", "Datum"), ("Betrag", "Betrag"))
+               if f not in r["fields"]]
+    if not missing:
+        return
+    try:
+        lay = layout(1)
+    except Exception:
+        return
+    if not lay or not lay.words:
+        return
+    for key, fkey in missing:
+        v, how = value_near_label(lay, key)
+        if v:
+            r["fields"][fkey] = found_for(key, v, 0.55, f"Lage: {how}")
+
+
+def _cached_layout(pdf: Path, settings: Settings, use_ocr: bool):
+    cache: dict = {}
+
+    def get(no: int):
+        if no not in cache:
+            cache[no] = page_layout(pdf, no, settings, use_ocr)
+        return cache[no]
+    return get
+
+
+def page_layout(pdf: Path, page_no: int, settings: Settings, use_ocr: bool = True):
+    """Woerter mit Lage und Seitengroesse (fuer gelernte Bereiche); None, wenn die Seite fehlt."""
+    import pymupdf
+    from app import formats
+    from app.pdf.tables import page_words
+    from app.recognition.layout import Layout
+    src = formats.preview_pdf(pdf)
+    with pymupdf.open(str(src)) as doc:
+        if not 1 <= page_no <= doc.page_count:
+            return None
+        rect = doc[page_no - 1].rect
+    return Layout(page_words(src, page_no, settings, use_ocr), rect.width, rect.height)
+
+
 def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: dict,
                  use_ocr: bool = True, ki: KiState | None = None, doctypes: dict | None = None,
                  planner: NamePlanner | None = None, aliases: dict | None = None,
@@ -268,13 +312,13 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         segs, ext = propose_segments(pages, settings.eigene_namen), ".pdf"
     for i, seg in enumerate(segs, 1):
         rows.append(analyze_segment(pages, seg, i, settings, known, categories, ki, doctypes, planner,
-                                    aliases, router, ext=ext))
+                                    aliases, router, ext=ext, layout=_cached_layout(pdf, settings, use_ocr)))
     return pages, rows
 
 
 def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[str], categories: dict,
                     ki: KiState | None, doctypes: dict, planner: NamePlanner | None, aliases: dict,
-                    router: Router | None = None, planned: bool = True, ext: str = ".pdf") -> dict:
+                    router: Router | None = None, planned: bool = True, ext: str = ".pdf", layout=None) -> dict:
     """Ein Dokument (Seitenbereich seg) erkennen. planned=False: noch keinen Dateinamen reservieren."""
     by_no = {p.number: p for p in pages}
     seg_pages = [by_no[n] for n in range(seg.page_from, seg.page_to + 1)]
@@ -320,7 +364,11 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
     }
     if ki:
         _apply_ki(r, main_text, categories, settings, ki, doctypes, known)
-    r["learned"] = apply_learned(r, main_text, doctypes, categories, learned)   # Gelerntes geht vor
+    # layout(seite im Dokument, 1-basiert) -> Woerter mit Lage; nur bei Bedarf geholt (Scans: Texterkennung)
+    seg_layout = (lambda i: layout(seg.page_from + i - 1)) if layout else None
+    r["learned"] = apply_learned(r, main_text, doctypes, categories, learned, seg_layout)   # Gelerntes geht vor
+    if seg_layout:
+        _fill_by_layout(r, seg_layout)
     r["route"] = route
     r["target"] = _target(r, settings, planner if planned else None, route, reserve=planned, ext=ext)
     return r

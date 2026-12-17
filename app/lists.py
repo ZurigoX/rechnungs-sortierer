@@ -270,8 +270,15 @@ def learned_rules() -> list[dict]:
                 for r in val:
                     out.append({"lieferant": sup, "feld": key, "art": "wenn/dann", "wenn": r.get("wenn", ""),
                                 "dann": r.get("dann", "")})
-            elif isinstance(val, dict) and val.get("label"):
-                out.append({"lieferant": sup, "feld": key, "art": "Beschriftung", "wenn": "", "dann": val["label"]})
+            elif isinstance(val, dict):
+                if val.get("label"):
+                    out.append({"lieferant": sup, "feld": key, "art": "Beschriftung", "wenn": "",
+                                "dann": val["label"]})
+                if isinstance(val.get("bereich"), dict):
+                    z = val["bereich"]
+                    desc = (f"bei «{z['anker']}»" if z.get("anker") else "feste Stelle") + f", Seite {z.get('seite', 1)}"
+                    out.append({"lieferant": sup, "feld": key, "art": "Bereich", "wenn": "", "dann": desc,
+                                "bereich": z})
     return sorted(out, key=lambda r: (r["lieferant"].casefold(), r["feld"], r["wenn"]))
 
 
@@ -290,7 +297,10 @@ def save_learned_rules(rules: list[dict]) -> None:
         entry = data.setdefault(sup, {})
         if art == "Beschriftung":
             if r["dann"].strip():
-                entry[key] = {"label": r["dann"].strip()}
+                entry.setdefault(key, {})["label"] = r["dann"].strip()
+        elif art == "Bereich":
+            if r.get("bereich"):
+                entry.setdefault(key, {})["bereich"] = r["bereich"]
         elif r["dann"].strip():
             entry.setdefault(key, []).append({"wenn": r["wenn"].strip(), "dann": r["dann"].strip()})
     if ibans:
@@ -302,8 +312,14 @@ def set_label_rule(supplier: str, key: str, label: str) -> None:
     """Beschriftung festlegen, hinter der ein Wert bei diesem Lieferanten steht ('' = Regel entfernen)."""
     data = load_learned()
     rules = data.setdefault(supplier, {})
+    rule = rules.get(key) if isinstance(rules.get(key), dict) else {}
     if label.strip():
-        rules[key] = {"label": label.strip()}
+        rule["label"] = label.strip()
+    else:
+        rule.pop("label", None)
+        rule.pop("bereich", None)               # Regel entfernen: auch den gelernten Bereich
+    if rule:
+        rules[key] = rule
     else:
         rules.pop(key, None)
     save_learned(data)

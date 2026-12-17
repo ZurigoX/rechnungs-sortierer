@@ -33,7 +33,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
-FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Nummer", "Datum", "Leistungsdatum",
+FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum", "Leistungsdatum",
           "Betrag", "Waehrung"]
 
 

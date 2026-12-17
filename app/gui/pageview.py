@@ -3,6 +3,8 @@ Dokuments hinaus ins naechste (Balken mit Dokument-Nummer und Datei dazwischen).
 letzte Seite eines Scans und die erste des naechsten zusammengehoeren.
 
 - Strg + Mausrad zoomt, 'Breite' passt an die Fensterbreite an.
+- Hoch- und Querformat gemischt: alle Seiten erscheinen gleich breit (Querformat wird verkleinert,
+  kleinere Seiten wie A5 werden mittig gezeigt) - so springt die Breite beim Blaettern nicht.
 - Seiten werden erst gezeichnet, wenn sie in die Naehe des sichtbaren Bereichs kommen (grosse Scans).
 - Aktuelle Seite = die Seite in der Mitte des sichtbaren Bereichs (Signal currentPageChanged).
 - Modi: 'none' (scrollen/ziehen), 'area' (Tabellenbereich aufziehen), 'columns' (Spaltengrenzen),
@@ -67,6 +69,8 @@ class PageView(QGraphicsView):
         self.pages: list[tuple[Path, int]] = []
         self._offs: list[float] = []      # y-Anfang jeder Seite in der Szene
         self._sizes: list[tuple[float, float]] = []
+        self._x: list[float] = []         # linker Rand jeder Seite in der Szene
+        self._f: list[float] = []         # Verkleinerung je Seite (Querformat)
         self._items: list = []            # Pixmap-Item je Seite (oder None = noch nicht gezeichnet)
         self.groups: list[tuple[int, str, str]] = []   # (erste Seite, Text, Farbe) je Dokument
         self._banner_y: list[tuple[float, int]] = []  # (y, Dokument) der Balken
@@ -98,19 +102,27 @@ class PageView(QGraphicsView):
         self.groups = list(groups or [])
         starts = {g[0]: g for g in self.groups}
         self._offs, self._sizes, self._banner_y = [], [], []
-        y, wmax = 0.0, 0.0
-        for k, (pdf, no) in enumerate(self.pages):
-            w, h = page_size(self.path_mapper(pdf) if self.path_mapper else pdf, no)
-            wmax = max(wmax, w * SCALE)
+        self._x, self._f = [], []          # je Seite: linker Rand in der Szene, Verkleinerung (Querformat)
+        sizes = [page_size(self.path_mapper(pdf) if self.path_mapper else pdf, no) for pdf, no in self.pages]
+        portrait = [w for w, h in sizes if w <= h * 1.05]
+        target = max(portrait) if portrait else max((w for w, _ in sizes), default=595.0)
+        wmax = target * SCALE
+        y = 0.0
+        for k, (w, h) in enumerate(sizes):
+            f = min(1.0, target / w) if w else 1.0        # breiter als Hochformat: verkleinern
+            sw, sh = w * SCALE * f, h * SCALE * f
+            x = (wmax - sw) / 2                            # schmalere Seiten mittig
             if k in starts:
                 self._banner_y.append((y, self.groups.index(starts[k])))
                 y += BANNER
             self._offs.append(y)
-            self._sizes.append((w * SCALE, h * SCALE))
-            bg = self.scene().addRect(QRectF(0, y, w * SCALE, h * SCALE), QPen(Qt.PenStyle.NoPen), QColor("white"))
+            self._x.append(x)
+            self._f.append(f)
+            self._sizes.append((sw, sh))
+            bg = self.scene().addRect(QRectF(x, y, sw, sh), QPen(Qt.PenStyle.NoPen), QColor("white"))
             bg.setZValue(-1)
             self._items.append(None)
-            y += h * SCALE + GAP
+            y += sh + GAP
         font = QFont()
         font.setPointSize(40)
         font.setBold(True)
@@ -119,7 +131,10 @@ class PageView(QGraphicsView):
             bar = self.scene().addRect(QRectF(0, by + 10, wmax, BANNER - 24), QPen(Qt.PenStyle.NoPen),
                                        QColor(color))
             bar.setZValue(-1)
-            t = QGraphicsSimpleTextItem(text)
+            from PySide6.QtGui import QFontMetricsF
+            text = QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideMiddle, wmax - 48)
+            t = QGraphicsSimpleTextItem(text)          # zu lang: in der Mitte gekuerzt, nicht abgeschnitten
+            t.setToolTip(self.groups[gi][1])
             t.setFont(font)
             t.setBrush(QColor("#ffffff"))
             t.setPos(24, by + 10 + (BANNER - 24 - t.boundingRect().height()) / 2)
@@ -145,7 +160,10 @@ class PageView(QGraphicsView):
         else:
             pix = render_page(self.path_mapper(pdf) if self.path_mapper else pdf, no)
         it = self.scene().addPixmap(pix)
-        it.setPos(0, self._offs[k])
+        it.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        if pix.width():
+            it.setScale(self._sizes[k][0] / pix.width())   # Querformat verkleinert, gleiche Breite
+        it.setPos(self._x[k], self._offs[k])
         it.setZValue(0)
         self._items[k] = it
 
@@ -220,7 +238,19 @@ class PageView(QGraphicsView):
         p = self.mapToScene(e.position().toPoint())
         k = self._page_at(p.y()) if page is None else page
         off = self._offs[k] if self._offs else 0
-        return k, QPointF(p.x() / SCALE, (p.y() - off) / SCALE)
+        s = self._scale(k)
+        x0 = self._x[k] if self._x else 0
+        return k, QPointF((p.x() - x0) / s, (p.y() - off) / s)
+
+    def _scale(self, k: int) -> float:
+        """Szenen-Einheiten je PDF-Punkt der Seite k."""
+        return SCALE * (self._f[k] if 0 <= k < len(self._f) else 1.0)
+
+    def to_scene(self, k: int, x: float, y: float) -> QPointF:
+        """PDF-Punkt der Seite k -> Szene."""
+        s = self._scale(k)
+        return QPointF((self._x[k] if k < len(self._x) else 0) + x * s,
+                       (self._offs[k] if k < len(self._offs) else 0) + y * s)
 
     # ------------------------------------------------------------ Tabelle
     def set_table(self, area: tuple | None, bounds: list[float], visible: bool = True, page: int | None = None) -> None:
@@ -246,9 +276,11 @@ class PageView(QGraphicsView):
         self._overlay = []
         if not (self.show_table and self.area and self.pages and self.table_page < len(self.pages)):
             return
-        off = self._offs[self.table_page]
-        x0, y0, x1, y1 = (v * SCALE for v in self.area)
-        rect = QGraphicsRectItem(QRectF(x0, y0 + off, x1 - x0, y1 - y0))
+        tp = self.table_page
+        a, b = self.to_scene(tp, self.area[0], self.area[1]), self.to_scene(tp, self.area[2], self.area[3])
+        off = 0.0
+        x0, y0, x1, y1 = a.x(), a.y(), b.x(), b.y()
+        rect = QGraphicsRectItem(QRectF(x0, y0, x1 - x0, y1 - y0))
         pen = QPen(QColor(30, 100, 220), 2, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
         rect.setPen(pen)
@@ -259,7 +291,8 @@ class PageView(QGraphicsView):
         lpen = QPen(QColor(220, 40, 40), 2)
         lpen.setCosmetic(True)
         for k, b in enumerate(self.bounds):
-            line = QGraphicsLineItem(b * SCALE, y0 + off, b * SCALE, y1 + off)
+            bx = self.to_scene(tp, b, 0).x()
+            line = QGraphicsLineItem(bx, y0 + off, bx, y1 + off)
             if k == self._drag_line:                    # gerade gezogene Linie hervorheben
                 hpen = QPen(QColor(255, 140, 0), 3)
                 hpen.setCosmetic(True)
@@ -270,7 +303,7 @@ class PageView(QGraphicsView):
             self.scene().addItem(line)
             self._overlay.append(line)
             for yy in (y0 + off, y1 + off):            # Griffe oben und unten: man sieht, dass man ziehen kann
-                g = QGraphicsRectItem(QRectF(b * SCALE - 5, yy - 5, 10, 10))
+                g = QGraphicsRectItem(QRectF(bx - 5, yy - 5, 10, 10))
                 g.setPen(QPen(Qt.PenStyle.NoPen))
                 g.setBrush(QColor(220, 40, 40))
                 g.setZValue(3)
@@ -287,7 +320,7 @@ class PageView(QGraphicsView):
             return False
         page, p = self._to_page(e, self.table_page)
         x0, y0, x1, y1 = self.area
-        m = margin / max(self.transform().m11() * SCALE, 0.01)
+        m = margin / max(self.transform().m11() * self._scale(self.table_page), 0.01)
         return x0 - m <= p.x() <= x1 + m and y0 - m <= p.y() <= y1 + m
 
     def _line_at(self, e) -> int | None:
@@ -296,7 +329,7 @@ class PageView(QGraphicsView):
         x = e.position().x()
         best, dist = None, GRAB + 1
         for k, b in enumerate(self.bounds):
-            d = abs(self.mapFromScene(QPointF(b * SCALE, 0)).x() - x)
+            d = abs(self.mapFromScene(self.to_scene(self.table_page, b, 0)).x() - x)
             if d <= GRAB and d < dist:
                 best, dist = k, d
         return best
@@ -343,9 +376,9 @@ class PageView(QGraphicsView):
         return True
 
     def _pick_rect(self, page: int, a: QPointF, b: QPointF) -> None:
-        off = self._offs[page]
-        r = QRectF(min(a.x(), b.x()) * SCALE, min(a.y(), b.y()) * SCALE + off,
-                   abs(a.x() - b.x()) * SCALE, abs(a.y() - b.y()) * SCALE)
+        p0 = self.to_scene(page, min(a.x(), b.x()), min(a.y(), b.y()))
+        p1 = self.to_scene(page, max(a.x(), b.x()), max(a.y(), b.y()))
+        r = QRectF(p0, p1)
         if self._pick_item is None or not self._pick_item.scene():
             self._pick_item = QGraphicsRectItem()
             pen = QPen(QColor(230, 150, 0), 2)
@@ -360,9 +393,9 @@ class PageView(QGraphicsView):
         if not self._table_editable():
             return False
         p = self.mapToScene(pos)
-        off = self._offs[self.table_page]
-        x0, y0, x1, y1 = self.area
-        return x0 * SCALE <= p.x() <= x1 * SCALE and y0 * SCALE + off <= p.y() <= y1 * SCALE + off
+        a = self.to_scene(self.table_page, self.area[0], self.area[1])
+        b = self.to_scene(self.table_page, self.area[2], self.area[3])
+        return a.x() <= p.x() <= b.x() and a.y() <= p.y() <= b.y()
 
     def banner_at(self, scene_y: float) -> int | None:
         for by, gi in self._banner_y:

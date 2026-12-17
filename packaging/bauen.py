@@ -68,6 +68,7 @@ def build_nuitka() -> Path:
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads",
            "--enable-plugin=pyside6", "--include-package=app",
            "--include-data-dir=app/recognition/standard_historie=app/recognition/standard_historie",
+           "--include-data-files=app/recognition/standard_kategorien.json=app/recognition/standard_kategorien.json",
            "--include-data-dir=app/installer=app/installer",
            "--include-data-files=app/db/schema.sql=app/db/schema.sql",
            "--include-data-files=README.md=README.md",
