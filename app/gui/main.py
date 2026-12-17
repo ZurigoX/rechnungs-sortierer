@@ -284,6 +284,14 @@ class MainWindow(QMainWindow):
         self.act_undo = QAction("Rückgängig", self)
         for a in (self.act_open, self.act_run, self.act_file, self.act_undo):
             tb.addAction(a)
+        self.act_new = QAction("Neue Dateien erkennen", self)
+        self.act_new.setToolTip("PDFs, die seit dem Erkennen in den Eingang gelegt wurden, dazunehmen")
+        tb.addAction(self.act_new)
+        self.chk_auto = QCheckBox("automatisch")
+        self.chk_auto.setToolTip("Neue PDFs im Eingang selbst erkennen (Ordner wird überwacht)")
+        self.chk_auto.setChecked(bool(self.session.settings.neue_automatisch))
+        tb.addWidget(self.chk_auto)
+        tb.addSeparator()
         self.chk_xml = QCheckBox("XML neben PDF speichern")
         self.chk_xml.setToolTip("Beim Ablegen die erkannten/geänderten Angaben als .xml neben das PDF schreiben")
         self.chk_xml.setChecked(bool(self.session.settings.metadaten_xml))
@@ -498,6 +506,20 @@ class MainWindow(QMainWindow):
 
         # Verbindungen
         self.act_open.triggered.connect(self.choose_folder)
+        self.act_new.triggered.connect(lambda: self.check_new(force=True))
+        self.chk_auto.toggled.connect(self._auto_toggled)
+        # Eingang ueberwachen: Meldung des Dateisystems (lokal) und alle 20 s nachsehen (Netzlaufwerk)
+        from PySide6.QtCore import QFileSystemWatcher, QTimer
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(lambda _: self._check_soon())
+        self.poll = QTimer(self)
+        self.poll.setInterval(20000)
+        self.poll.timeout.connect(self.check_new)
+        self.poll.start()
+        self._recheck = QTimer(self)
+        self._recheck.setSingleShot(True)
+        self._recheck.timeout.connect(self.check_new)
+        self._append_mode = False
         self.act_profiles.triggered.connect(self.manage_profiles)
         self.act_app_export.triggered.connect(self.export_app)
         self.act_data_export.triggered.connect(self.export_data)
@@ -855,6 +877,8 @@ class MainWindow(QMainWindow):
         self.cb_profile.setEnabled(len(names) > 1)
         self._fill_choices()
         self.lbl_input.setText(f"  Eingang: {self.session.input_dir or '(nicht gesetzt)'}")
+        if hasattr(self, "watcher"):
+            self._watch_input()
 
     def _fill_choices(self) -> None:
         s = self.session
@@ -899,6 +923,7 @@ class MainWindow(QMainWindow):
         if d:
             self.session.input_dir = Path(d)
             self.lbl_input.setText(f"  Eingang: {d}")
+            self._watch_input()
 
     def run(self, wait: bool = False) -> None:
         if self.thread and self.thread.isRunning():
@@ -962,10 +987,104 @@ class MainWindow(QMainWindow):
         self.lbl_progress.setText(f"Seite {page} von {pages} aus Datei {k} von {n}")
         self.lbl_progress.setToolTip(name)
 
+    # ------------------------------------------------------------ neue Dateien im Eingang
+    def _watch_input(self) -> None:
+        d = self.session.input_dir
+        old = self.watcher.directories()
+        if old:
+            self.watcher.removePaths(old)
+        if d and d.is_dir():
+            self.watcher.addPath(str(d))
+
+    def _check_soon(self) -> None:
+        self._recheck.start(2500)                   # Datei wird evtl. noch geschrieben
+
+    def _auto_toggled(self, on: bool) -> None:
+        st = Settings.load()
+        st.neue_automatisch = on
+        st.save()
+        self.session.settings.neue_automatisch = on
+        if on:
+            self.check_new()
+
+    def new_files(self) -> tuple[list[Path], bool]:
+        """(fertig geschriebene neue PDFs, ob noch welche geschrieben werden)."""
+        import time
+        d = self.session.input_dir
+        if not d or not d.is_dir():
+            return [], False
+        known = self.session.known_files()
+        if self.thread and self.thread.isRunning():
+            known |= set(self.thread.pdfs)
+        try:
+            cands = [p for p in self.session.collect(d) if p not in known]
+        except OSError:
+            return [], False
+        ready, busy = [], False
+        for p in cands:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size > 0 and time.time() - st.st_mtime > 2:
+                ready.append(p)
+            else:
+                busy = True                          # Scanner schreibt noch
+        return ready, busy
+
+    def check_new(self, force: bool = False) -> None:
+        if self.thread and self.thread.isRunning():
+            if force:
+                self.say("Erkennen läuft noch - neue Dateien werden danach dazugenommen.")
+            return
+        files, busy = self.new_files()
+        self.act_new.setText(f"Neue Dateien erkennen ({len(files)})" if files else "Neue Dateien erkennen")
+        if busy:
+            self._check_soon()
+        if files and (force or self.chk_auto.isChecked()):
+            self.analyze_new(files)
+        elif force and not files:
+            self.say("Keine neuen Dateien im Eingang." + (" (eine wird noch geschrieben)" if busy else ""))
+
+    def analyze_new(self, pdfs: list[Path], wait: bool = False) -> None:
+        """Nur die neuen Dateien erkennen und in die Liste einreihen (Liste und Korrekturen bleiben)."""
+        s = self.session
+        self.say(f"{len(pdfs)} neue Datei(en) im Eingang: " + ", ".join(p.name for p in pdfs[:5])
+                 + (" …" if len(pdfs) > 5 else ""))
+        self._append_mode = True
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.lbl_progress.setText("Neue Dateien …")
+        self.lbl_progress.show()
+        self.act_run.setText("Abbrechen")
+        self.thread = AnalyzeThread(s, pdfs)
+        self.thread.fileDone.connect(self._file_done)
+        self.thread.pageProgress.connect(self._page_progress)
+        self.thread.status.connect(self.lbl_progress.setText)
+        self.thread.fileFailed.connect(lambda name, err: self.say(f"FEHLER {name}: {err}"))
+        self.thread.finished.connect(self._run_finished)
+        self.thread.start()
+        if wait:
+            self.thread.wait()
+            QApplication.processEvents()
+
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
         if self.sender() is not self.thread or self.thread.session is not self.session:
             return                                  # Lauf eines frueheren Profils: verwerfen
         first = len(self.session.docs) == 0
+        if self._append_mode and self.session.docs:
+            row = self.current()
+            cur = self.session.docs[row].uid if row >= 0 else None
+            pos = self.session.insert_sorted(docs)
+            self.model.refresh()
+            self._start = []
+            self.rebuild_preview()
+            keep = next((i for i, d in enumerate(self.session.docs) if d.uid == cur), pos)
+            self._syncing = cur is not None
+            self.table.selectRow(keep)
+            self._syncing = False
+            self._update_title()
+            return
         self.model.append(docs)
         self.rebuild_preview()
         if first and self.session.docs:
@@ -975,6 +1094,10 @@ class MainWindow(QMainWindow):
     def _run_finished(self) -> None:
         if self.sender() is not None and self.sender() is not self.thread:
             return
+        self._append_mode = False
+        self._watch_input()
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(500, self.check_new)       # waehrenddessen dazugekommene Dateien
         self.progress.hide()
         self.lbl_progress.hide()
         self.act_run.setText("Erkennen")

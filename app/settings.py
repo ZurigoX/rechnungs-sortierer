@@ -57,6 +57,7 @@ class Settings:
     ollama_model: str = "qwen2.5:7b"
     ollama_url: str = "http://localhost:11434"
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
+    neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
     metadaten_xml: bool = False  # Angaben als .xml neben dem abgelegten PDF speichern
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300

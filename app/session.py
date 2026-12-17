@@ -179,6 +179,24 @@ class Session:
         self.docs.extend(docs)
         self.replan()
 
+    def known_files(self) -> set[Path]:
+        """Dateien, die schon in der Liste sind (oder gelesen wurden)."""
+        return set(self.pages) | {p.pdf for d in self.docs for p in d.parts}
+
+    def insert_sorted(self, docs: list[Doc]) -> int:
+        """Nachtraeglich erkannte Dokumente nach Dateinamen einreihen. Liefert die Position des ersten."""
+        if not docs:
+            return len(self.docs)
+        key = natural_key(docs[0].parts[0].pdf)
+        pos = len(self.docs)
+        for i, d in enumerate(self.docs):
+            if natural_key(d.parts[0].pdf) > key:
+                pos = i
+                break
+        self.docs[pos:pos] = docs
+        self.replan()
+        return pos
+
     def analyze(self, pdfs: list[Path], progress=None) -> None:
         for k, pdf in enumerate(pdfs, 1):
             try:

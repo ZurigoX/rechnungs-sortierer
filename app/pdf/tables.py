@@ -125,7 +125,10 @@ def page_words(pdf: str | Path, page_no: int, settings: Settings | None = None,
     """Woerter mit Lage; Scan-Seiten ohne Text werden per Texterkennung gelesen (page_no 1-basiert)."""
     with fitz.open(str(pdf)) as doc:
         page = doc[page_no - 1]
-        words = [Word(*w[:5]) for w in page.get_text("words") if str(w[4]).strip()]
+        from app.pdf.reader import page_words_decoded, unreadable_share
+        words = [Word(*w[:5]) for w in page_words_decoded(page) if str(w[4]).strip()]
+        if words and unreadable_share(" ".join(w.text for w in words)) > 0.3:
+            words = []                               # unlesbare Schrift: wie ein Scan (Texterkennung)
         if words or not use_ocr:
             return words
         return _ocr_words(page, settings or Settings.load())

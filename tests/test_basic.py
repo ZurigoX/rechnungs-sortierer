@@ -1,3 +1,4 @@
+from pathlib import Path
 import pymupdf as fitz
 import pytest
 
@@ -2604,3 +2605,72 @@ def test_gui_positions_undo(tmp_path, monkeypatch):
     w.undo()
     assert len(w.positions.table.rows) == 3
     w.close()
+
+
+def test_gui_new_files_in_input(tmp_path, monkeypatch):
+    app = _qt()
+    import os
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(2)                                  # Scan 10 ausgewaehlt
+    app.processEvents()
+    w.session.set_value(0, "Leistung", "von Hand")        # Korrektur bleibt beim Dazunehmen
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 9.00\n")
+    make_pdf(src / "Scan 3.pdf", [sbb.format("2026-003")])
+    old = time.time() - 10
+    os.utime(src / "Scan 3.pdf", (old, old))              # fertig geschrieben
+    # ohne Automatik: nur angezeigt
+    w.chk_auto.setChecked(False)
+    w.check_new()
+    assert "(1)" in w.act_new.text() and len(w.session.docs) == 3
+    # Knopf: wird erkannt und nach Namen eingereiht, Auswahl bleibt bei Scan 10
+    w.check_new(force=True)
+    w.thread.wait()
+    app.processEvents()
+    names = [d.parts[0].pdf.name for d in w.session.docs]
+    assert names == ["scan 1.pdf", "Scan 2.pdf", "Scan 3.pdf", "Scan 10.pdf"]
+    assert w.session.docs[0].values["Leistung"] == "von Hand"
+    assert w.session.docs[w.current()].parts[0].pdf.name == "Scan 10.pdf"
+    # automatisch: Datei, die noch geschrieben wird, wartet; danach wird sie erkannt
+    w.chk_auto.setChecked(True)
+    make_pdf(src / "Scan 4.pdf", [sbb.format("2026-004")])
+    files, busy = w.new_files()
+    assert not files and busy
+    os.utime(src / "Scan 4.pdf", (old, old))
+    w.check_new()
+    w.thread.wait()
+    app.processEvents()
+    assert [d.parts[0].pdf.name for d in w.session.docs][3] == "Scan 4.pdf"
+    assert Settings.load().neue_automatisch is True
+    w.close()
+
+
+def test_private_use_font_text_is_decoded(tmp_path):
+    """Bank-/Rechnungs-PDF/A, deren Text nur aus 'privaten' Zeichen besteht (U+E000 + Zeichen)."""
+    from app.pdf.reader import decode_pua, unreadable_share
+    enc = "".join(chr(0xE000 + ord(c)) for c in "Sunrise GmbH Rechnungsnummer 1664630880")
+    assert decode_pua(enc) == "Sunrise GmbH Rechnungsnummer 1664630880"
+    assert unreadable_share(enc) == 1.0 and unreadable_share(decode_pua(enc)) == 0.0
+    assert unreadable_share("\ue900\ue901\ue902 ab") > 0.3          # nicht entschluesselbar -> Texterkennung
+    # echtes PDF wie die Sunrise-Rechnung aus dem E-Banking: Erkennung wie bei normalem Text
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from pua_pdf import make_pua_pdf
+    from app.pdf.reader import read_pdf
+    from app.pdf.tables import page_words
+    pdf = tmp_path / "bank.pdf"
+    make_pua_pdf(pdf, ["Sunrise GmbH", "Herr", "Markus Zuercher", "Rechnungsnummer  1664630880",
+                       "Rechnungsdatum  04.12.2026", "Rechnungsbetrag  56.45"])
+    import pymupdf
+    assert "\ue053" in pymupdf.open(str(pdf))[0].get_text()           # so liest es jedes Programm heraus
+    text = read_pdf(pdf, use_ocr=False)[0].text
+    assert "Rechnungsnummer 1664630880" in text and "Sunrise GmbH" in text
+    words = [w.text for w in page_words(pdf, 1, use_ocr=False)]
+    assert "1664630880" in words and "Sunrise" in words                # Woerter fuer Positionen/Markieren

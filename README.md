@@ -36,7 +36,11 @@ Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--pr
 eingestellten Eingang: *Ordner wählen…* und *Erkennen*.
 
 1. **Erkennen**: liest alle PDFs im Eingang; unten rechts steht "Seite 5 von 30 aus Datei 1 von 2", der
-   Balken zaehlt alle Seiten aller Dateien. Die Liste steht in der Reihenfolge der Verarbeitung:
+   Balken zaehlt alle Seiten aller Dateien.
+   Neue PDFs, die bei offener App in den Eingang gelegt werden: **Neue Dateien erkennen** (zeigt die
+   Anzahl) oder mit Haken **automatisch** selbst (Ordner wird ueberwacht, auf Netzlaufwerken alle 20 s
+   nachgesehen; Dateien, die der Scanner noch schreibt, werden abgewartet). Sie werden nach Dateinamen in
+   die Liste eingereiht; Liste, Korrekturen und Auswahl bleiben. Die Liste steht in der Reihenfolge der Verarbeitung:
    Dateien nach Namen ("Scan 2" vor "Scan 10"), darin nach Seiten. Dokumente einer Datei haben die
    gleiche Hintergrundfarbe, so sieht man Blaetter, die in mehreren Scans erfasst wurden.
 2. Vorschau in der Mitte: alle Dokumente der Liste als ein Seitenstreifen, mit dem Mausrad scrollen -
@@ -241,6 +245,9 @@ Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Leistung} {Leistungsart} {Inhal
   (z. B. "Wäschetrockner repariert") -> teuerste Position -> mit KI das lokale Sprachmodell.
 - Neue Standardwerte werden bei Programm-Updates in diese Dateien uebernommen; eigene Aenderungen
   bleiben erhalten.
+- PDFs aus dem E-Banking/Rechnungsportal (PDF/A, z. B. Sunrise), deren Text beim Kopieren nur aus
+  Kaestchen/Punkten besteht: die Zeichen liegen im "privaten" Unicode-Bereich und werden zurueckuebersetzt;
+  ist eine Schrift gar nicht lesbar, wird die Seite wie ein Scan per Texterkennung gelesen.
 - Lieferanten: Briefkopf, Webadresse, Fusszeile, UID/IBAN; bestehende Ordner werden auch erkannt, wenn
   der Brief sie anders nennt (css.ch -> "CSS Versicherung", "Neue Aargauer Bank" -> "NAB") oder der Scan
   Lesefehler hat ("Bluewln" -> "Bluewin"). Weitere Namen eines Ordners in `lieferanten.json`:

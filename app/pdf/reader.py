@@ -31,6 +31,57 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def decode_pua(text: str) -> str:
+    """Text aus 'privaten' Unicode-Zeichen zurueckholen.
+
+    Manche Banken/Rechnungsprogramme (z. B. PDF/A aus HP Exstream) speichern die Schrift so, dass jedes
+    Zeichen im privaten Bereich liegt: 'S' als U+E053 statt U+0053. Am Bildschirm sieht es richtig aus,
+    herauskopiert erscheinen nur Kaestchen oder Punkte. Die Verschiebung um 0xE000 (bzw. 0xF000 bei
+    Symbol-Schriften) wird hier rueckgaengig gemacht.
+    """
+    if not any("\ue000" <= c <= "\uf8ff" for c in text):
+        return text
+    out = []
+    for c in text:
+        o = ord(c)
+        if 0xE020 <= o <= 0xE0FF:
+            out.append(chr(o - 0xE000))
+        elif 0xF020 <= o <= 0xF0FF:
+            out.append(chr(o - 0xF000))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def unreadable_share(text: str) -> float:
+    """Anteil nicht lesbarer Zeichen (privater Bereich, Ersatzzeichen) an allen sichtbaren Zeichen."""
+    vis = [c for c in text if not c.isspace()]
+    if not vis:
+        return 0.0
+    bad = sum(1 for c in vis if "\ue000" <= c <= "\uf8ff" or c == "\ufffd" or ord(c) < 32)
+    return bad / len(vis)
+
+
+def page_words_decoded(page) -> list[tuple]:
+    """Woerter wie page.get_text('words'), privater Zeichenbereich entschluesselt und an (neuen) Leerzeichen
+    in einzelne Woerter geteilt (die x-Lage wird anteilig aufgeteilt)."""
+    out = []
+    for w in page.get_text("words"):
+        t = decode_pua(w[4])
+        if t == w[4] or " " not in t.strip():
+            out.append((*w[:4], t.strip() or t, *w[5:]))
+            continue
+        x0, x1, n = w[0], w[2], max(len(t), 1)
+        pos = 0
+        for part in t.split(" "):
+            if part:
+                a = x0 + (x1 - x0) * pos / n
+                b = x0 + (x1 - x0) * (pos + len(part)) / n
+                out.append((a, w[1], b, w[3], part, *w[5:]))
+            pos += len(part) + 1
+    return out
+
+
 def page_text_by_lines(page) -> str:
     """Text zeilenweise nach optischer Position zusammensetzen.
 
@@ -38,7 +89,7 @@ def page_text_by_lines(page) -> str:
     Werte). Hier werden Woerter mit gleicher Hoehe zu einer Zeile verbunden, sodass
     'Rechnungsdatum' und '01.12.2026' wieder nebeneinander stehen.
     """
-    words = page.get_text("words")  # (x0, y0, x1, y1, text, block, line, word_no)
+    words = page_words_decoded(page)  # (x0, y0, x1, y1, text, block, line, word_no)
     if not words:
         return ""
     words = sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0]))
@@ -87,6 +138,8 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         if progress:
             progress(len(pages), total)          # Seite len(pages)+1 wird jetzt gelesen
         text = page_text_by_lines(page)
+        if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
+            text = ""
         if len(text.strip()) >= settings.min_text_chars:
             pages.append(PageContent(page.number + 1, text, "text"))
             continue
