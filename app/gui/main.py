@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from app.gui.pageview import PageView
+from app.gui.geometry import remember_geometry
 from app.gui.preload import DocCache, ImageCache, Preloader, render_image
 from app.gui.positions import PositionsPanel
 from app.pdf.reader import PdfProblem
@@ -333,8 +334,9 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.chk_auto)
         tb.addSeparator()
         self.chk_xml = QCheckBox("XML neben PDF speichern")
-        self.chk_xml.setToolTip("Beim Ablegen die erkannten/geänderten Angaben als .xml neben das PDF schreiben")
-        self.chk_xml.setChecked(bool(self.session.settings.metadaten_xml))
+        self.chk_xml.setToolTip("Beim Ablegen die erkannten/geänderten Angaben als .xml neben das PDF schreiben.\n"
+                                "Gilt für das aktive Profil (wird im Profil gespeichert).")
+        self.chk_xml.setChecked(self.session.xml_on)
         tb.addWidget(self.chk_xml)
         self.lbl_input = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_input)     # Pfad unten: Werkzeugleiste bleibt schmal
@@ -360,6 +362,9 @@ class MainWindow(QMainWindow):
                                 ("Gelernte Regeln…", "regeln", "Was aus 'Korrekturen lernen' gemerkt wurde")):
             a = m_lists.addAction(label, lambda t=tab: self.open_lists(t))
             a.setToolTip(tip)
+        m_lists.addAction("Gelerntes zurücksetzen…", self.reset_learned).setToolTip(
+            "Gelernte Regeln, IBAN, Logos, KI-Beispiele, Tabellenvorlagen löschen – ganz oder für einen "
+            "Lieferanten, mit Sicherung")
         m_lists.addSeparator()
         m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
         self._build_ki_menu(mb.addMenu("&KI"))
@@ -623,6 +628,9 @@ class MainWindow(QMainWindow):
         self.btn_file_up.clicked.connect(lambda: self.move_file(-1))
         self.btn_file_down.clicked.connect(lambda: self.move_file(+1))
         self.table.customContextMenuRequested.connect(self._list_menu)
+        self.table.doubleClicked.connect(lambda idx: self.open_doc_file(idx.row()))
+        sc = QShortcut(QKeySequence("Ctrl+Shift+C"), self.table)
+        sc.activated.connect(lambda: self.copy_doc_path())
         self.view.contextRequested.connect(self._view_menu)
         QShortcut(QKeySequence("Ctrl+Up"), self.table, activated=lambda: self.move_doc(-1))
         QShortcut(QKeySequence("Ctrl+Down"), self.table, activated=lambda: self.move_doc(+1))
@@ -923,11 +931,12 @@ class MainWindow(QMainWindow):
             self.show_doc(row)
 
     def _xml_toggled(self, on: bool) -> None:
-        st = Settings.load()
-        st.metadaten_xml = on
-        st.save()
-        self.session.settings.metadaten_xml = on
-        self.say("XML-Dateien werden beim Ablegen " + ("mitgespeichert." if on else "nicht mehr gespeichert."))
+        if on == self.session.xml_on:
+            return
+        self.session.set_xml(on)
+        where = f" (Profil {self.session.profile.name})" if self.session.profile.name else ""
+        self.say("XML-Dateien werden beim Ablegen " + ("mitgespeichert" if on else "nicht mehr gespeichert")
+                 + where + ".")
 
     # ------------------------------------------------------------ Profile, Export, Import
     def _stop_thread(self) -> None:
@@ -962,7 +971,7 @@ class MainWindow(QMainWindow):
         self.model.s = new
         self.model.refresh()
         self._load_profile_combo()
-        self.chk_xml.setChecked(bool(new.settings.metadaten_xml))
+        self.chk_xml.setChecked(new.xml_on)
         self._start = []
         row = self.current()
         if new.docs:
@@ -974,6 +983,7 @@ class MainWindow(QMainWindow):
     def manage_profiles(self) -> None:
         from app.gui.profiles_dialog import ProfilesDialog
         dlg = ProfilesDialog(parent=self)
+        remember_geometry(dlg, "profile")
         old_input = self.session.input_dir
         if self.session.profile.name in dlg.profiles:
             names = sorted(dlg.profiles, key=str.casefold)
@@ -1834,7 +1844,60 @@ class MainWindow(QMainWindow):
         m.addAction("Datei nach unten  (Strg+Umschalt+↓)", lambda: self.move_file(+1))
         m.addSeparator()
         m.addAction("Geprüft – abhaken", self.check_and_next)
+        m.addSeparator()
+        files = self.session.doc_files(row)
+        for a in (m.addAction("Datei öffnen  (Doppelklick)", lambda: self.open_doc_file(row)),
+                  m.addAction("Im Ordner zeigen", lambda: self.show_doc_in_folder(row)),
+                  m.addAction("Pfad kopieren  (Strg+Umschalt+C)", lambda: self.copy_doc_path(row))):
+            a.setEnabled(bool(files))
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ Datei ausserhalb der App
+    def _row_or_current(self, row: int | None) -> int:
+        if row is None:
+            idx = self.table.currentIndex()
+            row = idx.row() if idx.isValid() else -1
+        return row if 0 <= row < len(self.session.docs) else -1
+
+    def copy_doc_path(self, row: int | None = None) -> str:
+        """Pfad(e) der Datei in die Zwischenablage (mehrere Dateien: je Zeile einer)."""
+        row = self._row_or_current(row)
+        if row < 0:
+            return ""
+        text = "\n".join(str(p) for p in self.session.doc_files(row))
+        if text:
+            QApplication.clipboard().setText(text)
+            self.say(f"Pfad kopiert: {text.splitlines()[0]}" + (" …" if "\n" in text else ""))
+        return text
+
+    def open_doc_file(self, row: int | None = None) -> None:
+        """Datei mit dem Standardprogramm oeffnen (z. B. PDF-Anzeige, Outlook, Word)."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        row = self._row_or_current(row)
+        if row < 0:
+            return
+        files = self.session.doc_files(row)
+        if not files:
+            self.say("Datei nicht gefunden (verschoben oder gelöscht?).")
+            return
+        for f in files[:5]:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    def show_doc_in_folder(self, row: int | None = None) -> None:
+        """Explorer mit markierter Datei (Windows), sonst den Ordner oeffnen."""
+        import subprocess
+        import sys as _sys
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        row = self._row_or_current(row)
+        files = self.session.doc_files(row) if row >= 0 else []
+        if not files:
+            return
+        if _sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(files[0])])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(files[0].parent)))
 
     def _view_menu(self, kind: str, idx: int, gpos) -> None:
         from PySide6.QtWidgets import QMenu
@@ -1947,6 +2010,8 @@ class MainWindow(QMainWindow):
                                       "ohne Text. Empfehlung: qwen2.5vl:7b (gut für Deutsch und Dokumente),\n"
                                       "Alternativen gemma3:12b, llama3.2-vision. Installieren: ollama pull <name>")
         m.addAction("Verbindung testen", self.test_ki)
+        m.addAction("KI-Modelle vergleichen…", self.compare_ki).setToolTip(
+            "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
         m.addSeparator()
         self.act_ki_examples = m.addAction("", self.toggle_ki_examples)
         self.act_ki_examples.setCheckable(True)
@@ -2003,6 +2068,27 @@ class MainWindow(QMainWindow):
         elif kind == "bild":
             self._save_setting(ollama_vision_model=name)
         self._update_ki_menu()
+
+    def compare_ki(self) -> None:
+        """KI-Modelle am aktuellen Dokument vergleichen (alle oder einzelne, mit/ohne Bild)."""
+        from app.gui.ki_compare import KiCompareDialog
+        row = self.current()
+        if row < 0:
+            self.say("Zuerst ein Dokument in der Liste wählen.")
+            return
+        dlg = self._make_compare_dialog(row)
+        remember_geometry(dlg, "ki_vergleich")
+
+        def use(kind: str, name: str) -> None:
+            self._save_setting(**({"ollama_model": name} if kind == "text" else {"ollama_vision_model": name}))
+            self._update_ki_menu()
+            self.say(f"{name} ist jetzt {'Text' if kind == 'text' else 'Bild'}modell.")
+        dlg.useModel.connect(use)
+        dlg.exec()
+
+    def _make_compare_dialog(self, row: int):
+        from app.gui.ki_compare import KiCompareDialog
+        return KiCompareDialog(self.session, row, self)
 
     def test_ki(self) -> None:
         from app.llm.ollama import OllamaUnavailable, list_models
@@ -2103,7 +2189,9 @@ class MainWindow(QMainWindow):
 
     def _make_ki_dialog(self, values, prop, via_image):
         from app.gui.ki_dialog import KiDialog
-        return KiDialog(values, prop, via_image, self)
+        dlg = KiDialog(values, prop, via_image, self)
+        remember_geometry(dlg, "ki_vorschlag")
+        return dlg
 
     def _ask_new_category(self, name: str) -> str:
         """Neue Leistungsart eingetippt: 'neu', 'leistung' (als Leistung uebernehmen) oder '' (abbrechen)."""
@@ -2129,6 +2217,7 @@ class MainWindow(QMainWindow):
         from app.gui.lists_dialog import ListsDialog
         roots = [Path(r.ablage) for r in self.session.profile.empfaenger if r.ablage]
         dlg = ListsDialog(roots, parent=self)
+        remember_geometry(dlg, "listen")
         dlg.open_at(tab, name)
         self.session.checkpoint("Listen bearbeiten")     # Stand davor: Rueckgaengig moeglich
         if dlg.exec() != QDialog.DialogCode.Accepted:
@@ -2136,6 +2225,30 @@ class MainWindow(QMainWindow):
             return False
         self.lists_saved()
         return True
+
+    def reset_learned(self) -> None:
+        dlg = self._make_reset_dialog()
+        remember_geometry(dlg, "zuruecksetzen")
+        self.session.checkpoint("Gelerntes zurücksetzen")     # Strg+Z stellt den Stand davor her
+        res = dlg.exec()
+        if res == QDialog.DialogCode.Accepted and dlg.chosen():
+            if QMessageBox.question(self, "Gelerntes zurücksetzen", "Wirklich löschen?\n\n"
+                                    + "\n".join(f"• {c.text()}" for k, c in dlg.checks.items() if c.isChecked())
+                                    + f"\n\nLieferant: {dlg.supplier.currentText()}") != \
+                    QMessageBox.StandardButton.Yes:
+                self.session.undo_stack.pop()
+                return
+            self.say(dlg.run())
+        elif res == 2:                                     # Sicherung zurueckgespielt
+            self.say(dlg.result_msg)
+        else:
+            self.session.undo_stack.pop()
+            return
+        self.lists_saved()
+
+    def _make_reset_dialog(self):
+        from app.gui.reset_dialog import ResetDialog
+        return ResetDialog(self.session.known_folders(), self)
 
     def lists_saved(self, ask: bool = True) -> None:
         """Nach geaenderten Listen/Regeln: neu laden, Auswahl aktualisieren, Neu-Erkennen anbieten."""
@@ -2170,6 +2283,7 @@ class MainWindow(QMainWindow):
             return
         if self._explain is None:
             self._explain = ExplainDialog(self)
+            remember_geometry(self._explain, "erklaerung")
             self._explain.openList.connect(lambda tab, name: self.open_lists(tab, name))
             self._explain.openProfiles.connect(self.manage_profiles)
             self._explain.aboutToChange.connect(lambda label: self.session.checkpoint(label))
@@ -2315,7 +2429,12 @@ class MainWindow(QMainWindow):
 
     def save_layout(self) -> None:
         import json
-        data = {"geometrie": bytes(self.saveGeometry().toBase64()).decode("ascii"),
+        try:
+            old = json.loads(self._layout_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        data = {"dialoge": old.get("dialoge", {}) if isinstance(old, dict) else {},
+                "geometrie": bytes(self.saveGeometry().toBase64()).decode("ascii"),
                 "spalten": self.split.sizes(), "rechts": self.right.sizes(), "unten": self.central.sizes(),
                 "liste": [self.table.columnWidth(c) for c in range(len(COLUMNS))]}
         try:

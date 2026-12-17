@@ -47,15 +47,24 @@ def _save(items: list[dict]) -> None:
     tmp.replace(p)
 
 
-def add(text: str, values: dict) -> bool:
-    """Beispiel merken (gleicher Text: ersetzt). True = gespeichert."""
+def add(text: str, values: dict, detected: dict | None = None) -> bool:
+    """Beispiel merken (gleicher Text: ersetzt). True = gespeichert.
+
+    detected: was die Regeln erkannt hatten; abweichende Werte werden als 'erkannt' mitgespeichert
+    (daraus schlaegt app.recognition.negatives Gegenwoerter vor).
+    """
     text = " ".join((text or "").split())[:TEXT_LEN]
     werte = {k: values.get(k, "") for k in KEYS if values.get(k)}
     if len(text) < 30 or not werte.get("Lieferant"):
         return False
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
     items = [e for e in load() if e.get("id") != key]
-    items.append({"id": key, "text": text, "werte": werte})
+    entry = {"id": key, "text": text, "werte": werte}
+    wrong = {k: detected.get(k, "") for k in ("Leistung", "Leistungsart", "Typ", "Lieferant")
+             if detected and detected.get(k, "") and detected.get(k, "") != values.get(k, "")}
+    if wrong:
+        entry["erkannt"] = wrong
+    items.append(entry)
     _save(items)
     return True
 

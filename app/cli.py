@@ -279,7 +279,9 @@ def _target(r: dict, settings: Settings, planner: NamePlanner | None, route: Rou
 
 
 def _supplier_from_logo(sup, logos, page_no: int, learned: dict, known: list[str], aliases: dict):
-    """Gelerntes Logo geht vor unsicherer Erkennung; ohne Lieferant wird der Logo-Schriftzug gelesen."""
+    """Gelerntes Logo geht vor der Erkennung aus dem Text (Logo gewinnt: z. B. Logo 'Credit Suisse',
+    im Kleingedruckten 'UBS Switzerland AG'); ohne Lieferant wird der Logo-Schriftzug gelesen.
+    Mehrdeutige Logos (gleiches Bild bei mehreren Lieferanten) zaehlen nicht (siehe learned_logo)."""
     from app.recognition.logo import learned_logo
     try:
         lgs = logos(page_no, False)
@@ -291,7 +293,7 @@ def _supplier_from_logo(sup, logos, page_no: int, learned: dict, known: list[str
     hit = learned_logo(lgs, learned)
     if hit:
         name = hit[0]
-        if not sup or (sup.folder or sup.name) != name and (sup.confidence < 0.9 or not sup.folder):
+        if not sup or (sup.folder or sup.name) != name:
             alt = ([sup.name] + sup.alternatives) if sup else []
             folder = name if name in known else match_known(name, known)
             return SupplierGuess(name, 0.95, "gelernt (Logo)", folder=folder, detected=sup.detected if sup else "",
@@ -1032,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
                                           root=r["root"])
                 if r["ablage"].status == "Fehler":
                     n_err += 1
-                elif r["ablage"].status == "abgelegt" and settings.metadaten_xml:
+                elif r["ablage"].status == "abgelegt" and profile.xml_on(settings):
                     from app.storage.metadata import row_values
                     single = profile.empfaenger[0].name if len(profile.empfaenger) == 1 else ""
                     vals, conf = row_values(r, settings, single)

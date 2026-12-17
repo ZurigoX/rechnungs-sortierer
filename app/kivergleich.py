@@ -7,7 +7,9 @@ Tabelle: was die Regeln erkannt haben und was jedes Modell sagt, mit Sicherheit 
 
 Modell-Angabe: 'text+bild' (Textmodell und Bildmodell), oder nur ein Name - dann wird dasselbe Modell fuer
 beides verwendet (Modelle, die Text und Bild verstehen, wie qwen3.5 oder qwen3-vl). Mit --ohne-bild wird
-nur Text geschickt. Die Einstellungen der App bleiben unveraendert.
+nur Text geschickt; mit --varianten beides wird jedes Modell mit und ohne Seitenbild gefragt (zeigt, was das
+Modell allein aus Text und Seitenaufbau schliesst). Die Einstellungen der App bleiben unveraendert.
+Gleiches in der Oberflaeche: Menue KI > KI-Modelle vergleichen...
 
 Ein Modell, das nur Text versteht (z. B. qwen2.5:7b), immer mit einem Bildmodell kombinieren
 (qwen2.5:7b+qwen2.5vl:7b) oder --ohne-bild verwenden.
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("dateien", nargs="+", type=Path, help="PDFs/Dateien oder Ordner")
     ap.add_argument("--modelle", nargs="+", required=True, help="z. B. qwen2.5:7b+qwen2.5vl:7b qwen3.5:9b")
     ap.add_argument("--ohne-bild", action="store_true", help="nur Text schicken (kein Seitenbild)")
+    ap.add_argument("--varianten", choices=["bild", "text", "beides"], default="bild",
+                    help="bild = mit Seitenbild (Standard), text = nur Text, beides = jedes Modell zweimal")
     ap.add_argument("--ablage", type=Path, help="Ablage-Wurzel (bekannte Lieferanten); sonst aus den Einstellungen")
     ap.add_argument("--breite", type=int, default=28, help="Spaltenbreite der Tabelle")
     ap.add_argument("--zeitlimit", type=int, default=300,
@@ -130,8 +134,15 @@ def main(argv: list[str] | None = None) -> int:
     settings.ollama_timeout = max(settings.ollama_timeout, args.zeitlimit)
     known = list_supplier_folders(args.ablage or settings.target_dir)
     categories, doctypes = load_categories(), load_doctypes()
-    models = [parse_model(m, args.ohne_bild) for m in args.modelle]
-    totals = {m: 0.0 for m in args.modelle}
+    variant = "text" if args.ohne_bild else args.varianten
+    jobs = []                                         # (Spaltenname, (Textmodell, Bildmodell))
+    for spec in args.modelle:
+        text_model, image_model = parse_model(spec, False)
+        if variant in ("bild", "beides") and image_model:
+            jobs.append((spec + (" (Bild)" if variant == "beides" else ""), (text_model, image_model)))
+        if variant in ("text", "beides"):
+            jobs.append((spec + (" (Text)" if variant == "beides" else ""), (text_model, "")))
+    totals = {name: 0.0 for name, _ in jobs}
     for pdf in files:
         try:
             _, rows = cli.analyze_file(pdf, settings, known, categories, use_ocr=not args.no_ocr, doctypes=doctypes)
@@ -142,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
             seg = r["seg"]
             print(f"\n=== {pdf.name}  (Seiten {seg.page_from}-{seg.page_to})")
             cols = [("Regeln (ohne KI)", rule_values(r))]
-            for spec, m in zip(args.modelle, models):
+            for spec, m in jobs:
                 print(f"   frage {spec} ...", end="", flush=True)
                 v = ask(m, r, pdf, settings, known, categories, doctypes, not args.no_ocr)
                 print(f" {v.get('Sekunden', '')} s")
@@ -155,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
             for name, v in cols:
                 if v.get("_problem"):
                     print(f"   {name}: {v['_problem']}")
-    if len(files) > 1 or len(models) > 1:
+    if len(files) > 1 or len(jobs) > 1:
         print("\nGesamtdauer: " + ", ".join(f"{k} {v:.0f} s" for k, v in totals.items()))
     return 0
 

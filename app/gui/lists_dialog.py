@@ -232,6 +232,10 @@ class ListsDialog(QDialog):
         self.type_against = _kw_edit("Gegen-Wörter (−3 Punkte je Treffer)")
         self.type_prio = QSpinBox()
         self.type_prio.setRange(0, 10)
+        self.type_prio.setToolTip(
+            "Vorrang: Zusatzpunkte, wenn ein starkes Stichwort dieses Typs gefunden wird.\n"
+            "Hilft, wenn ein Dokument zu mehreren Typen passt – z. B. Mahnung vor Rechnung, weil jede "
+            "Mahnung auch das Wort «Rechnung» enthält.\n0 = kein Vorrang. Höher = gewinnt eher.")
         self.type_prio.setToolTip("Zusatzpunkte, wenn ein starkes Stichwort im Kopf steht (z. B. Mahnung vor Rechnung)")
         self.type_service = QCheckBox("Leistungsart und Leistung bestimmen")
         self.type_person = QCheckBox("Ersteller ist die Person im Kopf (Lebenslauf, Bewerbung)")
@@ -361,6 +365,12 @@ class ListsDialog(QDialog):
         self.cat_context = _kw_edit("Nur wenn mindestens eines dieser Wörter vorkommt (leer = immer)", 50)
         self.cat_prio = QSpinBox()
         self.cat_prio.setRange(0, 10)
+        self.cat_prio.setToolTip(
+            "Vorrang: Zusatzpunkte, wenn ein starkes Stichwort dieser Leistungsart gefunden wird\n"
+            "(Punkte = Vorrang × Gewicht des Stichworts). Hilft, wenn ein Dokument zu mehreren Leistungsarten "
+            "passt –\nz. B. Steuern vor Bank, weil eine Steuerrechnung auch Konto- und Zahlungswörter enthält.\n"
+            "0 = kein Vorrang. Höher = gewinnt eher. (Die Reihenfolge der Leistungen darunter ist ein "
+            "anderer Vorrang: bei mehreren Treffern zuerst die obere.)")
         self.svc_table = QTableWidget(0, 2)
         self.svc_table.setHorizontalHeaderLabels(["Leistung (genauer)", "Stichwörter (mit Komma getrennt)"])
         self.svc_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -370,6 +380,9 @@ class ListsDialog(QDialog):
                                   "{Jahr} im Namen wird mit dem Jahr des Dokuments gefüllt.\n"
                                   "Stichwort mit ! davor schliesst die Leistung aus.")
         self.btn_svc_add, self.btn_svc_del = QPushButton("+ Leistung"), QPushButton("Entfernen")
+        self.btn_neg = QPushButton("Gegenwörter vorschlagen…")
+        self.btn_neg.setToolTip("Aus Korrekturen: Wörter, die bei falsch erkannten Leistungen vorkamen, aber nie "
+                                "bei richtigen.\nAnkreuzen, was als !Gegenwort eingetragen werden soll.")
         form = QFormLayout()
         form.addRow("Lieferanten", self.cat_sup)
         form.addRow("Starke Stichwörter", self.cat_strong)
@@ -381,6 +394,7 @@ class ListsDialog(QDialog):
         sb.addWidget(self.btn_svc_add)
         sb.addWidget(self.btn_svc_del)
         sb.addStretch(1)
+        sb.addWidget(self.btn_neg)
         right = QWidget()
         rl = QVBoxLayout(right)
         fw = QWidget()
@@ -397,10 +411,32 @@ class ListsDialog(QDialog):
         self.svc_table.itemChanged.connect(lambda _: self._commit_cat())
         self.btn_svc_add.clicked.connect(self.add_service)
         self.btn_svc_del.clicked.connect(self.delete_service)
+        self.btn_neg.clicked.connect(lambda: self.suggest_negatives())
         self.btn_cat_new.clicked.connect(lambda: self.new_cat())
         self.btn_cat_ren.clicked.connect(lambda: self.rename_cat())
         self.btn_cat_del.clicked.connect(lambda: self.delete_cat())
         return self._split(_side(self.cat_list, [self.btn_cat_new, self.btn_cat_ren, self.btn_cat_del]), right)
+
+    def suggest_negatives(self, ask: bool = True) -> int:
+        """Gegenwoerter aus Korrekturen vorschlagen (app.recognition.negatives); Gewaehltes eintragen."""
+        from app.llm.examples import load
+        from app.recognition.negatives import apply, suggest
+        self._commit_cat()
+        sug = suggest(load(), self.cats)
+        if not sug:
+            if ask:
+                QMessageBox.information(
+                    self, "Gegenwörter", "Noch keine Vorschläge.\n\nVorschläge entstehen, wenn eine von den Regeln "
+                    "erkannte Leistung korrigiert und das Dokument abgelegt (oder «Korrekturen lernen») wurde.\n"
+                    "(Dazu muss im Menü KI «Aus Korrekturen lernen» eingeschaltet sein.)")
+            return 0
+        dlg = NegativesDialog(sug, self)
+        self.neg_dialog = dlg
+        if ask and dlg.exec() != QDialog.DialogCode.Accepted:
+            return 0
+        n = apply(self.cats, dlg.chosen())
+        self._show_cat()
+        return n
 
     def _fill_cats(self, select: str | None = None) -> None:
         self._loading = True
@@ -641,3 +677,42 @@ class ListsDialog(QDialog):
             return
         self.save()
         super().accept()
+
+
+class NegativesDialog(QDialog):
+    """Vorgeschlagene Gegenwoerter zum Ankreuzen (Standard: alle mit Hinweis 'Stichwort von ...')."""
+
+    def __init__(self, suggestions, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Gegenwörter vorschlagen")
+        self.resize(860, 420)
+        self.sug = list(suggestions)
+        self.table = QTableWidget(len(self.sug), 4)
+        self.table.setHorizontalHeaderLabels(["Gegenwort", "Leistung", "Leistungsart", "Warum"])
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        for r, s in enumerate(self.sug):
+            it = QTableWidgetItem("!" + s.word)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if s.keyword_of else Qt.CheckState.Unchecked)
+            self.table.setItem(r, 0, it)
+            for c, v in ((1, s.service), (2, s.category), (3, s.reason)):
+                self.table.setItem(r, c, QTableWidgetItem(v))
+        self.table.resizeColumnsToContents()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Angekreuzte eintragen")
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Abbrechen")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Ein Gegenwort schliesst die Leistung aus, wenn es im Dokument steht. Nur eintragen, "
+                             "was wirklich nie zu dieser Leistung passt. Wirksam nach «Speichern»."))
+        lay.addWidget(self.table, 1)
+        lay.addWidget(bb)
+
+    def set_checked(self, row: int, on: bool) -> None:
+        self.table.item(row, 0).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def chosen(self):
+        return [s for r, s in enumerate(self.sug) if self.table.item(r, 0).checkState() == Qt.CheckState.Checked]

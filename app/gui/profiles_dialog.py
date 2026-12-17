@@ -11,7 +11,7 @@ import copy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
@@ -99,8 +99,13 @@ class ProfilesDialog(QDialog):
         fp.addRow("Eingangsordner", _folder_row(self, self.ed_in, "Eingangsordner"))
         fp.addRow("Archiv", _folder_row(self, self.ed_arch, "Archiv für verarbeitete Originale"))
         fp.addRow("Unbekannte Dokumente", _folder_row(self, self.ed_unk, "Ordner für unbekannte Dokumente"))
+        self.chk_xml = QCheckBox("XML neben PDF speichern")
+        self.chk_xml.setToolTip("Beim Ablegen die Angaben als .xml neben das PDF schreiben – nur in diesem Profil.\n"
+                                "Gleich wie der Schalter in der Werkzeugleiste, wenn dieses Profil aktiv ist.")
+        fp.addRow("", self.chk_xml)
         for e in (self.ed_in, self.ed_arch, self.ed_unk):
             e.editingFinished.connect(self._commit_profile)
+        self.chk_xml.toggled.connect(lambda _on: self._commit_profile())
 
         # Empfaenger
         self.lst_rec = QListWidget()
@@ -388,6 +393,7 @@ class ProfilesDialog(QDialog):
         self.ed_in.setText(p.eingang if p else "")
         self.ed_arch.setText(p.archiv if p else "")
         self.ed_unk.setText(p.unbekannt if p else "")
+        self.chk_xml.setChecked(bool(p.xml_on(self.settings)) if p else False)
         self.lst_rec.clear()
         for r in (p.empfaenger if p else []):
             self.lst_rec.addItem(r.name or "(ohne Name)")
@@ -423,6 +429,8 @@ class ProfilesDialog(QDialog):
             return
         p = self.profiles[self._prof]
         p.eingang, p.archiv, p.unbekannt = (e.text().strip() for e in (self.ed_in, self.ed_arch, self.ed_unk))
+        if self.chk_xml.isChecked() != p.xml_on(self.settings):
+            p.metadaten_xml = self.chk_xml.isChecked()
 
     def _commit_recipient(self) -> None:
         if self._loading or not self._prof or self._prof not in self.profiles:

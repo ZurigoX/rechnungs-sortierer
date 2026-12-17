@@ -251,6 +251,37 @@ class Session:
         return sorted(pdfs, key=natural_key)
 
     # ------------------------------------------------------------ Erkennen
+    def doc_files(self, i: int) -> list[Path]:
+        """Dateien eines Dokuments fuer 'Pfad kopieren'/'Oeffnen': abgelegt -> die abgelegte Datei,
+        sonst die Originale im Eingang (ohne Doppelte, nur vorhandene)."""
+        d = self.docs[i]
+        if d.filed and d.path and Path(d.path).exists():
+            return [Path(d.path)]
+        out: list[Path] = []
+        for p in d.parts:
+            if Path(p.pdf) not in out and Path(p.pdf).exists():
+                out.append(Path(p.pdf))
+        return out
+
+    @property
+    def xml_on(self) -> bool:
+        return self.profile.xml_on(self.settings)
+
+    def set_xml(self, on: bool) -> None:
+        """XML neben PDF ein/aus - im aktiven Profil (wenn es eines gibt), sonst allgemein. Wird gespeichert."""
+        from app.profiles import load_profiles, save_profile
+        st = Settings.load()
+        profiles = load_profiles(st)
+        if self.profile.name and self.profile.name in profiles:
+            p = profiles[self.profile.name]
+            p.metadaten_xml = on
+            save_profile(st, p)
+            self.profile.metadaten_xml = on
+        else:
+            st.metadaten_xml = on
+            self.settings.metadaten_xml = on
+        st.save()
+
     def local_path(self, pdf: Path) -> Path:
         """PDF zum Lesen und Anzeigen (lokale Kopie bei Netzlaufwerk; andere Dateitypen: Vorschau-PDF)."""
         from app.formats import preview_pdf
@@ -303,19 +334,29 @@ class Session:
         if not getattr(self.settings, "ki_beispiele", True):
             return False
         from app.llm.examples import add
-        return add(d.row.get("text", ""), d.values)
+        return add(d.row.get("text", ""), d.values, d.detected)
 
-    def ask_ki(self, i: int, with_image: bool = True):
+    def ask_ki(self, i: int, with_image: bool = True, text_model: str | None = None,
+               image_model: str | None = None):
         """KI fuer ein Dokument fragen (Knopf 'KI fragen'). Liefert ServiceGuess oder None.
 
-        Wirft OllamaUnavailable, wenn Ollama fehlt.
+        text_model/image_model: andere Modelle nur fuer diese Anfrage (KI-Vergleich); image_model "" = ohne Bild.
+        Wirft OllamaUnavailable, wenn Ollama fehlt. Grund einer leeren Antwort: app.llm.ollama.last_problem.
         """
+        import copy as _copy
         from app.llm.examples import similar
         from app.llm.ollama import suggest_service
+        st = self.settings
+        if text_model is not None or image_model is not None:
+            st = _copy.copy(self.settings)
+            if text_model is not None:
+                st.ollama_model = text_model
+            if image_model is not None:
+                st.ollama_vision_model = image_model
         d = self.docs[i]
         text = d.row.get("text", "")
         images = []
-        if with_image and self.settings.ollama_vision_model and d.pages:
+        if with_image and st.ollama_vision_model and d.pages:
             images = [self.page_image(*d.pages[0])]
         ex = similar(text, d.values.get("Lieferant", "")) if self.settings.ki_beispiele else []
         lay = ""
@@ -326,7 +367,7 @@ class Session:
                                                self.use_ocr))
             except Exception:
                 lay = ""
-        return suggest_service(text, self.category_names(), d.row.get("positions") or [], self.settings,
+        return suggest_service(text, self.category_names(), d.row.get("positions") or [], st,
                                self.doctype_names(), images=images, known=self.known_folders(), examples=ex,
                                layout=lay)
 
@@ -948,7 +989,7 @@ class Session:
                     self.learn_example(d)              # und als Beispiel fuer die KI
                 except Exception:
                     pass
-                if self.settings.metadaten_xml:
+                if self.profile.xml_on(self.settings):
                     d.xml = writer.write_metadata(
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
                         values=d.values, detected=d.detected, confidence=d.confidence, row=d.row,

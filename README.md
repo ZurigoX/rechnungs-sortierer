@@ -245,6 +245,10 @@ enthaelt deshalb immer den Stand der Maske:
 Rueckgaengig loescht die XML-Dateien mit. Abgelegte Dokumente sind gesperrt; fuer Aenderungen:
 Rueckgaengig, korrigieren, erneut ablegen.
 
+**Je Profil:** Der Schalter *XML neben PDF speichern* (Werkzeugleiste oder Profil-Dialog) gilt fuer das
+aktive Profil und wird dort gespeichert (`"metadaten_xml": true` im Profil). Profile ohne eigene Einstellung
+verwenden die allgemeine.
+
 ## Unbekannte Dokumente
 - Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst
   allgemein `--einstellen unbekannt=...`); ohne Einstellung `<Ablage>\Unbekannt`.
@@ -262,6 +266,9 @@ Steht der Firmenname nur im Logo (Bild oder Grafik, z. B. «UBS»), fehlt er im 
 - Unter *Listen > Gelernte Regeln* stehen die Logos als Art *Logo* (Lieferant aendern oder loeschen).
 - Gescannte Seiten (die ganze Seite ist ein Bild) haben keine einzelnen Logo-Grafiken; dort liest die
   normale Texterkennung den Schriftzug mit.
+
+**Logo gewinnt:** Ein gelerntes Logo geht vor dem Namen aus dem Text - auch wenn der Text sicher ist
+(z. B. Logo «Credit Suisse», im Kleingedruckten «UBS Switzerland AG»). Mehrdeutige Logos zaehlen nicht.
 
 ## Erkennung mit der Lage auf der Seite
 - **Gelernte Bereiche:** Wird ein Wert (Nummer, Datum, Leistungsdatum, Betrag) mit *PDF* markiert oder
@@ -314,6 +321,26 @@ folgt dem gewaehlten Dokument.
 
 Pakete: Fehlt nach einem Update ein Paket (z. B. extract-msg fuer .msg), fragt die App beim Start bzw.
 nach dem Erkennen *Jetzt installieren?* und liest die betroffenen Dateien danach gleich.
+
+### Vorrang
+Bei Dokumenttypen und Leistungsarten: Zusatzpunkte, wenn ein *starkes* Stichwort trifft (Vorrang x Gewicht).
+Fuer Faelle, in denen ein Dokument zu mehreren passt - z. B. Mahnung vor Rechnung (jede Mahnung enthaelt
+'Rechnung'). 0 = kein Vorrang. Die Reihenfolge der *Leistungen* ist ein eigener Vorrang: bei mehreren
+Treffern zuerst die obere.
+
+### Gegenwoerter fuer Leistungen
+Ein Stichwort mit `!` davor schliesst die Leistung aus: `"Provisorische Steuerrechnung {Jahr}":
+["steuerrechnung", "!definitive"]`. **Anlernen:** Beim Ablegen/Lernen wird gemerkt, was die Regeln erkannt
+hatten. *Listen > Leistungsarten > Gegenwoerter vorschlagen…* zeigt Woerter, die in falsch erkannten
+Dokumenten standen, aber in keinem richtigen; vorangekreuzt sind Stichwoerter der richtigen Leistung.
+Wirksam nach *Speichern*. (Fuer einen einzelnen Lieferanten reicht oft *Korrekturen lernen*: das merkt
+eine wenn/dann-Regel nur fuer diesen Lieferanten.)
+
+### Gelerntes zuruecksetzen
+*Listen > Gelerntes zuruecksetzen…*: Regeln/Beschriftungen/Lagen, IBAN, Logos, KI-Beispiele und
+Tabellenvorlagen - alles oder nur fuer einen Lieferanten. Vorher wird nach `sicherung\gelernt-<Zeit>` im
+Datenordner kopiert; *Sicherung zurueckspielen…* oder Strg+Z holt es zurueck. Die Listen bleiben.
+Empfehlung: nicht alles loeschen, sondern gezielt den Lieferanten, bei dem die Erkennung falsch lernt.
 
 ## Andere Dateitypen (Mail, Office, Text, Bild)
 Ausser PDFs werden im Eingang auch erkannt und abgelegt:
@@ -472,6 +499,9 @@ der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in 
 
 ## Bedienhinweise
 - **✕ neben jedem Feld** leert den Wert (Rueckgaengig mit Strg+Z).
+- **Dateiliste:** Doppelklick oeffnet die Datei mit dem Standardprogramm; Rechtsklick: *Datei oeffnen*,
+  *Im Ordner zeigen*, *Pfad kopieren* (auch Strg+Umschalt+C). Abgelegte Dokumente: die abgelegte Datei.
+- Listen-, Profil-, Erklaer- und KI-Fenster merken sich Groesse und Position.
 - **Leistung** ist eine Auswahlliste mit den Leistungen der gewaehlten Leistungsart (frei editierbar).
 - Aenderungen an den Listen (auch direkt in den JSON-Dateien) aktualisieren die Auswahllisten sofort.
 - Die Vorschau oeffnet PDFs aus dem Speicher, die Dateien bleiben also nicht gesperrt. Ist eine Datei beim
@@ -494,6 +524,15 @@ Zeigt je Dokument eine Tabelle: was die Regeln erkannt haben und was jedes Model
 Leistung, Kategorie, Nummer, Datum, Betrag, Sicherheit, Sekunden). Mehrere Dateien oder ein Ordner gehen auch.
 `text+bild` = Textmodell plus Bildmodell; nur ein Name = dasselbe Modell fuer beides (qwen3.5, qwen3-vl).
 `--ohne-bild` schickt nur Text. Reine Textmodelle (qwen2.5:7b) mit `+bildmodell` oder `--ohne-bild` verwenden.
+
+`--varianten beides` fragt jedes Modell mit und ohne Seitenbild (zeigt, was es allein aus Text und
+Seitenaufbau schliesst); `--varianten text` = nur Text.
+
+**In der Oberflaeche:** Menue *KI > KI-Modelle vergleichen…* - installierte Modelle ankreuzen (alle oder
+einzelne), Variante waehlen (mit Bild / nur Text / beides). Je Modell eine Spalte neben den Werten der Maske:
+gruen = gleich, hellgruen = aehnlich, rot = anders; im Kopf die Trefferzahl. Modelle ohne Bildverstaendnis
+(laut Ollama) werden nur mit Text gefragt. *Als Text-/Bildmodell verwenden* uebernimmt das markierte Modell.
+Tipp: zuerst die Maske korrigieren, dann vergleichen.
 
 ### Modelle mit Sollwerten vergleichen (Trefferquote)
 Mit derselben `soll.csv` nacheinander verschiedene Modelle pruefen (die Einstellungen bleiben unveraendert):

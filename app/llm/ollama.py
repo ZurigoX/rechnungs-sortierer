@@ -31,6 +31,8 @@ PROMPT = """Bestimme fuer das folgende Dokument:
 - "ersteller": Name der Firma, Behoerde oder Person, die das Dokument erstellt hat (nur der Name,
   ohne Adresse, ohne Rechtsform-Zusaetze wie Strasse oder Ort). Nicht der Empfaenger, nicht ein
   Leistungserbringer, der nur in einer Tabelle aufgefuehrt ist. Leer, wenn unklar.
+  Massgebend ist der Name im Logo bzw. Briefkopf oben auf der Seite: steht im Text ein anderer Name
+  (z. B. eine Muttergesellschaft im Kleingedruckten oder nach einer Uebernahme), gilt das Logo.
 - "leistung": kurze deutsche Bezeichnung der bezogenen Leistung oder des Produkts, 1 bis 5 Woerter,
   ohne Firmennamen, Datum oder Betrag. Beispiele: "Halbtax-Abo", "Dentalhygiene", "Internet-Abo",
   "Reifenwechsel", "Kreditkartenabrechnung", "Definitive Steuerrechnung 2025". Bei mehreren Leistungen
@@ -137,6 +139,19 @@ def list_models(settings: Settings, timeout: int = 5) -> list[str]:
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url}") from e
     return sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))
+
+
+def model_capabilities(settings: Settings, name: str, timeout: int = 10) -> set[str] | None:
+    """Faehigkeiten eines Modells laut Ollama (/api/show), z. B. {"completion", "vision", "thinking"}.
+
+    None, wenn unbekannt (aeltere Ollama-Version oder Fehler) - dann wird das Modell normal verwendet.
+    """
+    try:
+        data = _post(settings.ollama_url.rstrip("/") + "/api/show", {"model": name}, timeout)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    caps = data.get("capabilities")
+    return set(caps) if isinstance(caps, list) else None
 
 
 def _post(url: str, payload: dict, timeout: int) -> dict:

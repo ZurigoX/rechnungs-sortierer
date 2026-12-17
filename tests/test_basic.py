@@ -1969,7 +1969,8 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     assert s.docs[2].values["Betrag"] == "262.50"
     # XML einschalten, Positionen anpassen: Rolle, Zelle korrigieren - alles muss in die XML
     w.chk_xml.setChecked(True)
-    assert Settings.load().metadaten_xml is True
+    st = Settings.load()                                  # im aktiven Profil gespeichert, nicht allgemein
+    assert st.profile["P"]["metadaten_xml"] is True and st.metadaten_xml is False and w.session.xml_on
     w.tabs.setCurrentWidget(w.pos_tab)
     app.processEvents()
     p = w.positions
@@ -4124,6 +4125,12 @@ class _FakeOllama:
 
             def do_POST(self):
                 data = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/api/show"):          # Faehigkeiten: 'vl'/'3.5' verstehen Bilder
+                    name = data.get("model", "")
+                    caps = ["embedding"] if "embed" in name else (
+                        ["completion"] + (["vision"] if ("vl" in name or "3.5" in name) else []))
+                    self._send({"capabilities": caps})
+                    return
                 outer.requests.append(data)
                 ans = outer.answer(data) if callable(outer.answer) else outer.answer
                 self._send({"message": {"role": "assistant", "content": _json.dumps(ans)}})
@@ -4495,3 +4502,281 @@ def test_ki_reports_reason_and_reads_messy_json(monkeypatch):
     monkeypatch.setattr(ollama, "_post", boom)
     assert ollama.suggest_service("x" * 100, ["ÖV"], settings=st) is None
     assert ollama.last_problem == "Ollama-Fehler 500 (qwen2.5:7b): model requires more system memory"
+
+
+# ---------- KI-Vergleich in der Oberflaeche, Dateiliste, Fenster merken, XML je Profil ----------
+def test_ki_compare_helpers():
+    from app.gui.ki_compare import plan_jobs, score, similarity
+    assert similarity("UBS", "UBS Switzerland AG", "Lieferant") == "gleich"        # Rechtsform/Land egal
+    assert similarity("Credit Suisse", "Credit Suisse Private Banking", "Lieferant") == "aehnlich"
+    assert similarity("Credit Suisse", "UBS", "Lieferant") == "anders"
+    assert similarity("51.60", "51.6", "Betrag") == "gleich" and similarity("x", "", "Typ") == "leer"
+    assert score({"Lieferant": "Credit Suisse", "Betrag": "51.60", "Nummer": ""},
+                 {"Lieferant": "UBS", "Betrag": "51.6", "Nummer": "1"}) == (1, 2)
+    vision = {"qwen3.5:9b": True, "qwen2.5:7b": False, "x": None}
+    assert plan_jobs(["qwen3.5:9b", "qwen2.5:7b", "x"], "bild", vision) == [
+        ("qwen3.5:9b (Bild)", "qwen3.5:9b", "qwen3.5:9b"), ("qwen2.5:7b (Text)", "qwen2.5:7b", ""),
+        ("x (Bild)", "x", "x")]
+    assert [j[0] for j in plan_jobs(["qwen3.5:9b"], "beides", vision)] == ["qwen3.5:9b (Bild)", "qwen3.5:9b (Text)"]
+    assert plan_jobs(["qwen3.5:9b"], "text", vision) == [("qwen3.5:9b (Text)", "qwen3.5:9b", "")]
+
+
+def test_gui_ki_compare_dialog(tmp_path, monkeypatch):
+    app = _qt()
+    import time
+    from PySide6.QtCore import Qt as _Qt
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    answers = {"qwen3.5:9b": "SBB", "qwen2.5:7b": "Swisscom"}
+    srv = _FakeOllama(lambda req: {"dokumenttyp": "Rechnung", "ersteller": answers.get(req["model"], "SBB"),
+                                   "leistung": "", "kategorie": "ÖV", "nummer": "", "datum": "", "betrag": "",
+                                   "sicherheit": 0.7},
+                      models=("nomic-embed-text", "qwen2.5:7b", "qwen3.5:9b"))
+    try:
+        _ki_settings(srv.url, vision="")
+        w = MainWindow(profile="P", use_ocr=False)
+        w.session.input_dir = src
+        w.run(wait=True)
+        w.table.selectRow(1)
+        w.show_doc(1)
+        dlg = w._make_compare_dialog(1)
+        names = [dlg.models.item(k).text() for k in range(dlg.models.count())]
+        assert names == ["qwen2.5:7b", "qwen3.5:9b  (Bild)"]                 # Embedding-Modell weggelassen
+        dlg._check_all(True)
+        dlg.variant.setCurrentIndex(2)                                       # beides
+        dlg.start()
+        end = time.time() + 15
+        while time.time() < end and dlg.worker.isRunning():
+            app.processEvents()
+            time.sleep(0.05)
+        app.processEvents()
+        heads = [dlg.table.horizontalHeaderItem(c).text() for c in range(dlg.table.columnCount())]
+        assert heads[0] == "Aktuell (Maske)" and len(heads) == 4            # 2.5 nur Text, 3.5 Bild + Text
+        assert heads[1].startswith("qwen2.5:7b (Text)") and heads[2].startswith("qwen3.5:9b (Bild)")
+        sup = lambda c: dlg.table.item(1, c)                                 # noqa: E731
+        assert sup(1).text() == "Swisscom" and sup(2).text() == "SBB"
+        assert sup(2).background().color().name() == "#c8f0c8" and sup(1).background().color().name() == "#f6cccc"
+        hits = [int(h.split("\n")[1].split("/")[0]) for h in heads[1:]]
+        assert hits[1] == hits[0] + 1                                       # Lieferant trifft nur bei 3.5
+        assert any("images" in r["messages"][1] for r in srv.requests if r["model"] == "qwen3.5:9b")
+        assert not any("images" in r["messages"][1] for r in srv.requests if r["model"] == "qwen2.5:7b")
+        got = []
+        dlg.useModel.connect(lambda k, n: got.append((k, n)))
+        dlg.table.selectColumn(2)
+        assert dlg.btn_image.isEnabled()
+        dlg._use("bild")
+        dlg.table.selectColumn(1)
+        assert not dlg.btn_image.isEnabled()                                 # 2.5 versteht keine Bilder
+        assert got == [("bild", "qwen3.5:9b")]
+        dlg.reject()
+        w.close()
+    finally:
+        srv.close()
+
+
+def test_kivergleich_variants(tmp_path, monkeypatch, capsys):
+    from app import kivergleich
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    pdf = sorted(src.glob("*.pdf"))[0]
+    srv = _FakeOllama({"dokumenttyp": "Rechnung", "ersteller": "SBB", "leistung": "GA", "kategorie": "ÖV",
+                       "nummer": "", "datum": "", "betrag": "", "sicherheit": 0.8})
+    try:
+        _ki_settings(srv.url, vision="")
+        kivergleich.main([str(pdf), "--modelle", "qwen3.5:9b", "--varianten", "beides", "--no-ocr", "--breite", "22"])
+        out = capsys.readouterr().out
+        assert "qwen3.5:9b (Bild)" in out and "qwen3.5:9b (Text)" in out
+        with_img = ["images" in r["messages"][1] for r in srv.requests]
+        assert with_img == [True, False]
+    finally:
+        srv.close()
+
+
+def test_gui_file_list_copy_open_and_dialog_geometry(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from app.gui.geometry import remember_geometry
+    from app.gui.lists_dialog import ListsDialog
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url.toLocalFile())))
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    path = str(w.session.docs[1].parts[0].pdf)
+    assert w.copy_doc_path() == path and QApplication_clip() == path
+    w.table.doubleClicked.emit(w.model.index(1, 2))
+    assert opened == [path]
+    # Listenfenster: Groesse/Position bleiben
+    d1 = ListsDialog([abl])
+    remember_geometry(d1, "listen")
+    d1.resize(700, 455)
+    d1.move(40, 60)
+    d1.reject()
+    d2 = ListsDialog([abl])
+    remember_geometry(d2, "listen")
+    assert (d2.width(), d2.height()) == (700, 455)
+    w.save_layout()                                        # Hauptfenster ueberschreibt die Dialoge nicht
+    d3 = ListsDialog([abl])
+    remember_geometry(d3, "listen")
+    assert d3.width() == 700
+    w.close()
+
+
+def QApplication_clip():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.clipboard().text()
+
+
+def test_xml_setting_per_profile(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.profiles_dialog import ProfilesDialog
+    from app.profiles import load_profiles
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    st = Settings.load()
+    st.profile["Q"] = {"empfaenger": [{"name": "Anna", "ablage": str(abl)}]}
+    st.metadaten_xml = False
+    st.save()
+    s = Session(profile="P", use_ocr=False)
+    assert not s.xml_on
+    s.set_xml(True)
+    assert Session(profile="P", use_ocr=False).xml_on and not Session(profile="Q", use_ocr=False).xml_on
+    assert Settings.load().metadaten_xml is False
+    dlg = ProfilesDialog()
+    names = sorted(dlg.profiles, key=str.casefold)
+    dlg.lst_prof.setCurrentRow(names.index("Q"))
+    assert not dlg.chk_xml.isChecked()
+    dlg.chk_xml.setChecked(True)
+    dlg.lst_prof.setCurrentRow(names.index("P"))
+    assert dlg.chk_xml.isChecked()
+    dlg.accept()
+    assert load_profiles(Settings.load())["Q"].metadaten_xml is True
+    # Ablegen mit XML (Profil P)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    s.set_checked(0, True)
+    s.file(archive=False)
+    assert s.docs[0].xml and s.docs[0].xml.exists()
+
+
+# ---------- Gegenwoerter aus Korrekturen, Gelerntes zuruecksetzen ----------
+def _neg_categories():
+    return {"Steuern": {"stark": ["steuer"], "leistungen": {
+        "Provisorische Steuerrechnung {Jahr}": ["steuerrechnung"],
+        "Definitive Steuerrechnung {Jahr}": ["definitive"]}}}
+
+
+def _neg_examples():
+    base = "Gemeinde Turgi Steueramt Steuerrechnung Staats- und Gemeindesteuern Steuerperiode "
+    return [
+        {"text": base + "definitive Veranlagung Nachzahlung Verzugszins", "werte": {
+            "Lieferant": "Gemeinde Turgi", "Leistung": "Definitive Steuerrechnung 2024"},
+         "erkannt": {"Leistung": "Provisorische Steuerrechnung 2024"}},
+        {"text": base + "definitive Schlussabrechnung Rueckerstattung Verzugszins", "werte": {
+            "Lieferant": "Gemeinde Turgi", "Leistung": "Definitive Steuerrechnung 2023"},
+         "erkannt": {"Leistung": "Provisorische Steuerrechnung 2023"}},
+        {"text": base + "provisorische Rechnung Ratenzahlung Akontozahlung", "werte": {
+            "Lieferant": "Gemeinde Turgi", "Leistung": "Provisorische Steuerrechnung 2025"}},
+    ]
+
+
+def test_negatives_suggest_and_apply():
+    from app.recognition.negatives import apply, suggest
+    from app.recognition.service import find_service
+    cats = _neg_categories()
+    sug = suggest(_neg_examples(), cats)
+    assert sug and all(s.service == "Provisorische Steuerrechnung {Jahr}" for s in sug)
+    first = sug[0]
+    assert first.word == "definitive" and first.keyword_of == "Definitive Steuerrechnung 2024"
+    assert first.wrong == 2 and first.right == 1 and "in keinem der 1 richtigen" in first.reason
+    words = [s.word for s in sug]
+    assert "verzugszins" in words                               # in beiden falschen, nie im richtigen
+    assert not set(words) & {"ratenzahlung", "steueramt", "steuerrechnung"}    # im richtigen bzw. Stichwort
+    assert apply(cats, [first]) == 1 and apply(cats, [first]) == 0             # doppelt: nicht nochmals
+    assert cats["Steuern"]["leistungen"]["Provisorische Steuerrechnung {Jahr}"] == ["steuerrechnung", "!definitive"]
+    text = "Steueramt Turgi Steuerrechnung 2024 definitive Veranlagung"
+    from app.recognition.category import CategoryGuess
+    g = find_service(text, CategoryGuess("Steuern", 0.9, []), cats, "2024")
+    assert g.name == "Definitive Steuerrechnung 2024"           # Gegenwort wirkt
+
+
+def test_examples_store_detected_and_lists_dialog_negatives(tmp_path, monkeypatch):
+    app = _qt()
+    import json
+    from app.gui.lists_dialog import ListsDialog
+    from app.llm import examples
+    from app.recognition.category import categories_path
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    assert examples.add("x " * 40, {"Lieferant": "A", "Leistung": "Neu"}, {"Leistung": "Alt", "Typ": "Rechnung"})
+    assert examples.load()[-1]["erkannt"] == {"Leistung": "Alt", "Typ": "Rechnung"}
+    examples.clear()
+    for e in _neg_examples():
+        examples.add(e["text"], e["werte"], e.get("erkannt"))
+    from app.recognition.category import load_categories
+    load_categories()                                          # legt kategorien.json an
+    raw = json.loads(categories_path().read_text(encoding="utf-8"))
+    raw.update(_neg_categories())
+    categories_path().write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    dlg = ListsDialog([abl])
+    assert dlg.suggest_negatives(ask=False) == 1               # vorangekreuzt: nur 'definitive'
+    dlg.accept()
+    raw = json.loads(categories_path().read_text(encoding="utf-8"))
+    assert "!definitive" in raw["Steuern"]["leistungen"]["Provisorische Steuerrechnung {Jahr}"]
+
+
+def test_reset_learned_with_backup_and_restore(tmp_path, monkeypatch):
+    import json
+    from app import reset
+    from app.llm import examples
+    from app.pdf.tables import templates_path
+    from app.recognition.learned import load_learned, save_learned
+    _session_setup(tmp_path, monkeypatch)
+    save_learned({"SBB": {"Leistung": [{"wenn": "", "dann": "GA"}]}, "Swisscom": {"Datum": {"label": "Datum"}},
+                  "_iban": {"CH1": "SBB", "CH2": "Swisscom"},
+                  "_logos": {"abc": {"lieferant": "SBB"}, "def": {"lieferant": "Swisscom"}}})
+    templates_path().write_text(json.dumps({"SBB": {"spalten": []}}), encoding="utf-8")
+    examples.add("Text SBB " * 10, {"Lieferant": "SBB"})
+    examples.add("Text Swisscom " * 10, {"Lieferant": "Swisscom"})
+    assert reset.counts("SBB") == {"regeln": 1, "iban": 1, "logos": 1, "beispiele": 1, "tabellen": 1}
+    folder, removed = reset.reset({"regeln", "iban", "logos", "beispiele", "tabellen"}, "SBB")
+    assert removed == {"regeln": 1, "iban": 1, "logos": 1, "beispiele": 1, "tabellen": 1}
+    data = load_learned()
+    assert "SBB" not in data and "Swisscom" in data and data["_iban"] == {"CH2": "Swisscom"}
+    assert list(data["_logos"]) == ["def"] and [e["werte"]["Lieferant"] for e in examples.load()] == ["Swisscom"]
+    assert (folder / "gelernt.json").exists() and (folder / "ki_beispiele.jsonl").exists()
+    reset.reset({"regeln", "iban", "logos"})                     # alle
+    data = load_learned()
+    assert not [k for k in data if not k.startswith("_hinweis")]
+    assert len(examples.load()) == 1                             # Beispiele nicht gewaehlt: bleiben
+    reset.restore(folder)                                        # erste Sicherung zurueck
+    assert "SBB" in load_learned() and len(examples.load()) == 2
+
+
+def test_gui_reset_dialog(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from app.gui.main import MainWindow
+    from app.recognition.learned import load_learned, save_learned
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    save_learned({"SBB": {"Leistung": [{"wenn": "", "dann": "GA"}]}, "_iban": {"CH1": "SBB"}})
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w = MainWindow(profile="P", use_ocr=False)
+    dlg_holder = {}
+
+    def make():
+        from app.gui.reset_dialog import ResetDialog
+        d = ResetDialog(w.session.known_folders(), w)
+        d.exec = lambda: QDialog.DialogCode.Accepted
+        dlg_holder["d"] = d
+        return d
+    monkeypatch.setattr(w, "_make_reset_dialog", make)
+    w.reset_learned()
+    d = dlg_holder["d"]
+    assert "(1)" in d.checks["regeln"].text()
+    assert "SBB" not in load_learned() and "Sicherung" in w.statusBar().currentMessage()
+    w.undo()                                                     # Strg+Z stellt Gelerntes wieder her
+    assert "SBB" in load_learned()
+    w.close()

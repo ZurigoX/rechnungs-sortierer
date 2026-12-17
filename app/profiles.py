@@ -9,6 +9,7 @@ Gespeichert in settings.json unter "profile":
       "Familie": {
         "name_vorlage": "{Lieferant}_{Datum}_{Nummer}",
         "name_typen": {"Kontoauszug": "{Lieferant}_{Jahr}-{Monat}"},
+        "metadaten_xml": true,                 (optional; fehlt = allgemeine Einstellung)
         "eingang": "C:\\Scans\\Eingang", "archiv": "C:\\Scans\\Archiv", "unbekannt": "C:\\Scans\\Unbekannt",
         "empfaenger": [
           {"name": "Markus Zürcher", "namen": ["M. Zürcher"],
@@ -56,6 +57,11 @@ class Profile:
     # Dateinamen: eigene Vorlage (leer = allgemeine Einstellung), abweichend je Dokumenttyp
     name_vorlage: str = ""
     name_typen: dict = field(default_factory=dict)      # {"Kontoauszug": "{Lieferant}_{Datum}"}
+    metadaten_xml: bool | None = None                   # XML neben PDF; None = allgemeine Einstellung
+
+    def xml_on(self, settings: Settings) -> bool:
+        """XML neben dem PDF speichern? Profil-Einstellung, sonst die allgemeine."""
+        return bool(settings.metadaten_xml if self.metadaten_xml is None else self.metadaten_xml)
 
     def own_names(self) -> list[str]:
         return [v for r in self.empfaenger for v in r.variants()]
@@ -63,6 +69,8 @@ class Profile:
     def to_json(self) -> dict:
         d = asdict(self)
         d.pop("name")
+        if d.get("metadaten_xml") is None:
+            d.pop("metadaten_xml", None)
         return d
 
 
@@ -80,7 +88,8 @@ def _from_json(name: str, raw: dict) -> Profile:
     recs = [_recipient_from_json(r) for r in raw.get("empfaenger", []) if isinstance(r, dict) and r.get("name")]
     types = raw.get("name_typen") if isinstance(raw.get("name_typen"), dict) else {}
     return Profile(name, raw.get("eingang", ""), raw.get("archiv", ""), raw.get("unbekannt", ""), recs,
-                   str(raw.get("name_vorlage") or ""), {str(k): str(v) for k, v in types.items() if str(k).strip()})
+                   str(raw.get("name_vorlage") or ""), {str(k): str(v) for k, v in types.items() if str(k).strip()},
+                   raw["metadaten_xml"] if isinstance(raw.get("metadaten_xml"), bool) else None)
 
 
 def apply_profile_names(settings: Settings, profile: Profile) -> None:
