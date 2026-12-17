@@ -249,6 +249,11 @@ def main(argv: list[str] | None = None) -> int:
                                          "('-' = ohne Bildmodell)")
     ap.add_argument("--no-ocr", action="store_true")
     args = ap.parse_args(argv)
+    if args.soll.suffix.lower() != ".csv":
+        print(f"FEHLER: app.pruefen braucht eine Sollwerte-Datei (.csv), nicht {args.soll.name}.\n"
+              f"Modelle an einzelnen Dokumenten vergleichen (ohne Sollwerte):\n"
+              f'   python -m app.kivergleich "{args.soll}" --modelle qwen2.5:7b+qwen2.5vl:7b qwen3.5:9b')
+        return 2
     if not args.soll.exists():
         print(f"FEHLER: {args.soll} nicht gefunden")
         return 2

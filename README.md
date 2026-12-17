@@ -482,7 +482,15 @@ der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in 
 
 Zeigt die Trefferquote je Feld (mit Vergleich zum letzten Pruefungslauf) und alle Abweichungen.
 
-### Modelle vergleichen
+### Modelle an einzelnen Dokumenten vergleichen (ohne Sollwerte)
+    python -m app.kivergleich "C:\Temp\rechnung.pdf" --modelle qwen2.5:7b+qwen2.5vl:7b qwen3.5:9b qwen3.5:4b
+
+Zeigt je Dokument eine Tabelle: was die Regeln erkannt haben und was jedes Modell sagt (Typ, Lieferant,
+Leistung, Kategorie, Nummer, Datum, Betrag, Sicherheit, Sekunden). Mehrere Dateien oder ein Ordner gehen auch.
+`text+bild` = Textmodell plus Bildmodell; nur ein Name = dasselbe Modell fuer beides (qwen3.5, qwen3-vl).
+`--ohne-bild` schickt nur Text. Reine Textmodelle (qwen2.5:7b) mit `+bildmodell` oder `--ohne-bild` verwenden.
+
+### Modelle mit Sollwerten vergleichen (Trefferquote)
 Mit derselben `soll.csv` nacheinander verschiedene Modelle pruefen (die Einstellungen bleiben unveraendert):
 
     python -m app.pruefen C:\temp\soll.csv --ki-immer --modell qwen2.5:7b --bildmodell qwen2.5vl:7b

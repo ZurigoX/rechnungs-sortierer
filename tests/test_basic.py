@@ -4433,3 +4433,33 @@ def test_pruefen_compares_models(tmp_path, monkeypatch, capsys):
     pruefen.main([str(soll), "--bildmodell", "qwen3-vl:4b-instruct"])
     assert seen[-1] == ("auto", {"ollama_model": None, "ollama_vision_model": "qwen3-vl:4b-instruct"})
     assert "Bildmodell qwen3-vl:4b-instruct" in capsys.readouterr().out
+
+
+def test_kivergleich_table_and_hints(tmp_path, monkeypatch, capsys):
+    from app import kivergleich, pruefen
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    pdf = sorted(src.glob("*.pdf"))[0]
+    srv = _FakeOllama(lambda req: {"dokumenttyp": "Rechnung", "ersteller": "SBB " + req["model"],
+                                   "leistung": "GA", "kategorie": "ÖV", "nummer": "77", "datum": "01.12.2026",
+                                   "betrag": "12.5", "sicherheit": 0.8})
+    try:
+        _ki_settings(srv.url, vision="")
+        assert kivergleich.main([str(pdf), "--modelle", "qwen2.5:7b+qwen2.5vl:7b", "qwen3.5:4b", "--no-ocr",
+                                 "--ablage", str(abl), "--breite", "40"]) == 0
+        out = capsys.readouterr().out
+        assert "Regeln (ohne KI)" in out and "| qwen3.5:4b" in out
+        assert "SBB qwen2.5vl:7b" in out and "SBB qwen3.5:4b" in out          # Bildmodell bzw. ein Modell fuer beides
+        assert "2026.12.01" in out and "12.50" in out and "(Bild)" in out
+        models = [r["model"] for r in srv.requests]
+        assert models == ["qwen2.5vl:7b", "qwen3.5:4b"] * (len(models) // 2) and all(r["think"] is False
+                                                                                       for r in srv.requests)
+        kivergleich.main([str(pdf), "--modelle", "qwen2.5:7b", "--ohne-bild", "--no-ocr"])
+        assert srv.requests[-1]["model"] == "qwen2.5:7b" and "images" not in srv.requests[-1]["messages"][1]
+    finally:
+        srv.close()
+    # Tippfehler im Namen: aehnliche Dateien vorschlagen
+    assert kivergleich.main([str(pdf.with_name(pdf.stem + "x.pdf")), "--modelle", "a"]) == 2
+    assert f"aehnliche Dateien im Ordner: {pdf.name}" in capsys.readouterr().out
+    # PDF an app.pruefen: Hinweis auf kivergleich
+    assert pruefen.main([str(pdf), "--ki-immer"]) == 2
+    assert "python -m app.kivergleich" in capsys.readouterr().out
