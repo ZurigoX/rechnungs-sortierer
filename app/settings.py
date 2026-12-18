@@ -92,6 +92,7 @@ class Settings:
     lernen_beim_pruefen: bool = True  # beim Abhaken (Geprueft) lernen: Korrekturen, Logo, KI-Beispiel
     ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
     ollama_modelle_ordner: str = ""  # Ordner der Ollama-Modelle, falls nicht automatisch gefunden
+    systempruefung_version: str = ""   # Systempruefung beim ersten Start dieser Version schon gezeigt
     ki_export_messungen: int = 20
     ki_export_art: str = "datei"       # Programm bauen: Modelle als Datei mitnehmen | "internet" (ollama pull)  # Export der KI-Modelle: Durchschnitt ueber die letzten X Messungen (0 = alle)
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides

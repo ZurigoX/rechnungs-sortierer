@@ -97,10 +97,18 @@ def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
         try:
             it = os.scandir(folder)
         except NotADirectoryError:
-            return [path] if first else out
-        except OSError:
+            if first:                                   # selbst eine Datei - oder ein Pfad 'unter' einer Datei
+                try:
+                    return [path] if path.is_file() else []
+                except (OSError, ValueError):
+                    return []
+            continue
+        except (OSError, ValueError):                   # Laufwerk weg, keine Rechte, ungueltiger Name
             if first:
-                return [path] if path.is_file() else []
+                try:
+                    return [path] if path.is_file() else []
+                except (OSError, ValueError):
+                    return []
             continue
         first = False
         with it:
@@ -1041,6 +1049,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="KI-Modelle aus dem Internet laden (ollama pull)")
     ap.add_argument("--modelle-laden-liste", metavar="DATEI",
                     help="KI-Modelle aus einer Liste laden (ki-modelle.txt, vom Setup verwendet)")
+    ap.add_argument("--systempruefung", action="store_true",
+                    help="pruefen: Texterkennung, Ollama, KI-Modelle, Ordner des Profils")
+    ap.add_argument("--installieren", nargs="+", choices=["ollama", "tesseract"],
+                    help="Ollama und/oder Tesseract installieren (winget, Ollama notfalls von ollama.com)")
     ap.add_argument("--modelle-import", metavar="PAKET",
                     help="KI-Modelle einspielen (rechnungs-sortierer-modelle_*.zip oder Ordner ki-modelle)")
     ap.add_argument("--version", action="store_true", help="Programmversion anzeigen")
@@ -1109,6 +1121,20 @@ def main(argv: list[str] | None = None) -> int:
             if not vs:
                 print("      noch nicht verglichen")
         return 0
+    if args.systempruefung:
+        from app import system_check as sc
+        from app.profiles import load_profiles
+        try:
+            st0 = Settings.load()
+            prof = load_profiles(st0).get(args.profil or st0.aktives_profil)
+        except Exception:
+            prof = None
+        items = sc.check(profile=prof)
+        print(sc.text(items))
+        return 0 if all(i.ok or i.warn_only for i in items) else 1
+    if args.installieren:
+        from app.system_check import main_install
+        return main_install(args.installieren)
     if args.modelle_laden or args.modelle_laden_liste:
         from app.llm.modelpack import pull_models, read_list
         names = list(args.modelle_laden or []) + (read_list(Path(args.modelle_laden_liste))

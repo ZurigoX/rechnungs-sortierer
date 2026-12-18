@@ -66,6 +66,12 @@ Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:D
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code:ModelZip}"""; \
   StatusMsg: "KI-Modelle einspielen (kann einige Minuten dauern) ..."; Flags: runhidden waituntilterminated; \
   Check: HasModelZip
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren ollama"; \
+  Description: "KI (Ollama) installieren – aus dem Internet, ca. 1 GB (ohne Ollama keine KI-Funktionen)"; \
+  Flags: postinstall waituntilterminated skipifsilent; Check: NeedOllama
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren tesseract"; \
+  Description: "Texterkennung (Tesseract) installieren – aus dem Internet"; \
+  Flags: postinstall waituntilterminated skipifsilent; Check: NeedTesseract
 #ifdef ModelList
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
   Description: "KI-Modelle aus dem Internet laden ({#ModelNames}; braucht Ollama, mehrere GB)"; \
@@ -125,6 +131,22 @@ end;
 function ModelZip(Param: String): String;
 begin
   Result := ModelZipPath;
+end;
+
+function NeedOllama(): Boolean;
+begin
+  { Ollama fehlt (weder Standard-Installation noch im PATH) -> Installation anbieten }
+  Result := (not FileExists(ExpandConstant('{localappdata}\Programs\Ollama\ollama.exe'))) and
+            (FileSearch('ollama.exe', GetEnv('PATH')) = '');
+end;
+
+function NeedTesseract(): Boolean;
+begin
+  { Texterkennung wird normalerweise mitgeliefert ({app}\tesseract); sonst eine Installation suchen }
+  Result := (not FileExists(ExpandConstant('{app}\tesseract\tesseract.exe'))) and
+            (not FileExists(ExpandConstant('{commonpf64}\Tesseract-OCR\tesseract.exe'))) and
+            (not FileExists(ExpandConstant('{commonpf32}\Tesseract-OCR\tesseract.exe'))) and
+            (not FileExists(ExpandConstant('{localappdata}\Programs\Tesseract-OCR\tesseract.exe')));
 end;
 
 function CanPullModels(): Boolean;

@@ -258,7 +258,7 @@ class AnalyzeThread(QThread):
             self.phase.emit("Eingang wird gelesen …")
             try:
                 self.pdfs = self.session.collect(self.collect_dir)
-            except OSError as e:
+            except Exception as e:                   # Laufwerk weg, ungueltiger Pfad ...: melden, nicht abbrechen
                 self.pdfs, self.session.collect_note = [], f"Eingang nicht lesbar: {e}"
             self.collected.emit(list(self.pdfs), self.session.collect_note or "")
             if not self.pdfs or self.stop:
@@ -377,7 +377,7 @@ class NewFilesThread(QThread):
                     ready.append(p)
                 else:
                     busy = True                          # Scanner schreibt noch
-        except OSError:
+        except Exception:                                # Eingang weg/ungueltig: einfach nichts Neues
             listing = None
         self.seconds = time.monotonic() - t0
         self.done.emit(ready, busy, listing)
@@ -439,7 +439,35 @@ class StartupThread(QThread):
         except OSError:
             self.done.emit("fehlt", None)
             return
+        except Exception as e:                       # nie haengen bleiben: melden (sonst wartet das Fenster ewig)
+            self.error = f"{type(e).__name__}: {e}"
+            self.done.emit("fehler", None)
+            return
         self.done.emit("neu" if pending is None else "liste", pending)
+
+
+def _guarded(label: str):
+    """Aktion, die Ordner/Dateien beruehrt: fehlt ein Pfad (Laufwerk nicht verbunden, Ordner umbenannt, keine
+    Rechte, ungueltiger Name), gibt es eine Meldung statt eines Absturzes."""
+    def deco(fn):
+        import functools
+
+        @functools.wraps(fn)
+        def wrap(self, *a, **k):
+            try:
+                return fn(self, *a, **k)
+            except (OSError, ValueError) as e:
+                where = getattr(e, "filename", None)
+                msg = f"{label}: {type(e).__name__}: {e}" + (f"\n({where})" if where and str(where) not in str(e) else "")
+                try:
+                    QApplication.restoreOverrideCursor()
+                    self.say("⚠ " + msg)
+                    self.warn(label, msg + "\n\nIst das Laufwerk verbunden und der Ordner vorhanden?")
+                except Exception:
+                    pass
+                return None
+        return wrap
+    return deco
 
 
 def _timed_method(label: str):
@@ -565,6 +593,9 @@ class MainWindow(QMainWindow):
         self.act_debug.setToolTip("Zeichnet fast alles mit Zeit und Dauer in debug.log auf (Datenordner) – "
                                   "für die Fehlersuche. Macht die App etwas langsamer.")
         m_help.addAction("Debug-Protokoll öffnen", self.open_debug_log)
+        m_help.addSeparator()
+        self.act_syscheck = m_help.addAction("Systemprüfung (Texterkennung, Ollama, KI-Modelle, Ordner)…",
+                                             lambda: self.system_check())
         m_help.addSeparator()
         self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
         self.lbl_version = QLabel(f"  Version {VERSION}  ")
@@ -1064,6 +1095,7 @@ class MainWindow(QMainWindow):
         self.say(f"Zweiter Ort: {folder}" if folder else f"Keine Kopie an einen zweiten Ort: {d.label}")
 
     # ------------------------------------------------------------ Loeschen
+    @_guarded("Dokument löschen")
     def delete_doc(self, row: int | None = None, confirm: bool = True) -> list[str]:
         """Dokument aus der Liste und seine Datei(en) loeschen (Papierkorb bzw. '_Geloescht'; Strg+Z)."""
         row = self._row_or_current(row)
@@ -1195,6 +1227,7 @@ class MainWindow(QMainWindow):
         self.btn_paid_hint.setText(f"Im PDF: bezahlt {hint} – übernehmen" if hint else "")
         self.btn_paid_hint.setVisible(bool(hint))
 
+    @_guarded("Bezahlt-Stempel")
     def stamp_filed(self, row: int | None = None, date: str | None = None, position: str | None = None) -> str:
         """Rechtsklick: Bezahlt-Stempel auf ein schon abgelegtes PDF setzen oder entfernen.
         date/position gegeben (Tests): ohne Dialog."""
@@ -1574,6 +1607,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.say(f"{n} abgelegte(s) Dokument(e) aus der Liste genommen.")
 
+    @_guarded("Bezahlt-Stempel")
     def stamp_any_pdf(self, path: str | None = None, date: str | None = None,
                       position: str | None = None) -> str:
         """Bezahlt-Stempel auf eine beliebige (abgelegte) PDF-Datei - auch wenn sie nicht mehr in der Liste ist."""
@@ -1657,6 +1691,7 @@ class MainWindow(QMainWindow):
             self.show_doc(max(row, 0))
         self._update_title()
 
+    @_guarded("Profile")
     def manage_profiles(self) -> None:
         from app.gui.profiles_dialog import ProfilesDialog
         dlg = ProfilesDialog(parent=self)
@@ -1684,6 +1719,7 @@ class MainWindow(QMainWindow):
             setattr(st, f"ordner_{kind}", str(folder))
             st.save()
 
+    @_guarded("Ganze App exportieren")
     def export_app(self) -> None:
         from app.bundle import build, default_target
         with_data = QMessageBox.question(
@@ -1719,6 +1755,7 @@ class MainWindow(QMainWindow):
                                 f"Gespeichert:\n{out}\n\nAuf dem anderen Rechner entpacken und "
                                 "Installieren.bat doppelklicken.")
 
+    @_guarded("Benutzerdaten exportieren")
     def export_data(self) -> None:
         from app.datenpaket import default_export_path, export_data
         path, _ = QFileDialog.getSaveFileName(self, "Benutzerdaten exportieren – wohin?",
@@ -1803,6 +1840,7 @@ class MainWindow(QMainWindow):
             dlg.close()
             self._prog_dlg = None
 
+    @_guarded("KI-Modelle importieren")
     def import_models(self, path: str | None = None) -> list[str]:
         """KI-Modelle aus einem Paket (ZIP oder Ordner ki-modelle) in Ollama einspielen."""
         from app.llm.modelpack import import_models
@@ -1823,6 +1861,7 @@ class MainWindow(QMainWindow):
         self.say("\n".join(msgs))
         return msgs
 
+    @_guarded("Benutzerdaten importieren")
     def import_data(self) -> None:
         from app.datenpaket import import_data
         path, _ = QFileDialog.getOpenFileName(self, "Benutzerdaten importieren",
@@ -1950,6 +1989,7 @@ class MainWindow(QMainWindow):
         st.save()
         self.session.settings.bau_setup = on
 
+    @_guarded("Ordner öffnen")
     def open_built_folder(self) -> None:
         """Ordner, in dem Setup/Paket tatsaechlich liegen (gewaehlter Ordner; vorher immer dist\\)."""
         folder = getattr(self, "_built_folder", None)
@@ -1958,6 +1998,7 @@ class MainWindow(QMainWindow):
         else:
             self.open_dist()
 
+    @_guarded("Ordner öffnen")
     def open_dist(self) -> None:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
@@ -2121,7 +2162,7 @@ class MainWindow(QMainWindow):
         res = bt.parse_result("\n".join(self._build_out))
         if code == 0 and res:
             text = "\n".join(f"{k}: {v}" for k, v in res.items())
-            ki = [ln for ln in self._build_out if ln.startswith("KI-Modelle")]
+            ki = [ln for ln in self._build_out if ln.startswith(("KI-Modelle", "WARNUNG"))]
             if ki:
                 text += "\n\n" + "\n".join(ki)
             self.say("Programm gebaut.\n" + text)
@@ -2139,6 +2180,38 @@ class MainWindow(QMainWindow):
             tail = "\n".join(self._build_out[-8:])
             self.say(f"Bauen fehlgeschlagen (Code {code}).")
             self.warn("Programm bauen", f"Bauen fehlgeschlagen (Code {code}).\n\n{tail}")
+
+    # ------------------------------------------------------------ Systempruefung (neuer Rechner)
+    def system_check(self, only_if_missing: bool = False) -> list:
+        """Zeigt, was fehlt (Tesseract, Ollama, Modelle, Ordner), mit Knöpfen zum Installieren.
+        only_if_missing: nur zeigen, wenn Wichtiges fehlt (beim ersten Start einer neuen Version)."""
+        from app import system_check as sc
+        try:
+            items = sc.check(self.session.settings, self.session.profile)
+        except Exception as e:                           # Pruefung darf nie die App stoppen
+            self.say(f"Systemprüfung nicht möglich: {type(e).__name__}: {e}")
+            return []
+        self.say("Systemprüfung:\n" + sc.text(items))
+        if only_if_missing and all(i.ok or i.warn_only for i in items):
+            return items
+        from app.gui.syscheck_dialog import SysCheckDialog
+        dlg = SysCheckDialog(self, items)
+        self._syscheck_dlg = dlg
+        dlg.exec()
+        if dlg.changed:                                  # nach einer Installation: Einstellungen neu (Tesseract-Pfad)
+            from app.settings import find_tesseract
+            if not self.session.settings.tesseract_cmd or not Path(self.session.settings.tesseract_cmd).exists():
+                self.session.settings.tesseract_cmd = find_tesseract()
+        return items
+
+    def _first_start_check(self) -> None:
+        """Einmal je Version (z. B. auf dem neuen Rechner): Systemprüfung, wenn etwas Wichtiges fehlt."""
+        st = Settings.load()
+        if getattr(st, "systempruefung_version", "") == VERSION:
+            return
+        st.systempruefung_version = VERSION
+        st.save()
+        self.system_check(only_if_missing=True)
 
     def about_text(self) -> str:
         from app.settings import data_dir, is_frozen, program_dir
@@ -2191,6 +2264,7 @@ class MainWindow(QMainWindow):
         self._update_undo()
 
     # ------------------------------------------------------------ Erkennen
+    @_guarded("Ordner wählen")
     def choose_folder(self) -> None:
         start = str(self.session.input_dir or "")
         d = QFileDialog.getExistingDirectory(self, "Eingangsordner wählen", start)
@@ -2362,6 +2436,9 @@ class MainWindow(QMainWindow):
         self._fill_choices()                         # Lieferanten-Ordner sind jetzt gelesen
         if kind == "fehlt":
             self.say(f"⚠ Eingang nicht erreichbar: {d} (Netzlaufwerk verbunden? Ordner umbenannt?)")
+        elif kind == "fehler":
+            self.say(f"⚠ Gespeicherte Liste konnte nicht geladen werden ({getattr(job, 'error', '')}) – "
+                     "'Erkennen' liest den Eingang neu.")
         elif kind == "liste":
             self._show_restored(list(pending or []))
         else:
@@ -2608,6 +2685,7 @@ class MainWindow(QMainWindow):
         debuglog.enable(on)
         self.say(f"Debug-Protokoll {'ein' if on else 'aus'}: {debuglog.path()}")
 
+    @_guarded("Debug-Protokoll")
     def open_debug_log(self) -> None:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
@@ -3178,6 +3256,7 @@ class MainWindow(QMainWindow):
             row = idx.row() if idx.isValid() else -1
         return row if 0 <= row < len(self.session.docs) else -1
 
+    @_guarded("Pfad kopieren")
     def copy_doc_path(self, row: int | None = None) -> str:
         """Pfad(e) der Datei in die Zwischenablage (mehrere Dateien: je Zeile einer)."""
         row = self._row_or_current(row)
@@ -3189,6 +3268,7 @@ class MainWindow(QMainWindow):
             self.say(f"Pfad kopiert: {text.splitlines()[0]}" + (" …" if "\n" in text else ""))
         return text
 
+    @_guarded("Datei öffnen")
     def open_doc_file(self, row: int | None = None) -> None:
         """Datei mit dem Standardprogramm oeffnen (z. B. PDF-Anzeige, Outlook, Word)."""
         from PySide6.QtCore import QUrl
@@ -3211,6 +3291,7 @@ class MainWindow(QMainWindow):
             except ValueError:
                 pass
 
+    @_guarded("Zielordner öffnen")
     def open_target_dirs(self, which: list[int] | None = None) -> list[Path]:
         """Zielordner des angezeigten Dokuments oeffnen (alle oder die gewaehlten). Gibt es einen Ordner noch
         nicht (entsteht beim Ablegen), wird der naechste vorhandene darueber geoeffnet. Liefert die Ordner."""
@@ -3231,6 +3312,7 @@ class MainWindow(QMainWindow):
             self.say(f"{label}: {target}" + ("" if target == folder else f"  (noch nicht vorhanden: {folder})"))
         return opened
 
+    @_guarded("Zielordner öffnen")
     def open_all_target_dirs(self) -> list[Path]:
         """Zielordner aller offenen Dokumente der Liste (je Ordner einmal)."""
         dirs: dict[Path, None] = {}
@@ -3265,6 +3347,7 @@ class MainWindow(QMainWindow):
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    @_guarded("Im Ordner zeigen")
     def show_doc_in_folder(self, row: int | None = None) -> None:
         """Explorer mit markierter Datei (Windows), sonst den Ordner oeffnen."""
         import subprocess
@@ -3804,6 +3887,7 @@ class MainWindow(QMainWindow):
             self.show_doc(row)
 
     # ------------------------------------------------------------ Ablegen / Rueckgaengig
+    @_guarded("Ablegen")
     @_timed_method("Ablegen")
     def file_checked(self) -> None:
         self._commit_pending()
@@ -3878,6 +3962,7 @@ class MainWindow(QMainWindow):
             return "j" if r == QMessageBox.StandardButton.Yes else "n"
         return ""
 
+    @_guarded("Rückgängig")
     def undo(self) -> None:
         """Letzte Aktion rueckgaengig (Werte, Abhaken, Zusammenfuehren, Trennen, Verschieben, Positionen,
         Lernen, Ablegen)."""
@@ -4071,6 +4156,8 @@ def main(argv: list[str] | None = None) -> int:
     w.attach_hangwatch(watch)
     w.act_debug.setChecked(debuglog.enabled())
     w.show()
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(1500, w._first_start_check)      # neuer Rechner: fehlt Tesseract/Ollama? -> Hinweis
     w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:
         w.autostart()

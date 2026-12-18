@@ -20,12 +20,30 @@ ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySid
 Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
 (bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
+### Systempruefung (neuer Rechner)
+*Hilfe > Systempruefung* zeigt, ob alles da ist: Texterkennung (Tesseract mit Deutsch/Englisch, `osd` fuer
+gedrehte Scans), KI (Ollama installiert und laeuft), KI-Modelle (Dateien und was Ollama meldet; eingestellte
+Modelle, die fehlen) und die Ordner des Profils (Eingang, Ablagen, Unbekannt, Archiv, Steuerordner).
+Fehlendes laesst sich dort per Knopf installieren (winget; Ollama notfalls direkt von ollama.com). Beim ersten
+Start einer neuen Version oeffnet sich die Pruefung selbst, wenn Wichtiges fehlt. Auch das Setup und
+`Installieren.bat` bieten am Schluss an, Ollama bzw. Tesseract zu installieren, wenn sie fehlen. Wichtig:
+ohne laufendes Ollama sieht die App keine KI-Modelle, auch wenn die Dateien schon kopiert sind.
+Kommandozeile: `python -m app.cli --systempruefung`, `--installieren ollama tesseract`.
+
+Beim Programm bauen: findet `bauen.py` Tesseract auf dem Bau-Rechner nicht, steht im Protokoll und im
+Fertig-Fenster eine **WARNUNG** - die Texterkennung ist dann nicht im Paket.
+
+**Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
+meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
+Oeffnen von Ordnern usw.
+
 ### KI-Modelle mitnehmen (Ollama)
 Beim Export (*Ganze App exportieren* und *Nur Benutzerdaten exportieren*) erscheint, wenn Ollama-Modelle
 installiert sind, der Dialog **KI-Modelle mitnehmen**: je Modell Groesse und die Durchschnittswerte aus den
 KI-Vergleichen (Treffer %, Note, Sekunden, Anzahl Messungen, Zeitraum; je Variante Text/Bild/beides). Oben
 einstellbar: **Durchschnitt ueber die letzten X Messungen** (0 = alle; wird gemerkt). Vorgewaehlt sind die
-eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehlen einmal).
+eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehlen einmal). Spalten per Klick
+auf die Ueberschrift sortierbar (Grösse, Treffer % … als Zahl); Knoepfe *Alle* / *Keine*.
 
 - *Datei > Programm bauen* (PyInstaller/Nuitka): fragt nach Benutzerdaten und KI-Modellen; im Modell-Dialog
   unten waehlbar: **als Datei mitnehmen** oder **auf dem neuen Rechner aus dem Internet laden** (`ollama pull`).

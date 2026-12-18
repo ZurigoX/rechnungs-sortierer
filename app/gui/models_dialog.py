@@ -10,6 +10,24 @@ from app.llm import modelpack
 from app.settings import Settings
 
 COLS = ["Modell", "Grösse", "Variante", "Messungen", "Treffer % Ø", "Note Ø", "Sekunden Ø", "Zeitraum"]
+SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class _Item(QTreeWidgetItem):
+    """Sortiert Zahlen als Zahlen (Grösse, Messungen, Prozent ...), leere Werte ans Ende."""
+
+    def __lt__(self, other) -> bool:
+        tree = self.treeWidget()
+        col = tree.sortColumn() if tree else 0
+        a, b = self.data(col, SORT_ROLE), other.data(col, SORT_ROLE)
+        if a is None or b is None:
+            if a is None and b is None:
+                return self.text(col).casefold() < other.text(col).casefold()
+            asc = not tree or tree.header().sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+            return (a is not None) == asc
+        if isinstance(a, str) or isinstance(b, str):
+            return str(a).casefold() < str(b).casefold()
+        return a < b
 
 
 class ModelsDialog(QDialog):
@@ -39,10 +57,19 @@ class ModelsDialog(QDialog):
         self.tree.setRootIsDecorated(True)
         self.tree.itemChanged.connect(lambda *_: self._update_total())
         self.total = QLabel()
+        self.tree.setSortingEnabled(True)               # Klick auf die Spaltenüberschrift sortiert
+        self.tree.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        b_all, b_none = QPushButton("Alle"), QPushButton("Keine")
+        b_all.setToolTip("Alle Modelle anhaken (ausser solchen ohne Dateien)")
+        b_all.clicked.connect(lambda: self.check_all(True))
+        b_none.clicked.connect(lambda: self.check_all(False))
         top = QHBoxLayout()
         top.addWidget(QLabel("Durchschnitt über die letzten"))
         top.addWidget(self.last)
         top.addStretch(1)
+        top.addWidget(QLabel("Auswahl:"))
+        top.addWidget(b_all)
+        top.addWidget(b_none)
         self.where = QLabel()
         self.where.setWordWrap(True)
         b_dir = QPushButton("Ordner der Modelle…")
@@ -115,11 +142,14 @@ class ModelsDialog(QDialog):
         for r in rows:
             by_model.setdefault(r["modell"], []).append(r)
         self.tree.blockSignals(True)
+        sorting = self.tree.isSortingEnabled()
+        self.tree.setSortingEnabled(False)
         self.tree.clear()
         for m in self.models:
             vs = sorted(by_model.get(m["name"], []), key=lambda r: -(r["prozent"] or 0))
             best = vs[0] if vs else None
-            it = QTreeWidgetItem(self._cells(m["name"], modelpack.size_text(m["groesse"]), best))
+            it = _Item(self._cells(m["name"], modelpack.size_text(m["groesse"]), best))
+            self._sort_keys(it, m["name"], m["groesse"] if not m.get("fehlt") else None, best)
             it.setData(0, Qt.ItemDataRole.UserRole, m["name"])
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(0, Qt.CheckState.Checked if m["name"] in self._checked else Qt.CheckState.Unchecked)
@@ -134,12 +164,31 @@ class ModelsDialog(QDialog):
             if not vs:
                 it.setText(2, "noch nicht verglichen")
             for r in vs if len(vs) > 1 else []:
-                it.addChild(QTreeWidgetItem(self._cells("", "", r)))
+                ch = _Item(self._cells("", "", r))
+                self._sort_keys(ch, "", None, r)
+                it.addChild(ch)
             self.tree.addTopLevelItem(it)
+        self.tree.setSortingEnabled(sorting)
         self.tree.expandAll()
         for c in range(len(COLS)):
             self.tree.resizeColumnToContents(c)
         self.tree.blockSignals(False)
+        self._update_total()
+
+    @staticmethod
+    def _sort_keys(it, name: str, size, r: dict | None) -> None:
+        vals = [name.casefold(), size, r["variante"] if r else None, r["anzahl"] if r else None,
+                r["prozent"] if r else None, r["note"] if r else None, r["sekunden"] if r else None,
+                r["bis"] if r else None]
+        for c, v in enumerate(vals):
+            it.setData(c, SORT_ROLE, v)
+
+    def check_all(self, on: bool) -> None:
+        """Alle bzw. keine anhaken (Modelle ohne Dateien bleiben aus)."""
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            if it.flags() & Qt.ItemFlag.ItemIsEnabled:
+                it.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
         self._update_total()
 
     @staticmethod

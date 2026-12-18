@@ -6987,3 +6987,213 @@ def test_gui_build_shows_step_progress_and_elapsed(tmp_path, monkeypatch):
     assert w.lbl_build.isHidden()
     w._closing_asked = True
     w.close()
+
+
+def test_models_dialog_sort_and_all_none(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from app.gui.models_dialog import ModelsDialog
+    from app.llm import ratings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    ratings.add([ratings.make("l", "d.pdf", "gemma3:4b", "Bild", {"Betrag": "gleich"}, 3.0)])
+    dlg = ModelsDialog(None, preselect=[], known=["fehlt:1b"])
+    names = lambda: [dlg.tree.topLevelItem(i).text(0) for i in range(dlg.tree.topLevelItemCount())]  # noqa: E731
+    assert names() == ["fehlt:1b", "gemma3:4b", "qwen3.5:9b"]
+    dlg.tree.sortByColumn(1, Qt.SortOrder.DescendingOrder)               # nach Groesse (Zahl, nicht Text)
+    assert names()[:2] == ["qwen3.5:9b", "gemma3:4b"] and names()[-1] == "fehlt:1b"   # ohne Groesse ans Ende
+    dlg.tree.sortByColumn(4, Qt.SortOrder.DescendingOrder)               # nach Treffer %
+    assert names()[0] == "gemma3:4b"
+    dlg.check_all(True)
+    assert sorted(dlg.selected()) == ["gemma3:4b", "qwen3.5:9b"]          # ohne Dateien: nicht waehlbar
+    dlg.last.setValue(3)                                                  # Auswahl bleibt beim Neuberechnen
+    assert sorted(dlg.selected()) == ["gemma3:4b", "qwen3.5:9b"]
+    dlg.check_all(False)
+    assert dlg.selected() == [] and "Kein Modell" in dlg.total.text()
+
+
+def test_system_check_reports_missing_and_installs(tmp_path, monkeypatch, capsys):
+    """Rueckmeldung 2026.12.18: auf dem neuen Rechner fehlten Ollama, Tesseract - und die Modelle waren unsichtbar."""
+    app = _qt()
+    from app import system_check as sc
+    from app.cli import main
+    from app.llm import modelpack
+    from app.profiles import Profile, Recipient
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    st = Settings.load()
+    st.tesseract_cmd = str(tmp_path / "gibtsnicht" / "tesseract.exe")
+    st.ollama_model = "qwen3.5:9b"
+    st.ki_fragen_modelle = ["fehlt:7b"]
+    monkeypatch.setattr(modelpack, "find_ollama", lambda: None)
+    monkeypatch.setattr(modelpack, "ollama_names", lambda timeout=3: None)     # Ollama nicht da
+    prof = Profile("P", eingang=str(tmp_path / "N" / "Eingang"),
+                   empfaenger=[Recipient("Markus", str(tmp_path))], steuer_ordner="Q:\\\\gibts\\\\nicht")
+    items = {i.name: i for i in sc.check(st, prof)}
+    assert not items["Texterkennung (Tesseract)"].ok and items["Texterkennung (Tesseract)"].install == "tesseract"
+    assert not items["KI (Ollama)"].ok and items["KI (Ollama)"].install == "ollama"
+    km = items["KI-Modelle"]
+    assert "2 Modell(e)" in km.detail and "Ollama läuft nicht" in km.detail and km.extra["fehlen"] == ["fehlt:7b"]
+    assert not items["Ordner: Eingang"].ok and items["Ordner: Ablage Markus"].ok and not items["Ordner: Steuerordner"].ok
+    assert "✘ Texterkennung" in sc.text(list(items.values()))
+    # Installieren: winget-Aufruf; Ollama notfalls direkt (hier nicht Windows -> False)
+    ran = []
+    assert sc.install("ollama", runner=lambda c: ran.append(c) or 0, log=lambda m: None)
+    assert ran[0][:5] == ["winget", "install", "-e", "--id", "Ollama.Ollama"]
+    assert not sc.install("tesseract", runner=lambda c: 1, log=lambda m: None)
+    # Kommandozeile
+    monkeypatch.setattr(Settings, "load", classmethod(lambda cls: st))
+    assert main(["--systempruefung"]) == 1 and "✘ KI (Ollama)" in capsys.readouterr().out
+    iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
+    assert "NeedOllama" in iss and "--installieren ollama" in iss and "NeedTesseract" in iss
+    ps = (Path(__file__).parent.parent / "app" / "installer" / "install_fertig.ps1").read_bytes()
+    assert b"--installieren ollama" in ps and ps.count(b"\r\n") == ps.count(b"\n")
+
+
+def test_gui_system_check_dialog_and_first_start(tmp_path, monkeypatch):
+    app = _qt()
+    from app import system_check as sc
+    from app.gui.main import VERSION, MainWindow
+    from app.gui.syscheck_dialog import SysCheckDialog
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    w = MainWindow(use_ocr=False)
+    missing = [sc.Item("KI (Ollama)", False, "nicht installiert", "ollama"), sc.Item("X", True, "ok")]
+    monkeypatch.setattr(sc, "check", lambda *a, **k: missing)
+    shown = []
+    monkeypatch.setattr(SysCheckDialog, "exec", lambda self: shown.append(self) or 1)
+    w._first_start_check()                                    # fehlt etwas -> Dialog beim ersten Start
+    assert len(shown) == 1 and "ollama" in shown[0].buttons
+    assert Settings.load().systempruefung_version == VERSION
+    w._first_start_check()                                    # gleiche Version: nicht nochmals
+    assert len(shown) == 1
+    monkeypatch.setattr(sc, "install", lambda what, log=print, runner=None: log("ok") or True)
+    assert shown[0].install("ollama", shown[0].buttons["ollama"]) and shown[0].changed
+    assert "Installiert" in shown[0].buttons["ollama"].text()
+    # alles da: beim ersten Start kein Dialog, nur Protokoll
+    monkeypatch.setattr(sc, "check", lambda *a, **k: [sc.Item("X", True, "ok"), sc.Item("Y", False, "w", warn_only=True)])
+    w.system_check(only_if_missing=True)
+    assert len(shown) == 1 and "Systemprüfung" in w.log.toPlainText()
+    monkeypatch.setattr(sc, "check", lambda *a, **k: (_ for _ in ()).throw(OSError("kaputt")))
+    assert w.system_check() == [] and "nicht möglich" in w.log.toPlainText()    # nie Absturz
+    w._closing_asked = True
+    w.close()
+
+
+def _unreachable_profile(tmp_path, monkeypatch, inbox_ok: bool = True):
+    """Wie auf dem neuen Rechner: N: nicht verbunden - alle Ordner des Profils unerreichbar (unter einer DATEI,
+    damit auch Anlegen scheitert)."""
+    from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    blocker = tmp_path / "N_nicht_verbunden"
+    blocker.write_text("kein Ordner")
+    src = tmp_path / "Eingang"
+    src.mkdir()
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 190.00\n")
+    make_pdf(src / "Scan 1.pdf", [sbb.format("2026-001")])
+    make_pdf(src / "Scan 2.pdf", [sbb.format("2026-002")])
+    eingang = src if inbox_ok else blocker / "Eingang"
+    assert main(["--profil", "P", "--empfaenger", "Markus Zürcher", f"ablage={blocker / 'Ablage'}"]) == 0
+    assert main(["--profil", "P", "--einstellen", f"eingang={eingang}", f"unbekannt={blocker / 'Unbekannt'}",
+                 f"archiv={blocker / 'Archiv'}"]) == 0
+    st = Settings.load()
+    st.ollama_modelle_ordner = str(blocker / "models")
+    st.kopie_verlauf = [str(blocker / "Kopie")]
+    st.tesseract_cmd = str(blocker / "tesseract.exe")
+    st.save()
+    from app.profiles import load_profiles, save_profile
+    prof = load_profiles(st)["P"]
+    prof.steuer_ordner = str(blocker / "Steuern")
+    save_profile(st, prof)
+    return blocker, src
+
+
+def test_missing_paths_never_crash_gui(tmp_path, monkeypatch):
+    """Wunsch 2026.12.18: fehlende Pfade duerfen nicht zu Abstuerzen fuehren."""
+    app = _qt()
+    import sys
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.gui.main import MainWindow
+    from app.gui.models_dialog import ModelsDialog
+    from app.gui.syscheck_dialog import SysCheckDialog
+    from app.llm import modelpack
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: errors.append(a))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    monkeypatch.setattr(ModelsDialog, "exec", lambda self: 1)
+    monkeypatch.setattr(SysCheckDialog, "exec", lambda self: 1)
+    monkeypatch.setattr(modelpack, "ollama_names", lambda timeout=3: None)
+    blocker, src = _unreachable_profile(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w._open_folder = lambda *a, **k: None
+    w.autostart(wait=True)                             # liest den Eingang (Erkennen laeuft dabei schon)
+    if w.thread:
+        w.thread.wait()
+    app.processEvents()
+    s = w.session
+    assert len(s.docs) == 2, w.log.toPlainText()
+    for i in range(len(s.docs)):
+        w.table.selectRow(i)
+        w.show_doc(i)
+    w.open_target_dirs()
+    w.open_all_target_dirs()
+    s.set_value(0, "Steuer", "ja")
+    w._set_copy_dir(str(blocker / "Kopie"))
+    w._set_paid("2026.12.24")
+    w.show_doc(0)
+    w.check_new(force=True, wait=True)
+    if w.thread:
+        w.thread.wait()
+    app.processEvents()
+    for i in range(len(s.docs)):
+        s.set_checked(i, True)
+    w.file_checked()                                   # Ablage unerreichbar: Fehler melden, nicht abstuerzen
+    assert not any(d.filed for d in s.docs + s.filed_docs)
+    assert "Fehler" in w.log.toPlainText() or "nicht" in w.log.toPlainText()
+    w.system_check()
+    w.choose_models()
+    w.stamp_any_pdf(str(blocker / "x.pdf"), "2026.12.24", "oben links")
+    w.import_models(str(blocker / "modelle.zip"))
+    w.delete_doc(0, confirm=False)
+    w.save_state()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(blocker / "daten.zip"), ""))
+    w.export_data()
+    assert errors == [], errors
+    w._closing_asked = True
+    w.close()
+
+
+def test_missing_inbox_and_everything_never_crash(tmp_path, monkeypatch):
+    app = _qt()
+    import sys
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    from app.session import Session
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: errors.append(a))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    blocker, src = _unreachable_profile(tmp_path, monkeypatch, inbox_ok=False)
+    # Kommandozeile/Session
+    s = Session(profile="P", use_ocr=False)
+    assert s.collect(s.input_dir) == []
+    assert s.restore_state() is None or True
+    s.replan()
+    w = MainWindow(profile="P", use_ocr=False)
+    w.autostart(wait=True)
+    app.processEvents()
+    w.check_new(force=True, wait=True)
+    w.run(wait=True)
+    if w.thread:
+        w.thread.wait()
+    app.processEvents()
+    assert "nicht erreichbar" in w.log.toPlainText() or "nicht lesbar" in w.log.toPlainText() \
+        or "Kein" in w.log.toPlainText()
+    assert errors == [], errors
+    w._closing_asked = True
+    w.close()

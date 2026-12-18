@@ -196,8 +196,9 @@ def find_tesseract_dir() -> Path | None:
 def add_tesseract(out: Path) -> bool:
     src = find_tesseract_dir()
     if not src:
-        print("Hinweis: Tesseract nicht gefunden - das Programm nutzt dann eine Tesseract-Installation auf dem "
-              "Zielrechner (oder installieren: winget install UB-Mannheim.TesseractOCR).")
+        print("WARNUNG: Tesseract auf diesem Rechner nicht gefunden - die Texterkennung ist NICHT im Paket. Auf dem "
+              "neuen Rechner bietet das Setup bzw. Hilfe > Systempruefung die Installation an (oder hier zuerst: "
+              "winget install UB-Mannheim.TesseractOCR, dann neu bauen).", flush=True)
         return False
     dst = out / "tesseract"
     shutil.rmtree(dst, ignore_errors=True)
@@ -209,7 +210,8 @@ def add_tesseract(out: Path) -> bool:
         if not f.exists():
             print(f"Sprachdaten {lang} laden ...")
             urllib.request.urlretrieve(TESSDATA_URL.format(lang=lang), f)
-    print(f"Tesseract mitgepackt aus {src}")
+    print(f"Tesseract mitgepackt aus {src} (Sprachen: "
+          f"{', '.join(sorted(p.stem for p in tessdata.glob('*.traineddata')))})", flush=True)
     return True
 
 

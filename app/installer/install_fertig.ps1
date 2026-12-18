@@ -64,6 +64,25 @@ try {
             Cli --modelle-import $modelle | Out-Host
         }
     }
+    # Ollama (KI) und Texterkennung: fehlen sie auf diesem Rechner, Installation anbieten
+    $ollamaExe = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
+    if (-not (Test-Path $ollamaExe) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+        Schritt "KI (Ollama)"
+        $a = if ($OhneFragen) { "n" } else { Read-Host "    Ollama ist nicht installiert - jetzt installieren (Internet, ca. 1 GB)? [J/n]" }
+        if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
+            Cli --installieren ollama | Out-Host
+        }
+    }
+    $tess = @((Join-Path $InstallDir "tesseract\tesseract.exe"), "C:\Program Files\Tesseract-OCR\tesseract.exe",
+              (Join-Path $env:LOCALAPPDATA "Programs\Tesseract-OCR\tesseract.exe")) | Where-Object { Test-Path $_ }
+    if (-not $tess) {
+        Schritt "Texterkennung (Tesseract)"
+        $a = if ($OhneFragen) { "n" } else { Read-Host "    Tesseract fehlt - jetzt installieren (Internet)? [J/n]" }
+        if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
+            Cli --installieren tesseract | Out-Host
+        }
+    }
+
     $liste = Join-Path $PaketDir "ki-modelle.txt"
     if (-not $modelle -and (Test-Path $liste)) {
         Schritt "KI-Modelle aus dem Internet"
