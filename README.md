@@ -20,6 +20,31 @@ ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySid
 Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
 (bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
+### KI-Modelle mitnehmen (Ollama)
+Beim Export (*Ganze App exportieren* und *Nur Benutzerdaten exportieren*) erscheint, wenn Ollama-Modelle
+installiert sind, der Dialog **KI-Modelle mitnehmen**: je Modell Groesse und die Durchschnittswerte aus den
+KI-Vergleichen (Treffer %, Note, Sekunden, Anzahl Messungen, Zeitraum; je Variante Text/Bild/beides). Oben
+einstellbar: **Durchschnitt ueber die letzten X Messungen** (0 = alle; wird gemerkt). Vorgewaehlt sind die
+eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehlen einmal).
+
+- *Ganze App*: die Modelle kommen als Ordner `ki-modelle` ins Installationspaket; `Installieren.bat` spielt
+  sie ohne Internet ein (dann entfaellt die Frage nach dem Herunterladen).
+- *Nur Benutzerdaten*: zusaetzlich `rechnungs-sortierer-modelle_JJJJ-MM-TT.zip` neben dem Datenpaket; beim
+  Import des Datenpakets fragt die App, ob sie die Modelle daneben einspielen soll. Sonst: *Datei > KI-Modelle
+  importieren…*
+
+Kopiert werden die Dateien aus `%USERPROFILE%\.ollama\models` (bzw. `OLLAMA_MODELS`), unkomprimiert (Modelle
+lassen sich nicht weiter packen - ein 9b-Modell braucht ca. 6 GB). Beim Einspielen wird jeder Baustein an
+seiner Pruefsumme kontrolliert; vorhandene werden uebersprungen. Ollama muss auf dem neuen Rechner installiert
+sein (oder danach installiert werden) - die Modelle sind dann sofort in `ollama list`.
+
+Kommandozeile:
+
+    python -m app.cli --modelle --messungen 20
+    python -m app.cli --app-export --mit-modellen qwen3.5:9b gemma3:4b
+    python -m app.cli --daten-export --mit-modellen qwen3.5:9b
+    python -m app.cli --modelle-import D:\rechnungs-sortierer-modelle_2026-12-18.zip
+
 ## Fertiges Programm ohne Python (PyInstaller oder Nuitka)
 Fuer Rechner ohne Python wird das Programm als Ordner mit `Rechnungs-Sortierer.exe` gebaut - mit
 Python, allen Paketen und (falls auf dem Bau-Rechner installiert) Tesseract samt deutschen und englischen

@@ -76,6 +76,10 @@ def _rotated_source(source: Path) -> Path:
     return rotated_copy(source, rots)
 
 
+def settings_load():
+    return Settings.load()
+
+
 def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
     """Alle verarbeitbaren Dateien eines Ordners (PDF, Mail, Office, Text, Bild; sortiert).
 
@@ -1027,6 +1031,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="Ganze App als Installationspaket fuer einen anderen Rechner (mit Benutzerdaten; "
                          "ohne Ziel: auf den Desktop)")
     ap.add_argument("--ohne-daten", action="store_true", help="mit --app-export: ohne Benutzerdaten")
+    ap.add_argument("--modelle", action="store_true",
+                    help="installierte KI-Modelle (Ollama) mit Groesse und Durchschnitt aus den KI-Vergleichen")
+    ap.add_argument("--messungen", type=int, default=None, metavar="X",
+                    help="mit --modelle: Durchschnitt ueber die letzten X Messungen (0 = alle; Standard: Einstellung)")
+    ap.add_argument("--mit-modellen", nargs="+", metavar="MODELL",
+                    help="mit --app-export/--daten-export: diese KI-Modelle mitnehmen (z. B. qwen3.5:9b)")
+    ap.add_argument("--modelle-import", metavar="PAKET",
+                    help="KI-Modelle einspielen (rechnungs-sortierer-modelle_*.zip oder Ordner ki-modelle)")
     ap.add_argument("--version", action="store_true", help="Programmversion anzeigen")
     ap.add_argument("--positionen", action="store_true",
                     help="Positionstabellen erkennen und tabulator-getrennt ausgeben (zum Einfuegen in Excel)")
@@ -1058,7 +1070,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.app_export is not None:
         from app.bundle import build
-        path = build(Path(args.app_export) if args.app_export else None, with_data=not args.ohne_daten)
+        path = build(Path(args.app_export) if args.app_export else None, with_data=not args.ohne_daten,
+                     models=args.mit_modellen)
         print(f"Installationspaket gespeichert: {path}")
         print("Auf dem anderen Rechner entpacken und Installieren.bat doppelklicken.")
         return 0
@@ -1066,7 +1079,37 @@ def main(argv: list[str] | None = None) -> int:
         from app.datenpaket import export_data
         path = export_data(Path(args.daten_export) if args.daten_export else None)
         print(f"Datenpaket gespeichert: {path}")
+        if args.mit_modellen:
+            from app.llm.modelpack import export_models
+            mp = export_models(args.mit_modellen, path.with_name(path.name.replace("-daten", "-modelle")))
+            print(f"KI-Modelle gespeichert: {mp}")
         print("Auf dem neuen Rechner neben Installieren.bat legen (oder: --daten-import PFAD).")
+        return 0
+    if args.modelle:
+        from app.llm import modelpack
+        from app.llm.ratings import summary
+        last = args.messungen if args.messungen is not None else int(getattr(settings_load(), "ki_export_messungen", 20))
+        rows = summary(last)
+        print(f"KI-Modelle in {modelpack.models_dir()} (Durchschnitt ueber die letzten "
+              f"{last or 'alle'} Messungen):")
+        for m in modelpack.list_models():
+            vs = [r for r in rows if r["modell"] == m["name"]]
+            print(f"  {m['name']:32s} {modelpack.size_text(m['groesse']):>8s}" +
+                  ("" if m["vollstaendig"] else "  (unvollstaendig)"))
+            for r in vs:
+                print(f"      {r['variante']:6s} {r['anzahl']:>3d} Messungen  Treffer {r['prozent']}%  "
+                      f"Note {r['note'] if r['note'] is not None else '-'}  {r['sekunden']} s")
+            if not vs:
+                print("      noch nicht verglichen")
+        return 0
+    if args.modelle_import:
+        from app.llm.modelpack import import_models
+        try:
+            for m in import_models(Path(args.modelle_import)):
+                print(m)
+        except (OSError, ValueError) as e:
+            print(f"FEHLER: {e}")
+            return 2
         return 0
     if args.daten_import:
         from app.datenpaket import import_data

@@ -537,6 +537,7 @@ class MainWindow(QMainWindow):
         self.act_app_export = m_file.addAction("Ganze App exportieren (für anderen Rechner)…")
         self.act_data_export = m_file.addAction("Nur Benutzerdaten exportieren…")
         self.act_data_import = m_file.addAction("Benutzerdaten importieren…")
+        self.act_models_import = m_file.addAction("KI-Modelle importieren…")
         m_file.addSeparator()
         self._build_menu(m_file)
         m_file.addSeparator()
@@ -927,6 +928,7 @@ class MainWindow(QMainWindow):
         self.act_app_export.triggered.connect(self.export_app)
         self.act_data_export.triggered.connect(self.export_data)
         self.act_data_import.triggered.connect(self.import_data)
+        self.act_models_import.triggered.connect(lambda: self.import_models())
         self.act_run.triggered.connect(lambda: self.run_menu())
         self.act_file.triggered.connect(self.file_checked)
         self.act_undo.triggered.connect(self.undo)
@@ -1688,18 +1690,27 @@ class MainWindow(QMainWindow):
             self, "Ganze App exportieren",
             "Benutzerdaten mitnehmen?\n(Profile, Empfänger, Gelerntes, Vorlagen, Lieferanten, Kategorien, "
             "Typen, Protokolle - keine PDFs)") == QMessageBox.StandardButton.Yes
+        models = self.choose_models()
+        if models is None:
+            return
         path, _ = QFileDialog.getSaveFileName(self, "Installationspaket speichern – wohin?",
                                               str(default_target(with_data, self._last_folder("installation"))),
                                               "ZIP (*.zip)")
         if not path:
             return
         self._remember_folder("installation", Path(path).parent)
-        self.begin(f"App exportieren nach {path}" + (" (mit Benutzerdaten)" if with_data else ""))
+        self.begin(f"App exportieren nach {path}" + (" (mit Benutzerdaten)" if with_data else "")
+                   + (f" mit KI-Modellen: {', '.join(models)}" if models else ""))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        prog = self._byte_progress("KI-Modelle werden ins Paket geschrieben …") if models else None
         try:
-            out = build(Path(path), with_data=with_data)
+            out = build(Path(path), with_data=with_data, models=models, progress=prog)
+        except (OSError, ValueError) as e:
+            self.warn("Ganze App exportieren", str(e))
+            return
         finally:
             QApplication.restoreOverrideCursor()
+            self._close_progress()
         self.say(f"Installationspaket gespeichert: {out}\nAuf dem anderen Rechner entpacken und "
                  "Installieren.bat doppelklicken.")
         self.inform("Ganze App exportieren",
@@ -1710,9 +1721,79 @@ class MainWindow(QMainWindow):
         from app.datenpaket import default_export_path, export_data
         path, _ = QFileDialog.getSaveFileName(self, "Benutzerdaten exportieren – wohin?",
                                               str(default_export_path(self._last_folder("daten"))), "ZIP (*.zip)")
-        if path:
-            self._remember_folder("daten", Path(path).parent)
-            self.say(f"Benutzerdaten gespeichert: {export_data(Path(path))}")
+        if not path:
+            return
+        self._remember_folder("daten", Path(path).parent)
+        self.say(f"Benutzerdaten gespeichert: {export_data(Path(path))}")
+        models = self.choose_models()
+        if models:
+            from app.llm.modelpack import export_models
+            target = Path(path).with_name(Path(path).name.replace("-daten", "-modelle")
+                                          if "-daten" in Path(path).name else "rechnungs-sortierer-modelle.zip")
+            self.begin(f"KI-Modelle exportieren: {', '.join(models)}")
+            prog = self._byte_progress("KI-Modelle werden geschrieben …")
+            try:
+                out = export_models(models, target, progress=prog)
+            except (OSError, ValueError) as e:
+                self.warn("KI-Modelle exportieren", str(e))
+                return
+            finally:
+                self._close_progress()
+            self.say(f"KI-Modelle gespeichert: {out}\nAuf dem neuen Rechner neben das Datenpaket legen "
+                     "(Import fragt danach) oder Datei › KI-Modelle importieren…")
+
+    def choose_models(self) -> list[str] | None:
+        """Dialog: welche KI-Modelle mitnehmen? [] = keine, None = abgebrochen. Ohne Modelle: [] ohne Dialog."""
+        from app.llm.modelpack import list_models
+        models = list_models()
+        if not models:
+            return []
+        from app.gui.models_dialog import ModelsDialog
+        dlg = ModelsDialog(self, models)
+        if not dlg.exec():
+            return None
+        return dlg.selected()
+
+    def _byte_progress(self, label: str):
+        from PySide6.QtWidgets import QProgressDialog
+        dlg = QProgressDialog(label, "", 0, 1000, self)
+        dlg.setCancelButton(None)
+        dlg.setWindowTitle("KI-Modelle")
+        dlg.setMinimumDuration(300)
+        self._prog_dlg = dlg
+
+        def step(done: int, total: int) -> None:
+            from app.llm.modelpack import size_text
+            dlg.setValue(int(1000 * done / total) if total else 1000)
+            dlg.setLabelText(f"{label}\n{size_text(done)} von {size_text(total)}")
+            QApplication.processEvents()
+        return step
+
+    def _close_progress(self) -> None:
+        dlg = getattr(self, "_prog_dlg", None)
+        if dlg is not None:
+            dlg.close()
+            self._prog_dlg = None
+
+    def import_models(self, path: str | None = None) -> list[str]:
+        """KI-Modelle aus einem Paket (ZIP oder Ordner ki-modelle) in Ollama einspielen."""
+        from app.llm.modelpack import import_models
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "KI-Modelle importieren",
+                                                  self._last_folder("daten") or str(Path.home()), "ZIP (*.zip)")
+            if not path:
+                return []
+        self.begin(f"KI-Modelle importieren aus {path}")
+        prog = self._byte_progress("KI-Modelle werden eingespielt …")
+        try:
+            msgs = import_models(Path(path), progress=prog)
+        except (OSError, ValueError) as e:
+            self.warn("KI-Modelle importieren", str(e))
+            return []
+        finally:
+            self._close_progress()
+        self.say("\n".join(msgs))
+        return msgs
 
     def import_data(self) -> None:
         from app.datenpaket import import_data
@@ -1732,6 +1813,12 @@ class MainWindow(QMainWindow):
             self.warn("Benutzerdaten importieren", str(e))
             return
         self.say("\n".join(msgs))
+        from app.llm.modelpack import find_package
+        pkg = find_package(Path(path).parent)
+        if pkg is not None and QMessageBox.question(
+                self, "KI-Modelle", f"Neben dem Datenpaket liegen KI-Modelle:\n{pkg}\n\nJetzt einspielen?") \
+                == QMessageBox.StandardButton.Yes:
+            self.import_models(str(pkg))
         self._reload_session(None)
 
     def _load_profile_combo(self) -> None:

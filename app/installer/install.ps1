@@ -166,6 +166,26 @@ try {
         Info "Spaeter einspielen: Startmenue > Rechnungs-Sortierer Kommandozeile > python -m app.cli --daten-import PFAD.zip"
     }
 
+    # ------------------------------------------------------------------ 4b. KI-Modelle (vom alten Rechner)
+    $modelle = $null
+    $mdir = Join-Path $PaketDir "ki-modelle"
+    if (Test-Path (Join-Path $mdir "rechnungs-sortierer-modelle.json")) { $modelle = $mdir }
+    else {
+        $mz = Get-ChildItem -Path $PaketDir -Filter "rechnungs-sortierer-modelle*.zip" -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($mz) { $modelle = $mz.FullName }
+    }
+    $modelleDa = $false
+    if ($modelle) {
+        Schritt "KI-Modelle vom alten Rechner"
+        if (Frage "KI-Modelle aus dem Paket einspielen (ohne Internet)?" $true) {
+            Push-Location $InstallDir
+            & $venvPy -m app.cli --modelle-import $modelle | Out-Host
+            Pop-Location
+            $modelleDa = $true
+        }
+    }
+
     # ------------------------------------------------------------------ 5. Ollama (optional)
     Schritt "Lokale KI (Ollama, optional)"
     $ollama = Get-Command ollama -ErrorAction SilentlyContinue
@@ -177,7 +197,7 @@ try {
             winget install -e --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements | Out-Host
         } else { Warnung "winget fehlt. Ollama von https://ollama.com/download installieren." }
     }
-    if ((Test-Path $ollamaExe) -and (Frage "KI-Modell herunterladen (qwen2.5:7b, ca. 4.7 GB)?" $false)) {
+    if ((Test-Path $ollamaExe) -and -not $modelleDa -and (Frage "KI-Modell herunterladen (qwen2.5:7b, ca. 4.7 GB)?" $false)) {
         & $ollamaExe pull qwen2.5:7b | Out-Host
     }
 

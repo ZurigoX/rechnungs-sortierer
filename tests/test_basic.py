@@ -3980,7 +3980,7 @@ def test_export_folders_are_remembered(tmp_path, monkeypatch):
     w.export_data()
     assert Path(seen[-1]).parent == stick and Settings.load().ordner_daten == str(stick)
     import app.bundle as bundle_mod
-    monkeypatch.setattr(bundle_mod, "build", lambda path, with_data=True: path)
+    monkeypatch.setattr(bundle_mod, "build", lambda path, with_data=True, **k: path)
     w.export_app()
     w.export_app()
     assert Path(seen[-1]).parent == stick and Settings.load().ordner_installation == str(stick)
@@ -6575,3 +6575,140 @@ def test_recipient_name_without_umlaut_still_routes_to_own_ablage(tmp_path, monk
     s.set_value(1, "Empfaenger", "Peter Muster")
     assert s.target_text(s.docs[1]).startswith(str(unk))
     assert "gehört nicht zum Profil" in s.recipient_problem(s.docs[1])
+
+
+def _fake_ollama_models(root):
+    """Zwei Modelle wie bei Ollama: gemeinsamer Baustein, je ein eigener."""
+    import hashlib
+    import json
+
+    def blob(data: bytes) -> str:
+        d = "sha256:" + hashlib.sha256(data).hexdigest()
+        (root / "blobs").mkdir(parents=True, exist_ok=True)
+        (root / "blobs" / d.replace(":", "-")).write_bytes(data)
+        return d
+    shared = blob(b"gemeinsame Gewichte " * 1000)
+    for name, tag, own in (("qwen3.5", "9b", b"A" * 3000), ("gemma3", "4b", b"B" * 2000)):
+        m = root / "manifests" / "registry.ollama.ai" / "library" / name
+        m.mkdir(parents=True, exist_ok=True)
+        (m / tag).write_text(json.dumps({"config": {"digest": blob(own + b"cfg")},
+                                         "layers": [{"digest": shared}, {"digest": blob(own)}]}))
+
+
+def test_model_pack_export_import(tmp_path, monkeypatch):
+    import zipfile
+    from app.llm import modelpack
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    old, new = tmp_path / "alt" / "models", tmp_path / "neu" / "models"
+    _fake_ollama_models(old)
+    monkeypatch.setenv("OLLAMA_MODELS", str(old))
+    ms = modelpack.list_models()
+    assert [m["name"] for m in ms] == ["gemma3:4b", "qwen3.5:9b"] and all(m["vollstaendig"] for m in ms)
+    out = modelpack.export_models(["qwen3.5:9b"], tmp_path / "rechnungs-sortierer-modelle_x.zip")
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
+    assert len([n for n in names if "/blobs/" in n]) == 3 and not any("gemma3" in n for n in names)
+    with pytest.raises(FileNotFoundError):
+        modelpack.export_models(["gibtsnicht:1b"], tmp_path / "x.zip")
+    # neuer Rechner
+    msgs = modelpack.import_models(out, root=new)
+    assert "qwen3.5:9b" in msgs[0]
+    assert [m["name"] for m in modelpack.list_models(new)] == ["qwen3.5:9b"]
+    assert modelpack.list_models(new)[0]["vollstaendig"]
+    # zweites Modell: gemeinsamer Baustein wird nicht nochmals kopiert
+    out2 = modelpack.export_models(["gemma3:4b"], tmp_path / "m2.zip")
+    assert "1 Baustein(e) waren schon da" in modelpack.import_models(out2, root=new)[1]
+    # beschaedigter Baustein wird erkannt
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(out2) as zin, zipfile.ZipFile(bad, "w") as zout:
+        for i in zin.infolist():
+            data = zin.read(i)
+            if "/blobs/" in i.filename and len(data) == 2000:
+                data = b"C" * 2000
+            zout.writestr(i, data)
+    with pytest.raises(ValueError, match="beschaedigt"):
+        modelpack.import_models(bad, root=tmp_path / "drei")
+
+
+def test_app_export_with_models_and_installer_folder(tmp_path, monkeypatch):
+    import zipfile
+    from app.bundle import TOP, build
+    from app.llm import modelpack
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    seen = []
+    pkg = build(tmp_path / "paket.zip", with_data=False, models=["gemma3:4b"], progress=lambda d, t: seen.append(d))
+    assert seen and seen[-1] > 0
+    with zipfile.ZipFile(pkg) as z:
+        assert f"{TOP}/ki-modelle/{modelpack.MARKER}" in z.namelist()
+        z.extractall(tmp_path / "entpackt")
+    found = modelpack.find_package(tmp_path / "entpackt" / TOP)                  # wie der Installer sucht
+    assert found.name == "ki-modelle"
+    modelpack.import_models(found, root=tmp_path / "ziel")
+    assert [m["name"] for m in modelpack.list_models(tmp_path / "ziel")] == ["gemma3:4b"]
+    ps = (Path(__file__).parent.parent / "app" / "installer" / "install.ps1").read_text(encoding="utf-8")
+    assert "--modelle-import" in ps and "ki-modelle" in ps
+
+
+def test_models_dialog_shows_averages_over_last_x(tmp_path, monkeypatch):
+    app = _qt()
+    from app.cli import main
+    from app.gui.models_dialog import ModelsDialog
+    from app.llm import ratings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    st = Settings.load()
+    st.ollama_model = "qwen3.5:9b"
+    st.save()
+    # qwen: alte Messungen schlecht, neue gut
+    es = []
+    for k, ok in enumerate([False] * 4 + [True] * 2):
+        e = ratings.make(f"lauf{k}", "d.pdf", "qwen3.5:9b", "Bild", {"Lieferant": "gleich" if ok else "anders",
+                                                                     "Betrag": "gleich"}, 10.0 + k)
+        e["zeit"] = f"2026-12-{10 + k:02d}T10:00:00"
+        es.append(e)
+    ratings.add(es)
+    dlg = ModelsDialog()
+    assert dlg.selected() == ["qwen3.5:9b"]                                     # eingestelltes Modell vorgewaehlt
+    dlg.last.setValue(2)
+    top = next(dlg.tree.topLevelItem(i) for i in range(2) if dlg.tree.topLevelItem(i).text(0) == "qwen3.5:9b")
+    assert top.text(3) == "2" and top.text(4) == "100.0"                       # nur die letzten 2
+    dlg.last.setValue(0)
+    top = next(dlg.tree.topLevelItem(i) for i in range(2) if dlg.tree.topLevelItem(i).text(0) == "qwen3.5:9b")
+    assert top.text(3) == "6" and top.text(4) == "66.7"                        # alle 6
+    gem = next(dlg.tree.topLevelItem(i) for i in range(2) if dlg.tree.topLevelItem(i).text(0) == "gemma3:4b")
+    assert gem.text(2) == "noch nicht verglichen"
+    assert dlg.selected() == ["qwen3.5:9b"]                                     # Auswahl bleibt beim Umstellen
+    dlg.last.setValue(5)
+    dlg._accept()
+    assert Settings.load().ki_export_messungen == 5
+    assert main(["--modelle", "--messungen", "2"]) == 0
+
+
+def test_gui_export_data_with_models_and_import_offers_them(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.gui.main import MainWindow
+    from app.llm import modelpack
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w = MainWindow(use_ocr=False)
+    target = tmp_path / "usb" / "rechnungs-sortierer-daten_2026-12-18.zip"
+    target.parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    w.choose_models = lambda: ["qwen3.5:9b"]
+    w.export_data()
+    mz = target.with_name("rechnungs-sortierer-modelle_2026-12-18.zip")
+    assert target.exists() and mz.exists()
+    # 'neuer Rechner': Import des Datenpakets bietet die Modelle daneben an
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "neu"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(target), ""))
+    w.import_data()
+    assert [m["name"] for m in modelpack.list_models(tmp_path / "neu")] == ["qwen3.5:9b"]
+    w._closing_asked = True
+    w.close()

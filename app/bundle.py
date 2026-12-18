@@ -48,6 +48,8 @@ AUF DEM NEUEN RECHNER
   4. Fragen mit Enter beantworten (Standard) oder j/n eingeben:
      - Tesseract (Texterkennung fuer Scans) installieren: ja
      - Datenpaket uebernehmen: ja
+     - KI-Modelle: liegt ein Ordner "ki-modelle" (oder rechnungs-sortierer-modelle_....zip) im Paket,
+       werden die Modelle ohne Internet eingespielt
      - Ollama/KI: nur wenn gewuenscht (ca. 5 GB)
   5. Am Ende listet der Installer Ordner aus den Einstellungen auf, die es auf diesem Rechner nicht gibt
      (Eingang, Ablage, Archiv ...). Diese anlegen oder die Pfade aendern, z. B. in
@@ -82,6 +84,8 @@ AUF DEM NEUEN RECHNER
      Falls Windows warnt: "Weitere Informationen" > "Trotzdem ausfuehren".
   3. Liegt ein Datenpaket (rechnungs-sortierer-daten_....zip) im Paket, werden Einstellungen, Profile,
      Gelerntes und Vorlagen uebernommen. Danach meldet der Installer Ordner, die es hier nicht gibt.
+  4. Liegt ein Ordner "ki-modelle" im Paket, werden die KI-Modelle eingespielt (Ollama selbst muss
+     installiert sein bzw. werden: https://ollama.com/download).
 
 Installiert nach:   %LOCALAPPDATA%\\Programs\\Rechnungs-Sortierer
 Benutzerdaten:      %APPDATA%\\rechnungs-sortierer
@@ -90,7 +94,8 @@ Entfernen:          Einstellungen > Apps > Rechnungs-Sortierer > Deinstallieren
 """
 
 
-def build(target: Path | None = None, with_data: bool = True) -> Path:
+def build(target: Path | None = None, with_data: bool = True, models: list[str] | None = None,
+          progress=None) -> Path:
     """Installationspaket schreiben. Liefert den Pfad.
 
     Laeuft das Programm als fertiges Programm (PyInstaller/Nuitka), wird der Programmordner selbst
@@ -102,8 +107,8 @@ def build(target: Path | None = None, with_data: bool = True) -> Path:
         target = target / default_target(with_data).name
     target.parent.mkdir(parents=True, exist_ok=True)
     if is_frozen():
-        return build_frozen(target, with_data)
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        return build_frozen(target, with_data, models=models, progress=progress)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         inst = APP_DIR / "installer"
         z.write(inst / "Installieren.bat", f"{TOP}/Installieren.bat")
         for f in ("install.ps1", "uninstall.ps1"):
@@ -120,14 +125,18 @@ def build(target: Path | None = None, with_data: bool = True) -> Path:
             with tempfile.TemporaryDirectory() as tmp:
                 data = export_data(Path(tmp) / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip")
                 z.write(data, f"{TOP}/{data.name}")
+        if models:                                   # KI-Modelle: Ordner ki-modelle (unkomprimiert)
+            from app.llm.modelpack import PREFIX, add_to_zip
+            add_to_zip(z, models, f"{TOP}/{PREFIX}", progress=progress)
     return target
 
 
-def build_frozen(target: Path, with_data: bool = True, program: Path | None = None) -> Path:
+def build_frozen(target: Path, with_data: bool = True, program: Path | None = None,
+                 models: list[str] | None = None, progress=None) -> Path:
     """Paket aus dem Ordner des fertigen Programms (Rechnungs-Sortierer.exe ...) + Installer ohne Python."""
     from app.settings import program_dir
     program = program or program_dir()
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         inst = APP_DIR / "installer"
         z.writestr(f"{TOP}/Installieren.bat",
                    "@echo off\r\nrem Rechnungs-Sortierer (fertiges Programm) installieren\r\n"
@@ -144,4 +153,7 @@ def build_frozen(target: Path, with_data: bool = True, program: Path | None = No
             with tempfile.TemporaryDirectory() as tmp:
                 data = export_data(Path(tmp) / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip")
                 z.write(data, f"{TOP}/{data.name}")
+        if models:                                   # KI-Modelle: Ordner ki-modelle (unkomprimiert)
+            from app.llm.modelpack import PREFIX, add_to_zip
+            add_to_zip(z, models, f"{TOP}/{PREFIX}", progress=progress)
     return target

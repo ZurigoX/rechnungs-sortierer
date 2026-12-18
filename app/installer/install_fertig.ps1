@@ -49,6 +49,22 @@ try {
         Info "Kein Datenpaket gefunden - es wird leer gestartet."
     }
 
+    $modelle = $null
+    $mdir = Join-Path $PaketDir "ki-modelle"
+    if (Test-Path (Join-Path $mdir "rechnungs-sortierer-modelle.json")) { $modelle = $mdir }
+    else {
+        $mz = Get-ChildItem -Path $PaketDir -Filter "rechnungs-sortierer-modelle*.zip" -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($mz) { $modelle = $mz.FullName }
+    }
+    if ($modelle) {
+        Schritt "KI-Modelle"
+        $a = if ($OhneFragen) { "j" } else { Read-Host "    KI-Modelle aus dem Paket einspielen (ohne Internet)? [J/n]" }
+        if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
+            Cli --modelle-import $modelle | Out-Host
+        }
+    }
+
     Schritt "Verknuepfungen"
     $shell = New-Object -ComObject WScript.Shell
     $exe = Join-Path $InstallDir "Rechnungs-Sortierer.exe"
