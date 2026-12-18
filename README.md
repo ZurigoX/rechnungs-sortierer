@@ -26,6 +26,14 @@ anpassen: Liste | Vorschau | rechte Seite, rechts Angaben/Positionen bearbeiten 
 das Protokoll. Kein Bereich klappt dabei ganz weg; wird es eng, scrollen die Inhalte. Die Aufteilung wird
 gespeichert. *Hilfe > Fensteraufteilung zuruecksetzen* stellt die Standard-Aufteilung wieder her.
 
+### Nur vorhandene KI-Modelle
+Ueberall, wo Modelle zur Auswahl stehen (KI fragen, KI-Modelle vergleichen, Text-/Bildmodell waehlen, Modelle
+mitnehmen), erscheinen nur Modelle, die auf diesem Rechner wirklich installiert und vollstaendig sind.
+Ausgeblendet werden Cloud-Modelle (Ollama listet sie, sie laufen aber nicht lokal) und abgebrochene Downloads
+oder Kopien (Manifest da, Dateien fehlen); der Hinweis im Fenster nennt sie mit Grund. Ein eingestelltes Modell,
+das fehlt, steht in der Auswahl als «(nicht installiert)». *Modell-Bewertungen*: Bewertungen nicht installierter
+Modelle sind ausgeblendet (Haken «nur installierte Modelle»).
+
 ### KI-Zeitlimit und Kontextlaenge
 *KI > Zeitlimit pro Anfrage* (Standard 120 s, 10-3600 s): so lange wartet die App hoechstens auf eine Antwort.
 Die erste Anfrage laedt das Modell und dauert laenger; grosse Modelle (z. B. Bildmodelle) oder ein Rechner

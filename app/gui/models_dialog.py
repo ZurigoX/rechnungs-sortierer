@@ -108,6 +108,7 @@ class ModelsDialog(QDialog):
 
     def _load(self) -> list[dict]:
         found = self._fixed if self._fixed is not None else modelpack.list_models()
+        found = [m for m in found if m.get("vollstaendig", True)]   # abgebrochene Downloads: nicht vorhanden
         have = {m["name"] for m in found}
         extra = [{"name": n, "groesse": 0, "blobs": [], "vollstaendig": False, "fehlt": True}
                  for n in dict.fromkeys(self.known) if n and n not in have and n + ":latest" not in have]

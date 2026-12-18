@@ -7350,3 +7350,85 @@ def test_ki_timeout_and_context_in_menu(tmp_path, monkeypatch):
     assert w.choose_ki_timeout() is None and Settings.load().ollama_timeout == 240
     assert w.choose_ki_context(32768) == 32768 and Settings.load().ollama_kontext == 32768
     w.close()
+
+
+def test_only_really_installed_models_are_offered(tmp_path, monkeypatch):
+    """Cloud-Modelle und abgebrochene Downloads (Manifest ohne Dateien) erscheinen nirgends als Modell."""
+    import http.server
+    import json as _json
+    import threading
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    root = tmp_path / "models"
+    _fake_ollama_models(root)                          # qwen3.5:9b und gemma3:4b, vollstaendig
+    m = root / "manifests" / "registry.ollama.ai" / "library" / "llava"   # abgebrochen: Datei fehlt
+    m.mkdir(parents=True)
+    (m / "7b").write_text(_json.dumps({"config": {"digest": "sha256:" + "0" * 64}, "layers": []}))
+    monkeypatch.setenv("OLLAMA_MODELS", str(root))
+    tags = [{"name": "qwen3.5:9b"}, {"name": "gemma3:4b"}, {"name": "llava:7b"},
+            {"name": "gpt-oss:120b-cloud", "remote_host": "https://ollama.com:443", "remote_model": "gpt-oss:120b"},
+            {"name": "deepseek-v3.1:671b-cloud"}, {"name": "mistral:7b"}]   # mistral: Dateien anderswo -> bleibt
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, obj):
+            body = _json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._send({"models": tags})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self._send({"capabilities": ["completion"]})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        from app.llm import ollama, ratings
+        from app.settings import Settings
+        st = Settings.load()
+        st.ollama_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        st.ollama_model = "qwen3.5:9b"
+        st.ki_fragen_modelle = ["gpt-oss:120b-cloud", "llava:7b", "gemma3:4b"]
+        st.save()
+        assert ollama.list_models(st) == ["gemma3:4b", "mistral:7b", "qwen3.5:9b"]
+        assert {n for n, _ in ollama.hidden_models} == {"llava:7b", "gpt-oss:120b-cloud", "deepseek-v3.1:671b-cloud"}
+        assert "3 Modelle ausgeblendet" in ollama.hidden_text() and "Cloud" in ollama.hidden_text()
+        assert len(ollama.list_models(st, everything=True)) == 6
+        # KI fragen / vergleichen: nur vorhandene Modelle, gemerkte Auswahl ohne die fehlenden
+        app = _qt()
+        from PySide6.QtCore import Qt
+        from app.gui.ki_compare import KiCompareDialog, RatingsDialog
+        from app.session import Session
+        src = tmp_path / "in"
+        src.mkdir()
+        _headline_pdf(src / "a.pdf")
+        s = Session(use_ocr=False)
+        s.analyze(s.collect(src))
+        s.settings = Settings.load()
+        dlg = KiCompareDialog(s, 0)
+        shown = [dlg.models.item(k).data(Qt.ItemDataRole.UserRole) for k in range(dlg.models.count())]
+        assert shown == ["gemma3:4b", "mistral:7b", "qwen3.5:9b"]
+        assert dlg.chosen() == ["gemma3:4b"] and "ausgeblendet" in dlg.status.text()
+        dlg.close()
+        # Auswertung: Bewertungen nicht installierter Modelle ausgeblendet (umschaltbar)
+        ratings.add([ratings.make("r1", "a.pdf", mod, "bild", {"Typ": "gleich"}, 3.0)
+                     for mod in ("qwen3.5:9b", "llava:7b", "altes-modell:3b")])
+        rd = RatingsDialog()
+        assert [r["modell"] for r in rd.refresh()] == ["qwen3.5:9b"] and "2 Modell(e) nicht installiert" in rd.info.text()
+        rd.only_installed.setChecked(False)
+        assert len(rd.refresh()) == 3
+        rd.close()
+        # Modelle mitnehmen: abgebrochene nicht, nur bewertete auch nicht
+        from app.gui.models_dialog import ModelsDialog
+        md = ModelsDialog(None, None, known=ollama.list_models(st))
+        names = [x["name"] for x in md.models]
+        assert "llava:7b" not in names and "altes-modell:3b" not in names and "gpt-oss:120b-cloud" not in names
+        assert {"qwen3.5:9b", "gemma3:4b", "mistral:7b"} <= set(names)
+        md.close()
+    finally:
+        srv.shutdown()

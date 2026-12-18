@@ -1797,8 +1797,8 @@ class MainWindow(QMainWindow):
         from app.llm import modelpack
         from app.llm.ratings import load
         models = modelpack.list_models()
-        api = modelpack.ollama_names() or []
-        rated = sorted({e["modell"] for e in load()})
+        api = modelpack.ollama_names() or []          # nur wirklich vorhandene (ohne Cloud/unvollstaendig)
+        rated = sorted({e["modell"] for e in load()})  # nur fuer die Statistik, nicht als Modell
         debuglog.log("KI-Modelle fuer den Export", ordner=modelpack.models_dir(), dateien=len(models),
                      ollama=len(api), bewertet=len(rated))
         if not models and not api and not rated:
@@ -1806,7 +1806,7 @@ class MainWindow(QMainWindow):
                      + "; ".join(str(p) for p in modelpack.candidate_dirs()) + ") – Export ohne Modelle.")
             return []
         from app.gui.models_dialog import ModelsDialog
-        dlg = ModelsDialog(self, None, known=api + rated, with_mode=with_mode)
+        dlg = ModelsDialog(self, None, known=api, with_mode=with_mode)
         if not dlg.exec():
             return None
         sel = dlg.selected()
@@ -3585,15 +3585,16 @@ class MainWindow(QMainWindow):
             models = []
             self.say(str(e))
         cur = st.ollama_model if kind == "text" else st.ollama_vision_model
+        missing = "  (nicht installiert)"
         items = ([] if kind == "text" else ["(keins)"]) + models
         if cur and cur not in items:
-            items.insert(0, cur)
+            items.insert(0, cur + missing)            # eingestellt, aber nicht vorhanden: deutlich markiert
+        start = next((i for i, x in enumerate(items) if x in (cur, cur + missing)), 0)
         name, ok = QInputDialog.getItem(self, "KI-Modell", "Textmodell:" if kind == "text" else
-                                        "Bildmodell (liest Seitenbilder und Logos):", items,
-                                        items.index(cur) if cur in items else 0, True)
+                                        "Bildmodell (liest Seitenbilder und Logos):", items, start, True)
         if not ok:
             return
-        name = "" if name == "(keins)" else name.strip()
+        name = "" if name == "(keins)" else name.removesuffix(missing).strip()
         if kind == "text" and name:
             self._save_setting(ollama_model=name)
         elif kind == "bild":
@@ -3653,7 +3654,8 @@ class MainWindow(QMainWindow):
             self.warn("KI", f"{e}\n\nOllama installieren: https://ollama.com – danach "
                                 f"'ollama pull {st.ollama_model}'.")
             return
-        lines = [f"Ollama läuft ({len(models)} Modelle installiert)."]
+        from app.llm.ollama import hidden_text
+        lines = [f"Ollama läuft ({len(models)} Modelle installiert)."] + ([hidden_text()] if hidden_text() else [])
         for label, m in (("Textmodell", st.ollama_model), ("Bildmodell", st.ollama_vision_model)):
             if not m:
                 lines.append(f"{label}: keins eingestellt")

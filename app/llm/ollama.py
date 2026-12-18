@@ -147,14 +147,66 @@ def _examples_block(examples: list[dict] | None) -> str:
     return "\n".join(out) + "\n"
 
 
-def list_models(settings: Settings, timeout: int = 5) -> list[str]:
-    """Installierte Ollama-Modelle (fuer die Auswahl)."""
+hidden_models: list[tuple[str, str]] = []    # zuletzt ausgeblendet: (Name, Grund)
+
+
+def _is_local_url(url: str) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").casefold()
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "")
+
+
+def why_unusable(entry: dict, local: bool = True, root=None) -> str:
+    """Grund, warum ein Eintrag aus /api/tags hier nicht wirklich vorhanden ist ('' = vorhanden).
+
+    Ollama listet auch Cloud-Modelle (laufen nicht auf diesem Rechner, brauchen Anmeldung und Internet) und
+    Modelle, deren Download oder Kopie abgebrochen ist (Manifest da, Dateien fehlen)."""
+    name = entry.get("name") or entry.get("model") or ""
+    if entry.get("remote_host") or entry.get("remote_model") or re.search(r"(^|[-:])cloud$", name):
+        return "Cloud-Modell (nicht auf diesem Rechner)"
+    if local:
+        from app.llm import modelpack
+        if modelpack.files_complete(name, root) is False:
+            return "unvollständig (Dateien fehlen – Download/Kopie abgebrochen?)"
+    return ""
+
+
+def list_models(settings: Settings, timeout: int = 5, everything: bool = False) -> list[str]:
+    """Ollama-Modelle, die auf diesem Rechner wirklich vorhanden und vollstaendig sind (fuer die Auswahl).
+
+    Ausgeblendet (siehe hidden_models): Cloud-Modelle und unvollstaendige Modelle. everything=True: alles,
+    was Ollama meldet."""
+    global hidden_models
     try:
         with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/tags", timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url}") from e
-    return sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))
+    local = _is_local_url(settings.ollama_url)
+    root = None
+    if local and not everything:
+        try:
+            from app.llm import modelpack
+            root = modelpack.models_dir()               # einmal suchen, nicht je Modell
+        except Exception:
+            local = False
+    names, hidden = [], []
+    for m in data.get("models", []) or []:
+        name = m.get("name", "") if isinstance(m, dict) else ""
+        if not name:
+            continue
+        why = "" if everything else why_unusable(m, local, root)
+        (hidden.append((name, why)) if why else names.append(name))
+    hidden_models = sorted(hidden)
+    return sorted(dict.fromkeys(names))
+
+
+def hidden_text() -> str:
+    """'2 Modelle ausgeblendet: x (Cloud-Modell …), y (unvollständig …)' oder ''."""
+    if not hidden_models:
+        return ""
+    return (f"{len(hidden_models)} Modell{'e' if len(hidden_models) != 1 else ''} ausgeblendet: "
+            + "; ".join(f"{n} ({w})" for n, w in hidden_models))
 
 
 def model_capabilities(settings: Settings, name: str, timeout: int = 10) -> set[str] | None:

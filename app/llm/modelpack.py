@@ -108,6 +108,19 @@ def _manifest_path(name: str, root: Path | None = None) -> Path:
     return root.joinpath("manifests", *parts, tag)
 
 
+def files_complete(name: str, root: Path | None = None) -> bool | None:
+    """Liegen alle Dateien des Modells im Modell-Ordner? None = nicht feststellbar (kein Manifest hier, z. B.
+    weil Ollama einen anderen Ordner nutzt) - dann gilt das Modell als vorhanden."""
+    try:
+        root = root or models_dir()
+        m = _manifest_path(name, root)
+        if not m.is_file():
+            return None
+        return all(_blob(d, root).is_file() for d in _digests(m))
+    except Exception:
+        return None
+
+
 def _name_from(manifest: Path, root: Path) -> str:
     rel = manifest.relative_to(root / "manifests").parts
     *path, tag = rel

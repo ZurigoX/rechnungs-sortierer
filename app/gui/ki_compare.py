@@ -265,8 +265,10 @@ class KiCompareDialog(QDialog):
                 self.models.item(k).setCheckState(Qt.CheckState.Checked)
         idx = self.variant.findData(getattr(st, "ki_fragen_variante", "bild") or "bild")
         self.variant.setCurrentIndex(max(idx, 0))
-        self.status.setText(f"{self.models.count()} Modelle installiert." if self.models.count()
-                            else "Keine Modelle installiert (ollama pull …).")
+        from app.llm.ollama import hidden_text
+        hidden = hidden_text()
+        self.status.setText((f"{self.models.count()} Modelle installiert." if self.models.count()
+                             else "Keine Modelle installiert (ollama pull …).") + (f"\n{hidden}" if hidden else ""))
 
     def _check_all(self, on: bool) -> None:
         for k in range(self.models.count()):
@@ -491,6 +493,13 @@ class RatingsDialog(QDialog):
         self.last.setSuffix(" Bewertungen je Modell")
         self.last.setToolTip("Durchschnitt aus den letzten X Bewertungen jedes Modells (0 = alle)")
         self.last.valueChanged.connect(lambda _: self.refresh())
+        from PySide6.QtWidgets import QCheckBox
+        self.only_installed = QCheckBox("nur installierte Modelle")
+        self.only_installed.setChecked(True)
+        self.only_installed.setToolTip("Bewertungen von Modellen, die auf diesem Rechner nicht (mehr) installiert "
+                                       "sind, ausblenden")
+        self.only_installed.toggled.connect(lambda _: self.refresh())
+        self.installed = self._installed()
         self.table = QTableWidget(0, len(self.COLS) + len(FIELDS))
         self.table.setHorizontalHeaderLabels(self.COLS + [f"{f} %" for f in FIELDS])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -504,6 +513,8 @@ class RatingsDialog(QDialog):
         top = QHBoxLayout()
         top.addWidget(QLabel("Durchschnitt aus den letzten"))
         top.addWidget(self.last)
+        top.addSpacing(20)
+        top.addWidget(self.only_installed)
         top.addStretch(1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.info, 1)
@@ -515,9 +526,27 @@ class RatingsDialog(QDialog):
         lay.addLayout(bottom)
         self.refresh()
 
+    @staticmethod
+    def _installed() -> set[str] | None:
+        """Installierte Modelle; None, wenn Ollama nicht erreichbar ist (dann alles zeigen)."""
+        from app.llm.ollama import OllamaUnavailable, list_models
+        from app.settings import Settings
+        try:
+            return set(list_models(Settings.load(), timeout=3))
+        except (OllamaUnavailable, Exception):
+            return None
+
+    def is_installed(self, model: str) -> bool:
+        have = self.installed
+        return have is None or model in have or model + ":latest" in have or model.removesuffix(":latest") in have
+
     def refresh(self) -> list[dict]:
         from app.llm.ratings import load, summary
         rows = summary(self.last.value())
+        hidden = 0
+        if self.only_installed.isChecked():
+            keep = [r for r in rows if self.is_installed(r["modell"])]
+            hidden, rows = len(rows) - len(keep), keep
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
@@ -534,7 +563,9 @@ class RatingsDialog(QDialog):
                 self.table.setItem(r, c, it)
         self.table.setSortingEnabled(True)
         self.table.resizeColumnsToContents()
-        self.info.setText(f"{len(load())} Bewertungen gespeichert. Sortieren: Spaltenkopf anklicken.")
+        self.info.setText(f"{len(load())} Bewertungen gespeichert. Sortieren: Spaltenkopf anklicken."
+                          + (f" {hidden} Modell(e) nicht installiert – ausgeblendet." if hidden else "")
+                          + (" (Ollama nicht erreichbar: alle Modelle gezeigt.)" if self.installed is None else ""))
         return rows
 
     def clear(self) -> None:
