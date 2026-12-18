@@ -323,6 +323,29 @@ normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…
 «Stempel entfernen»; die Kopie im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen
 Stempel.
 
+## Zweiter Ort (Kopie)
+Feld **Zweiter Ort** in der Maske: beim Ablegen kommt zusaetzlich eine Kopie in diesen Ordner - unabhaengig
+vom Haken *Steuerunterlage* (beides zusammen geht: Ablage + Steuerordner + zweiter Ort). Zur Auswahl stehen
+die letzten 20 Ordner; *Ordner waehlen…* fuer einen neuen, ✕ = keine Kopie. Die Kopie ist die gestempelte
+Datei; ein spaeterer Bezahlt-Stempel (Rechtsklick) stempelt sie mit. *Rueckgaengig* nach dem Ablegen
+loescht auch die Kopie (wie die Steuerkopie; nicht, wenn sie seither veraendert wurde).
+
+## Dokument loeschen
+In der Liste links: Rechtsklick > *Dokument loeschen…* oder Taste **Entf** (nur in der Liste). Nach einer
+Rueckfrage mit allen betroffenen Dateien:
+- **offenes Dokument:** Eintrag weg, das Original im Eingang wird geloescht - ausser die Datei enthaelt noch
+  weitere Dokumente der Liste (dann nur der Eintrag).
+- **abgelegtes Dokument:** die abgelegte Datei samt XML, Steuerkopie und Kopie am zweiten Ort; das archivierte
+  Original bleibt.
+
+Geloescht wird wiederherstellbar: auf lokalen Laufwerken in den **Papierkorb**, auf Netzlaufwerken (dort gibt
+es keinen Papierkorb) in den Ordner `_Geloescht\jjjj.mm.tt` im selben Eingang bzw. in der Ablage.
+*Rueckgaengig* (Strg+Z) holt Liste und `_Geloescht`-Dateien zurueck; aus dem Papierkorb mit *Wiederherstellen*.
+
+## Schliessen
+Sind beim Schliessen abgehakte (gepruefte) Dokumente noch nicht abgelegt, fragt die App: *Ja* = jetzt
+ablegen, *Nein* = in der Liste lassen (beim naechsten Start wieder da), *Abbrechen* = nicht schliessen.
+
 ## Unterordner je Lieferant
 *Listen > Lieferanten > Unterordner nach*: was die Ordner unter dem Lieferanten-Ordner bestimmt - Leistungsart,
 Leistung, Zusatz, «Zusatz, sonst Leistung», Typ\Leistung, Leistungsart\Leistung, Jahr oder selbst

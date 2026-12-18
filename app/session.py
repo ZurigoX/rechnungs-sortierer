@@ -84,6 +84,8 @@ class Doc:
     learned_sig: str = ""          # Stand der Werte beim letzten Lernen (nicht doppelt lernen)
     tax_path: Path | None = None   # Kopie im Steuerordner (Steuerunterlage)
     stamp_pos: str = ""            # Ort des Bezahlt-Stempels ('' = Einstellung; Ecke oder 'x,y' aus der Vorschau)
+    copy_dir: str = ""             # zweiter Ort: Kopie beim Ablegen zusaetzlich hierhin ('' = keine)
+    copy_path: Path | None = None  # die Kopie am zweiten Ort (nach dem Ablegen)
 
     @property
     def filed(self) -> bool:
@@ -690,7 +692,7 @@ class Session:
                 docs.append({
                     "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
                     "values": d.values, "detected": d.detected, "confidence": d.confidence,
-                    "checked": d.checked, "stempel_ort": d.stamp_pos,
+                    "checked": d.checked, "stempel_ort": d.stamp_pos, "kopie_ordner": d.copy_dir,
                     "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
                                for t in ([v] if isinstance(v, Table) else (v or []))]
                     + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
@@ -756,6 +758,7 @@ class Session:
                         {k: float(v) for k, v in (raw.get("confidence") or {}).items()}, row)
                 d.checked = bool(raw.get("checked"))
                 d.stamp_pos = str(raw.get("stempel_ort") or "")
+                d.copy_dir = str(raw.get("kopie_ordner") or "")
                 for t in raw.get("tables") or []:
                     try:
                         key = (Path(t["pdf"]), int(t["seite"]))
@@ -863,6 +866,14 @@ class Session:
         e = self.undo_stack.pop()
         msgs = [f"Rückgängig: {e['label']}"]
         still_filed: dict[int, Doc] = {}
+        for orig, moved in e.get("deleted") or []:     # geloeschte Dateien zurueckholen
+            from app.storage.trash import restore
+            if moved is None:
+                msgs.append(f"Im Papierkorb: {orig} (dort mit 'Wiederherstellen' zurückholen)")
+            elif restore(orig, moved):
+                msgs.append(f"Datei zurück: {orig}")
+            else:
+                msgs.append(f"Nicht zurückgeholt: {orig} (liegt in {moved})")
         if e["kind"] == "ablage":
             if e["protocol"] and Path(e["protocol"]).exists():
                 msgs += undo(Path(e["protocol"]), ask=ask)
@@ -1203,6 +1214,9 @@ class Session:
                 self.learn_confirmed(d, corrections=getattr(self.settings, "lernen_beim_pruefen", True))
                 if d.values.get("Steuer") == "ja":
                     d.message = self._file_tax_copy(writer, d)
+                if d.copy_dir:
+                    note = self._file_second_copy(writer, d)
+                    d.message = f"{d.message}; {note}" if d.message else note
                 if self.profile.xml_on(self.settings):
                     d.xml = writer.write_metadata(
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
@@ -1251,6 +1265,78 @@ class Session:
         self.checkpoint("Ort des Bezahlt-Stempels")
         d.stamp_pos = position
 
+    def _file_second_copy(self, writer: Writer, d: Doc) -> str:
+        """Kopie am zweiten Ort (zusaetzlich zu Ablage und Steuerordner). Liefert eine Meldung."""
+        folder = Path(d.copy_dir)
+        res = writer.copy_tax(Path(d.path), folder, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
+                              action="kopie", label="Zweiter Ort")
+        if res.path:
+            d.copy_path = res.path
+        if res.status == "Fehler":
+            return res.message
+        remember_copy_dir(str(folder))
+        return f"Kopie: {res.path}" + (" (war schon da)" if res.status != "abgelegt" else "")
+
+    def set_copy_dir(self, i: int, folder: str) -> None:
+        """Zweiten Ort fuer dieses Dokument setzen ('' = keine Kopie); kommt in die Liste der letzten Orte."""
+        d = self.docs[i]
+        folder = (folder or "").strip()
+        if d.filed or d.copy_dir == folder:
+            return
+        self.checkpoint("Zweiter Ort")
+        d.copy_dir = folder
+        if folder:
+            remember_copy_dir(folder)
+
+    # ------------------------------------------------------------ Loeschen
+    def delete_plan(self, i: int) -> tuple[list[Path], list[Path]]:
+        """Was 'Loeschen' entfernen wuerde: (Dateien, behaltene Originale mit weiteren Dokumenten)."""
+        from app.formats import origin_of
+        d = self.docs[i]
+        if d.filed:
+            files = [p for p in (d.path, d.xml, d.tax_path, d.copy_path) if p and Path(p).exists()]
+            return [Path(p) for p in dict.fromkeys(files)], []
+        others = {origin_of(p.pdf) for k, x in enumerate(self.docs) if k != i and not x.filed for p in x.parts}
+        files, kept = [], []
+        for f in dict.fromkeys(origin_of(p.pdf) for p in d.parts):
+            if f in others:
+                kept.append(f)                       # weitere offene Dokumente in derselben Datei
+            elif Path(f).exists():
+                files.append(Path(f))
+        return files, kept
+
+    def delete_doc(self, i: int) -> list[str]:
+        """Dokument aus der Liste und seine Datei(en) entfernen - wiederherstellbar (Papierkorb bzw. '_Geloescht';
+        Rueckgaengig holt Liste und '_Geloescht'-Dateien zurueck).
+
+        Offenes Dokument: das Original im Eingang (nicht, wenn darin noch weitere offene Dokumente stehen).
+        Abgelegtes Dokument: die abgelegte Datei samt XML, Steuerkopie und Kopie am zweiten Ort."""
+        from app.storage.trash import remove
+        d = self.docs[i]
+        files, kept = self.delete_plan(i)
+        self.checkpoint(f"Löschen: {d.label}")
+        entry = self.undo_stack[-1]
+        entry["deleted"] = []
+        msgs = []
+        self.release_files()                         # Vorschau gibt die Dateien frei
+        for f in files:
+            root = (d.root if d.filed and d.root and fscache_under(f, d.root) else None) or f.parent
+            try:
+                self.local.forget(f)
+                how, moved = remove(f, root, remote=self.local._is_remote(f))
+            except Exception as e:
+                msgs.append(f"Nicht gelöscht: {f} ({type(e).__name__}: {e})")
+                continue
+            entry["deleted"].append((f, moved))
+            msgs.append(f"Gelöscht: {f}" + (" (Papierkorb)" if how == "papierkorb" else f" -> {moved}"))
+            if not d.filed:
+                self.forget_file(f)
+        for f in kept:
+            msgs.append(f"Datei bleibt (enthält weitere Dokumente): {f.name} – nur aus der Liste entfernt")
+        del self.docs[i]
+        self.replan()
+        return msgs or [f"Aus der Liste entfernt: {d.label}"]
+
     def stamp_user(self) -> str:
         """Name im Bezahlt-Stempel (Profil, allgemeine Einstellung oder Windows-Benutzer)."""
         return self.profile.stamp_user(self.settings)
@@ -1280,8 +1366,9 @@ class Session:
         pos, user = self.stamp_position(d), self.stamp_user()
         try:
             where = stamp.stamp_file(d.path, date, user, pos)
-            if d.tax_path and Path(d.tax_path).exists():      # Kopie im Steuerordner gleich mit
-                stamp.stamp_file(d.tax_path, date, user, pos)
+            for extra in (d.tax_path, d.copy_path):            # Steuerkopie und zweiter Ort gleich mit
+                if extra and Path(extra).exists():
+                    stamp.stamp_file(extra, date, user, pos)
         except Exception as e:
             return f"Stempel nicht möglich: {type(e).__name__}: {e}"
         d.values["Bezahlt"] = date
@@ -1430,3 +1517,30 @@ def normalize_value(key: str, text: str) -> str:
         k = next((i for i, t in enumerate(toks) if re.search(r"\d", t)), None)
         return " ".join(toks[k:]) if k else text          # 'Rechnung Nr. 4711' -> '4711'
     return text
+
+
+# ---------------------------------------------------------------- zweiter Ort: letzte Ordner
+COPY_HISTORY = 20
+
+
+def copy_history() -> list[str]:
+    """Die letzten Ordner fuer 'zweiter Ort' (neueste zuerst)."""
+    st = Settings.load()
+    return [str(x) for x in (getattr(st, "kopie_verlauf", None) or []) if str(x).strip()][:COPY_HISTORY]
+
+
+def remember_copy_dir(folder: str) -> None:
+    folder = (folder or "").strip()
+    if not folder:
+        return
+    st = Settings.load()
+    key = os.path.normcase(os.path.normpath(folder))
+    old = [x for x in (st.kopie_verlauf or []) if os.path.normcase(os.path.normpath(str(x))) != key]
+    st.kopie_verlauf = ([folder] + old)[:COPY_HISTORY]
+    st.save()
+
+
+def fscache_under(path, root) -> bool:
+    """Liegt path unter root? (ohne Laufwerkszugriff)"""
+    from app import fscache
+    return fscache.norm(path).startswith(fscache.norm(root) + os.sep)

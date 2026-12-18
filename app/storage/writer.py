@@ -239,8 +239,10 @@ class Writer:
         for k in self.searchable:
             self.searchable[k] += r.get(k, 0)
 
-    def copy_tax(self, filed: Path, target_dir: Path, source: Path, pages: str) -> WriteResult:
-        """Abgelegtes Dokument zusaetzlich in den Steuerordner kopieren (protokolliert: Rueckgaengig loescht es).
+    def copy_tax(self, filed: Path, target_dir: Path, source: Path, pages: str, action: str = "steuerkopie",
+                 label: str = "Steuerordner") -> WriteResult:
+        """Abgelegtes Dokument zusaetzlich in den Steuerordner (bzw. an den zweiten Ort: action='kopie')
+        kopieren (protokolliert: Rueckgaengig loescht es).
 
         Liegt dort schon dieselbe Datei (gleicher Inhalt), wird nichts kopiert."""
         try:
@@ -248,7 +250,8 @@ class Writer:
             fsha = _sha(filed)
             same = target_dir / filed.name
             if same.exists() and _sha(same) == fsha:
-                return WriteResult("bereits abgelegt", same, "liegt schon im Steuerordner")
+                return WriteResult("bereits abgelegt", same, f"liegt schon im {label}" if label == "Steuerordner"
+                                   else f"liegt schon am {label}")
             chain = [target_dir, *target_dir.parents]
             created = [d for d in reversed(chain) if not d.exists()]
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -257,8 +260,8 @@ class Writer:
             target = _free_name(target_dir / filed.name)
             shutil.copy2(str(filed), str(target))
         except Exception as e:
-            return WriteResult("Fehler", None, f"Steuerordner: {type(e).__name__}: {e}")
-        self._log("steuerkopie", source, src_sha, pages, target, _sha(target))
+            return WriteResult("Fehler", None, f"{label}: {type(e).__name__}: {e}")
+        self._log(action, source, src_sha, pages, target, _sha(target))
         return WriteResult("abgelegt", target)
 
     def write_metadata(self, pdf: Path, source: Path, pages: str, **kw) -> Path | None:
@@ -435,7 +438,7 @@ def undo(protocol: Path, ask=None) -> list[str]:
     for row in rows:
         if row["Aktion"] == "ordner angelegt":
             folders.append(Path(row["Ziel"]))
-        elif row["Aktion"] in ("abgelegt", "metadaten", "steuerkopie") and pending(row):
+        elif row["Aktion"] in ("abgelegt", "metadaten", "steuerkopie", "kopie") and pending(row):
             t = Path(row["Ziel"])
             if not t.exists():
                 msgs.append(f"fehlt bereits: {t}")

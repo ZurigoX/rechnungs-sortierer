@@ -697,6 +697,25 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.chk_tax, 1)
         tl.addWidget(self.btn_tax_pick)
         form.addRow("Steuer", tax_w)
+        # Zweiter Ort: Kopie beim Ablegen zusaetzlich in einen Ordner (letzte 20 zur Auswahl)
+        self.cb_copy = QComboBox()
+        self.cb_copy.setMinimumContentsLength(20)
+        self.cb_copy.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb_copy.setToolTip("Beim Ablegen zusätzlich eine Kopie in diesen Ordner (geht zusammen mit "
+                                "«Steuerunterlage»).\nDie letzten 20 Ordner stehen zur Auswahl; «Ordner wählen…» "
+                                "für einen neuen. Rückgängig löscht auch die Kopie.")
+        self.cb_copy.activated.connect(self._copy_chosen)
+        self.btn_copy_clear = QToolButton()
+        self.btn_copy_clear.setText("✕")
+        self.btn_copy_clear.setAutoRaise(True)
+        self.btn_copy_clear.setToolTip("Keine Kopie an einen zweiten Ort")
+        self.btn_copy_clear.clicked.connect(lambda: self._set_copy_dir(""))
+        copy_w = QWidget()
+        cl = QHBoxLayout(copy_w)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.addWidget(self.btn_copy_clear)
+        cl.addWidget(self.cb_copy, 1)
+        form.addRow("Zweiter Ort", copy_w)
         # Bezahlt-Stempel
         self.ed_paid = QLineEdit()
         self.ed_paid.setPlaceholderText("jjjj.mm.tt – leer = kein Stempel")
@@ -896,6 +915,9 @@ class MainWindow(QMainWindow):
         sc = QShortcut(QKeySequence("Ctrl+Shift+C"), self.table)
         sc.activated.connect(lambda: self.copy_doc_path())
         self.view.contextRequested.connect(self._view_menu)
+        self.sc_delete = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self.table,
+                                   activated=lambda: self.delete_doc())
+        self.sc_delete.setContext(Qt.ShortcutContext.WidgetShortcut)   # nur in der Liste (nicht beim Tippen)
         QShortcut(QKeySequence("Ctrl+Up"), self.table, activated=lambda: self.move_doc(-1))
         QShortcut(QKeySequence("Ctrl+Down"), self.table, activated=lambda: self.move_doc(+1))
         QShortcut(QKeySequence("Ctrl+Shift+Up"), self.table, activated=lambda: self.move_file(-1))
@@ -963,6 +985,115 @@ class MainWindow(QMainWindow):
         self.say(f"Bezahlt-Stempel {date}: {d.label}" if date else f"Kein Bezahlt-Stempel: {d.label}")
         self._show_target(self.session.docs[row])
         self._update_undo()
+
+    # ------------------------------------------------------------ zweiter Ort
+    NEW_COPY_DIR = "Ordner wählen…"
+
+    def _fill_copy_combo(self, current: str) -> None:
+        from app.session import copy_history
+        cb = self.cb_copy
+        cb.blockSignals(True)
+        cb.clear()
+        cb.addItem("(keine Kopie)", "")
+        items = copy_history()
+        if current and current not in items:
+            items = [current] + items
+        for f in items:
+            cb.addItem(f, f)
+        cb.addItem(self.NEW_COPY_DIR, None)
+        cb.setCurrentIndex(max(0, cb.findData(current)))
+        cb.blockSignals(False)
+        self.btn_copy_clear.setEnabled(bool(current) and cb.isEnabled())
+
+    def _copy_chosen(self, index: int) -> None:
+        data = self.cb_copy.itemData(index)
+        if data is None:                                 # neuen Ordner waehlen
+            from PySide6.QtWidgets import QFileDialog
+            row = self.current()
+            start = (self.session.docs[row].copy_dir if row >= 0 else "") or next(
+                iter(__import__("app.session", fromlist=["copy_history"]).copy_history()), "")
+            data = QFileDialog.getExistingDirectory(self, "Zweiter Ort: Ordner wählen", start)
+            if not data:
+                row = self.current()
+                self._fill_copy_combo(self.session.docs[row].copy_dir if row >= 0 else "")
+                return
+        self._set_copy_dir(str(data))
+
+    def _set_copy_dir(self, folder: str) -> None:
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        self.session.set_copy_dir(row, folder)
+        d = self.session.docs[row]
+        self._fill_copy_combo(d.copy_dir)
+        self._show_target(d)
+        self._update_undo()
+        self.say(f"Zweiter Ort: {folder}" if folder else f"Keine Kopie an einen zweiten Ort: {d.label}")
+
+    # ------------------------------------------------------------ Loeschen
+    def delete_doc(self, row: int | None = None, confirm: bool = True) -> list[str]:
+        """Dokument aus der Liste und seine Datei(en) loeschen (Papierkorb bzw. '_Geloescht'; Strg+Z)."""
+        row = self._row_or_current(row)
+        if row < 0 or (self.thread and self.thread.isRunning()):
+            return []
+        d = self.session.docs[row]
+        files, kept = self.session.delete_plan(row)
+        if confirm:
+            text = f"Dokument {row + 1} «{d.label}» löschen?\n\n"
+            if files:
+                text += "Diese Dateien kommen in den Papierkorb (Netzlaufwerk: in den Ordner _Geloescht):\n" + \
+                    "\n".join(f"  {f}" for f in files[:8]) + ("\n  …" if len(files) > 8 else "") + "\n"
+            if kept:
+                text += "\nBleibt (enthält weitere Dokumente der Liste):\n" + \
+                    "\n".join(f"  {f.name}" for f in kept) + "\n"
+            if not files and not kept:
+                text += "Keine Datei mehr vorhanden – nur aus der Liste entfernen.\n"
+            text += "\nRückgängig (Strg+Z) holt die Liste und Dateien aus _Geloescht zurück."
+            if QMessageBox.question(self, "Dokument löschen", text) != QMessageBox.StandardButton.Yes:
+                return []
+        self._docs.close()                               # Vorschau gibt die Datei frei
+        self.session.release_hooks = [self._docs.close]
+        msgs = self.session.delete_doc(row)
+        self.say("\n".join(msgs))
+        self.model.refresh()
+        self._start = []
+        self.rebuild_preview()
+        if self.session.docs:
+            new = min(row, len(self.session.docs) - 1)
+            self.table.selectRow(new)
+            self.show_doc(new)
+        else:
+            self.show_doc(-1)
+        self._update_undo()
+        self._update_title()
+        self.save_state()
+        return msgs
+
+    # ------------------------------------------------------------ Schliessen
+    def _ask_file_on_close(self) -> bool:
+        """Beim Schliessen: geprüfte, noch nicht abgelegte Dokumente jetzt ablegen? False = nicht schliessen."""
+        if self.thread and self.thread.isRunning():
+            return True
+        n = sum(1 for d in self.session.docs if d.checked and not d.filed)
+        if not n:
+            return True
+        B = QMessageBox.StandardButton
+        ans = QMessageBox.question(
+            self, "Ablegen vor dem Schliessen",
+            f"{n} geprüfte Dokument(e) sind noch nicht abgelegt.\n\nJetzt ablegen?\n"
+            "(Nein: bleiben in der Liste und werden beim nächsten Start wieder angezeigt.)",
+            B.Yes | B.No | B.Cancel, B.Yes)
+        if ans == B.Cancel:
+            return False
+        if ans == B.Yes:
+            self.file_checked()
+            failed = [d for d in self.session.docs if d.checked and not d.filed]
+            if failed:
+                return QMessageBox.question(
+                    self, "Ablegen vor dem Schliessen",
+                    f"{len(failed)} Dokument(e) konnten nicht abgelegt werden (siehe Log). Trotzdem schliessen?"
+                ) == B.Yes
+        return True
 
     def _paid_calendar(self) -> None:
         """Kalender unter dem Knopf; ein Klick auf einen Tag uebernimmt ihn."""
@@ -2254,6 +2385,8 @@ class MainWindow(QMainWindow):
             w.setEnabled(not d.filed)
         self._show_paid_pos(d)
         self._show_paid_hint(d)
+        self.cb_copy.setEnabled(not d.filed)
+        self._fill_copy_combo(d.copy_dir)
         self._apply_tips(row)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
@@ -2355,6 +2488,12 @@ class MainWindow(QMainWindow):
                        "<span style='color:#b36b00'>+ Steuerordner fehlt im Profil (Listen › Empfänger und "
                        "Profile)</span>")
             self.lbl_target.setText(self.lbl_target.text() + "<br>" + tax)
+        if d.copy_dir or d.copy_path:
+            if d.filed and d.copy_path:
+                extra = f"Zweiter Ort: {d.copy_path}"
+            else:
+                extra = f"+ Zweiter Ort: {d.copy_dir}\\{d.target.filename if d.target else ''}"
+            self.lbl_target.setText(self.lbl_target.text() + "<br>" + extra)
         info = []
         if d.unsure():
             info.append("Gelb = bitte prüfen.")
@@ -2598,6 +2737,9 @@ class MainWindow(QMainWindow):
                   m.addAction("Im Ordner zeigen", lambda: self.show_doc_in_folder(row)),
                   m.addAction("Pfad kopieren  (Strg+Umschalt+C)", lambda: self.copy_doc_path(row))):
             a.setEnabled(bool(files))
+        m.addSeparator()
+        a = m.addAction("Dokument löschen…  (Entf)", lambda: self.delete_doc(row))
+        a.setEnabled(not (self.thread and self.thread.isRunning()))
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------ Datei ausserhalb der App
@@ -3355,6 +3497,11 @@ class MainWindow(QMainWindow):
             self.move(x, y)
 
     def closeEvent(self, e) -> None:
+        if not getattr(self, "_closing_asked", False):
+            if not self._ask_file_on_close():
+                e.ignore()
+                return
+            self._closing_asked = True
         self.save_layout()
         if self.thread and self.thread.isRunning():
             self.thread.stop = True

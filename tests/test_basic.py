@@ -2978,6 +2978,7 @@ def test_list_saved_and_restored_without_rereading(tmp_path, monkeypatch):
     s.move(2, 0)                                              # eigene Reihenfolge
     s.docs[1].tables[(s.docs[1].parts[0].pdf, 1)] = Table((10, 20, 300, 400), [100.0], ["A", "B"], [["1", "2"]])
     order = [d.label for d in s.docs]
+    w._closing_asked = True                                   # ohne Ablegen-Rueckfrage (eigener Test)
     w.close()                                                 # speichert
     assert (Settings.load().path().parent / "sitzungen" / "P.json").exists()
     # neue Datei kommt dazu, eine verschwindet
@@ -6092,4 +6093,128 @@ def test_gui_paid_calendar_pick_position_hint_dialog(tmp_path, monkeypatch):
     w.session.set_checked(row, True)
     w.session.file(indices=[row], archive=False)
     assert "gesetzt" in w.stamp_filed(row, "2027.01.02", "oben rechts")
+    w.close()
+
+
+def test_delete_doc_from_list_and_disk_with_undo(tmp_path, monkeypatch):
+    from app.session import Session
+    from app.storage import trash
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 9.00\n")
+    make_pdf(src / "Sammel.pdf", [sbb.format("2026-101"), sbb.format("2026-102")])
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    labels = [d.label for d in s.docs]
+    # offenes Dokument: Original wandert nach _Geloescht (Linux/Netz: kein Papierkorb), Liste ohne Eintrag
+    i = labels.index("Scan 2.pdf S.1")
+    files, kept = s.delete_plan(i)
+    assert files == [src / "Scan 2.pdf"] and kept == []
+    msgs = s.delete_doc(i)
+    assert not (src / "Scan 2.pdf").exists() and "Scan 2.pdf S.1" not in [d.label for d in s.docs]
+    moved = list((src / trash.FOLDER).rglob("Scan 2.pdf"))
+    assert len(moved) == 1 and "Gelöscht" in msgs[0]
+    assert src / "Scan 2.pdf" not in s.collect(src)                         # _Geloescht wird nicht eingelesen
+    s.undo()                                                                 # zurueck: Liste und Datei
+    assert (src / "Scan 2.pdf").exists() and "Scan 2.pdf S.1" in [d.label for d in s.docs]
+    # Datei mit zwei Dokumenten: erstes loeschen -> Datei bleibt; zweites dann -> Datei weg
+    k = [d.label for d in s.docs].index("Sammel.pdf S.1")
+    assert s.delete_plan(k) == ([], [src / "Sammel.pdf"])
+    assert "Datei bleibt" in s.delete_doc(k)[0] and (src / "Sammel.pdf").exists()
+    k = [d.label for d in s.docs].index("Sammel.pdf S.2")
+    s.delete_doc(k)
+    assert not (src / "Sammel.pdf").exists()
+    # abgelegtes Dokument: abgelegte Datei (in der Ablage nach _Geloescht)
+    j = [d.label for d in s.docs].index("Scan 10.pdf S.1")
+    s.set_checked(j, True)
+    s.file(indices=[j], archive=False)
+    filed = s.docs[j].path
+    assert s.delete_plan(j)[0] == [filed]
+    s.delete_doc(j)
+    assert not filed.exists() and list((abl / trash.FOLDER).rglob(filed.name))
+    assert (src / "Scan 10.pdf").exists()                                    # Original bleibt
+
+
+def test_second_location_copy_history_and_tax(tmp_path, monkeypatch):
+    import pymupdf
+    from app import session as sess
+    from app.pdf import stamp
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    second = tmp_path / "Zweiter Ort" / "Buchhaltung"
+    s.set_copy_dir(1, str(second))
+    assert sess.copy_history() == [str(second)]
+    for n in range(25):                                                       # nur die letzten 20
+        sess.remember_copy_dir(str(tmp_path / f"o{n}"))
+    sess.remember_copy_dir(str(second))
+    hist = sess.copy_history()
+    assert len(hist) == 20 and hist[0] == str(second) and hist.count(str(second)) == 1
+    s.undo()
+    assert s.docs[1].copy_dir == ""
+    s.set_copy_dir(1, str(second))
+    s.set_value(1, "Steuer", "ja")                                            # zusammen mit Steuer
+    s.set_value(1, "Bezahlt", "2026.12.24")
+    s.set_checked(1, True)
+    s.file(indices=[1], archive=False)
+    d = s.docs[1]
+    assert d.copy_path == second / d.path.name and d.copy_path.exists()
+    assert "Kopie:" in d.message and "Steuer" in d.message                    # Steuer: hier ohne Steuerordner
+    with pymupdf.open(str(d.copy_path)) as doc:
+        assert stamp.read(doc) == "2026.12.24"                                # Kopie der gestempelten Datei
+    name = d.path.name
+    s.undo_last()                                                             # Ablegen rueckgaengig: Kopie weg
+    assert not (second / name).exists() and not s.docs[1].filed
+    s.set_checked(1, True)
+    s.file(indices=[1], archive=False)
+    s.stamp_filed(1, "2027.01.05")
+    with pymupdf.open(str(s.docs[1].copy_path)) as doc:
+        assert stamp.read(doc) == "2027.01.05"                                # nachtraeglich mitgestempelt
+
+
+def test_gui_second_location_delete_and_close_prompt(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    answers = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answers.pop(0))
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    # zweiter Ort: neuen Ordner waehlen, dann steht er in der Auswahl
+    folder = tmp_path / "Kopie"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(folder))
+    w._copy_chosen(w.cb_copy.findText(w.NEW_COPY_DIR))
+    assert w.session.docs[1].copy_dir == str(folder) and w.cb_copy.currentData() == str(folder)
+    assert "Zweiter Ort" in w.lbl_target.text()
+    w.table.selectRow(0)
+    w.show_doc(0)
+    assert w.cb_copy.findData(str(folder)) > 0 and w.cb_copy.currentData() == ""
+    # loeschen mit Rueckfrage: Nein -> nichts; Ja -> weg
+    n = len(w.session.docs)
+    answers[:] = [QMessageBox.StandardButton.No]
+    assert w.delete_doc(0) == [] and len(w.session.docs) == n
+    answers[:] = [QMessageBox.StandardButton.Yes]
+    assert w.delete_doc(0) and len(w.session.docs) == n - 1
+    # Schliessen: geprueftes Dokument -> Abbrechen bleibt offen, Ja legt ab
+    w.session.set_checked(0, True)
+    answers[:] = [QMessageBox.StandardButton.Cancel]
+    assert w._ask_file_on_close() is False
+    answers[:] = [QMessageBox.StandardButton.Yes]
+    assert w._ask_file_on_close() is True and w.session.docs[0].filed
+    w._closing_asked = True
+    w.close()
+
+
+def test_delete_key_only_in_list():
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    assert w.sc_delete.context() == Qt.ShortcutContext.WidgetShortcut and w.sc_delete.parent() is w.table
+    w._closing_asked = True
     w.close()
