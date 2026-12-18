@@ -40,8 +40,22 @@ def version() -> str:
 
 
 def run(cmd: list[str]) -> None:
+    """Fuehrt einen Schritt aus und reicht seine Ausgabe weiter. Schlaegt er fehl, steht am Schluss die
+    eigentliche Fehlermeldung des Werkzeugs (z. B. ISCC: Zeile und Grund) statt eines Python-Tracebacks."""
     print(">", " ".join(str(c) for c in cmd), flush=True)
-    subprocess.run(cmd, check=True, cwd=ROOT)
+    tail: list[str] = []
+    proc = subprocess.Popen([str(c) for c in cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+        if line.strip():
+            tail = (tail + [line.rstrip()])[-40:]
+    rc = proc.wait()
+    if rc:
+        name = Path(str(cmd[0])).name
+        hits = [ln for ln in tail if any(w in ln for w in ("Error", "Fehler", "error", "Line ", "Zeile "))]
+        detail = "\n".join((hits or tail)[-12:])
+        raise SystemExit(f"FEHLER: {name} ist mit Code {rc} abgebrochen.\n{detail}")
 
 
 # ---------------------------------------------------------------- Rueckmeldung (die App zeigt das an)

@@ -6828,6 +6828,7 @@ def test_setup_is_one_file_with_data_models_beside_or_from_internet(tmp_path, mo
     monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
     _fake_ollama_models(tmp_path / "models")
     monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    import sys
     bauen = _bauen_module(monkeypatch, tmp_path)
     calls = []
 
@@ -6947,6 +6948,7 @@ def test_zip_package_with_models_written_directly_to_target_with_feedback(tmp_pa
     monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
     _fake_ollama_models(tmp_path / "models")
     monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    import sys
     bauen = _bauen_module(monkeypatch, tmp_path)
     ziel = tmp_path / "USB"
     assert bauen.main(["pyinstaller", "--modelle", "qwen3.5:9b", "--ziel", str(ziel)]) == 0
@@ -7197,3 +7199,90 @@ def test_missing_inbox_and_everything_never_crash(tmp_path, monkeypatch):
     assert errors == [], errors
     w._closing_asked = True
     w.close()
+
+
+def _pascal_problems(code: str) -> list[str]:
+    """Kleiner Pascal-Scanner fuer den [Code]-Teil von setup.iss: findet Kommentare, die zu frueh enden
+    ('{ ... {app} ... }'), offene Kommentare/Strings und begin/end, die nicht aufgehen."""
+    import re
+    probs, i, depth, line = [], 0, 0, 1
+    words = []
+    while i < len(code):
+        ch = code[i]
+        if ch == "\n":
+            line += 1
+        if code.startswith("//", i):
+            j = code.find("\n", i)
+            i = len(code) if j < 0 else j
+            continue
+        if ch == "{":
+            j = code.find("}", i)
+            if j < 0:
+                probs.append(f"Zeile {line}: Kommentar {{ ohne }}")
+                break
+            if "{" in code[i + 1:j]:
+                probs.append(f"Zeile {line}: '{{' im {{...}}-Kommentar - der Kommentar endet zu frueh")
+            line += code[i:j].count("\n")
+            i = j + 1
+            continue
+        if code.startswith("(*", i):
+            j = code.find("*)", i)
+            if j < 0:
+                probs.append(f"Zeile {line}: Kommentar (* ohne *)")
+                break
+            line += code[i:j].count("\n")
+            i = j + 2
+            continue
+        if ch == "'":
+            j = code.find("'", i + 1)
+            if j < 0 or "\n" in code[i:j]:
+                probs.append(f"Zeile {line}: String ohne Ende")
+                break
+            i = j + 1
+            continue
+        m = re.match(r"[A-Za-z_]\w*", code[i:])
+        if m:
+            w = m.group().lower()
+            if w in ("begin", "case", "try"):
+                depth += 1
+            elif w == "end":
+                depth -= 1
+                if depth < 0:
+                    probs.append(f"Zeile {line}: 'end' ohne 'begin'")
+                    depth = 0
+            words.append(w)
+            i += len(m.group())
+            continue
+        i += 1
+    if depth:
+        probs.append(f"begin/end gehen nicht auf ({depth} offen)")
+    return probs
+
+
+def test_setup_iss_pascal_code_is_well_formed():
+    raw = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "setup.iss braucht UTF-8 mit BOM, sonst zeigt Inno Setup Umlaute falsch"
+    iss = raw.decode("utf-8-sig")
+    code = iss.split("[Code]", 1)[1]
+    assert _pascal_problems(code) == []
+    # der Fehler aus 0.9.37: Konstante in einem {...}-Kommentar
+    assert _pascal_problems("begin\n  { mitgeliefert ({app}\\tesseract) }\nend;")
+    assert _pascal_problems("begin\n  // mitgeliefert ({app}\\tesseract)\nend;") == []
+    # jede {code:Name}-Funktion und jede Check:-Funktion gibt es auch
+    import re
+    for name in set(re.findall(r"\{code:(\w+)\}", iss)) | set(re.findall(r"Check:\s*(\w+)", iss)):
+        assert re.search(rf"function\s+{name}\s*\(", code), name
+    # Praeprozessor: #ifdef/#ifndef und #endif gehen auf
+    assert len(re.findall(r"^\s*#if", iss, re.M)) == len(re.findall(r"^\s*#endif", iss, re.M))
+
+
+def test_bauen_run_shows_tool_error_instead_of_traceback(capsys, monkeypatch, tmp_path):
+    import sys
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    script = "import sys; print('Compiling [Code] section'); print('Error on line 171 in setup.iss: Column 3: Unknown identifier'); sys.exit(2)"
+    with pytest.raises(SystemExit) as e:
+        bauen.run([sys.executable, "-c", script])
+    msg = str(e.value)
+    assert "Code 2" in msg and "line 171" in msg and "Traceback" not in msg
+    assert "Compiling" in capsys.readouterr().out          # Ausgabe wird weitergereicht (Fortschritt)
+    bauen.run([sys.executable, "-c", "print('ok')"])        # Erfolg: kein Fehler

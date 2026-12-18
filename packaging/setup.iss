@@ -1,4 +1,4 @@
-; Inno-Setup-Skript fuer das fertige Programm (PyInstaller- oder Nuitka-Ordner)
+﻿; Inno-Setup-Skript fuer das fertige Programm (PyInstaller- oder Nuitka-Ordner)
 ; Aufruf (macht bauen.py):  ISCC /DSourceDir=... /DAppVersion=0.9.3 /DVariant=pyinstaller /DOutDir=... setup.iss
 ; Installiert ohne Administratorrechte nach %LOCALAPPDATA%\Programs\Rechnungs-Sortierer.
 ; Benutzerdaten: in die Setup.exe eingebettet (/DDataZip=...) oder als rechnungs-sortierer-daten_*.zip daneben.
@@ -91,7 +91,7 @@ begin
   Result := '';
   if FileExists(ExpandConstant('{tmp}\rechnungs-sortierer-daten.zip')) then
   begin
-    Result := ExpandConstant('{tmp}\rechnungs-sortierer-daten.zip');   { in die Setup.exe eingebettet }
+    Result := ExpandConstant('{tmp}\rechnungs-sortierer-daten.zip');   // in die Setup.exe eingebettet
     exit;
   end;
   if FindFirst(ExpandConstant('{src}\rechnungs-sortierer-daten*.zip'), R) then
@@ -135,14 +135,14 @@ end;
 
 function NeedOllama(): Boolean;
 begin
-  { Ollama fehlt (weder Standard-Installation noch im PATH) -> Installation anbieten }
+  // Ollama fehlt (weder Standard-Installation noch im PATH) -> Installation anbieten
   Result := (not FileExists(ExpandConstant('{localappdata}\Programs\Ollama\ollama.exe'))) and
             (FileSearch('ollama.exe', GetEnv('PATH')) = '');
 end;
 
 function NeedTesseract(): Boolean;
 begin
-  { Texterkennung wird normalerweise mitgeliefert ({app}\tesseract); sonst eine Installation suchen }
+  // Texterkennung wird normalerweise mitgeliefert (Unterordner tesseract); sonst eine Installation suchen
   Result := (not FileExists(ExpandConstant('{app}\tesseract\tesseract.exe'))) and
             (not FileExists(ExpandConstant('{commonpf64}\Tesseract-OCR\tesseract.exe'))) and
             (not FileExists(ExpandConstant('{commonpf32}\Tesseract-OCR\tesseract.exe'))) and
@@ -151,7 +151,7 @@ end;
 
 function CanPullModels(): Boolean;
 begin
-  { Modelle liegen nicht als Datei daneben -> aus dem Internet laden anbieten }
+  // Modelle liegen nicht als Datei daneben -> aus dem Internet laden anbieten
   Result := (not HasModelZip()) and FileExists(ExpandConstant('{app}\ki-modelle.txt'));
 end;
 

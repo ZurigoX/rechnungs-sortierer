@@ -2177,7 +2177,9 @@ class MainWindow(QMainWindow):
             box.show()
             self._build_box = box
         else:
-            tail = "\n".join(self._build_out[-8:])
+            out = self._build_out
+            idx = [i for i, ln in enumerate(out) if ln.startswith("FEHLER:")]
+            tail = "\n".join(out[idx[-1]:][:16] if idx else out[-8:])   # Meldung des Werkzeugs, nicht der Traceback
             self.say(f"Bauen fehlgeschlagen (Code {code}).")
             self.warn("Programm bauen", f"Bauen fehlgeschlagen (Code {code}).\n\n{tail}")
 
