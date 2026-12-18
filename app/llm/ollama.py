@@ -19,6 +19,8 @@ from pathlib import Path
 from app.recognition.service import Position, ServiceGuess
 from app.settings import Settings
 
+from app import debuglog
+
 MAX_TEXT = 3000
 MAX_CONF = 0.6
 
@@ -233,66 +235,67 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
     layout: Seitenaufbau (Zeilen mit Lage und Schriftgroesse), damit die KI Ueberschriften erkennt.
     Wirft OllamaUnavailable, wenn Ollama fehlt.
     """
-    settings = settings or Settings.load()
-    cats = list(categories) + ["Sonstiges"]
-    types = list(dict.fromkeys(list(doctypes or ["Rechnung"]) + ["Sonstiges"]))
-    vision = bool(images) and bool(getattr(settings, "ollama_vision_model", ""))
-    model = settings.ollama_vision_model if vision else settings.ollama_model
-    user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision,
-                                                            layout, recipients)}
-    if vision:
-        user["images"] = list(images)
-    payload = {
-        "model": model,
-        "stream": False,
-        "format": _schema(cats, types),
-        "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
-        "messages": [{"role": "system", "content": SYSTEM}, user],
-    }
-    url = settings.ollama_url.rstrip("/") + "/api/chat"
-    global last_problem
-    last_problem = ""
-    try:
-        data = _chat(url, payload, settings.ollama_timeout)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
-                                    f"(installieren: ollama pull {model})") from e
-        detail = _http_detail(e)
-        if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
-            payload["format"] = "json"
-            try:
-                data = _chat(url, payload, settings.ollama_timeout)
-            except urllib.error.HTTPError as e2:
-                last_problem = f"Ollama-Fehler {e2.code}: {_http_detail(e2)} (vorher: {detail})"
+    with debuglog.timed('KI-Anfrage', bilder=len(images or [])):
+        settings = settings or Settings.load()
+        cats = list(categories) + ["Sonstiges"]
+        types = list(dict.fromkeys(list(doctypes or ["Rechnung"]) + ["Sonstiges"]))
+        vision = bool(images) and bool(getattr(settings, "ollama_vision_model", ""))
+        model = settings.ollama_vision_model if vision else settings.ollama_model
+        user = {"role": "user", "content": build_prompt(text, cats, types, positions, known, examples, vision,
+                                                                layout, recipients)}
+        if vision:
+            user["images"] = list(images)
+        payload = {
+            "model": model,
+            "stream": False,
+            "format": _schema(cats, types),
+            "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
+            "messages": [{"role": "system", "content": SYSTEM}, user],
+        }
+        url = settings.ollama_url.rstrip("/") + "/api/chat"
+        global last_problem
+        last_problem = ""
+        try:
+            data = _chat(url, payload, settings.ollama_timeout)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
+                                        f"(installieren: ollama pull {model})") from e
+            detail = _http_detail(e)
+            if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
+                payload["format"] = "json"
+                try:
+                    data = _chat(url, payload, settings.ollama_timeout)
+                except urllib.error.HTTPError as e2:
+                    last_problem = f"Ollama-Fehler {e2.code}: {_http_detail(e2)} (vorher: {detail})"
+                    return None
+                except (urllib.error.URLError, OSError, ValueError) as e2:
+                    last_problem = f"{type(e2).__name__}: {e2}"
+                    return None
+            else:
+                last_problem = f"Ollama-Fehler {e.code} ({model}): {detail}"
                 return None
-            except (urllib.error.URLError, OSError, ValueError) as e2:
-                last_problem = f"{type(e2).__name__}: {e2}"
+        except (urllib.error.URLError, ConnectionError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
                 return None
-        else:
-            last_problem = f"Ollama-Fehler {e.code} ({model}): {detail}"
-            return None
-    except (urllib.error.URLError, ConnectionError) as e:
-        if isinstance(getattr(e, "reason", None), TimeoutError):
+            raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url} "
+                                    f"(laeuft die Ollama-App?)") from e
+        except TimeoutError:
             last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
             return None
-        raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url} "
-                                f"(laeuft die Ollama-App?)") from e
-    except TimeoutError:
-        last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
-        return None
-    except (OSError, ValueError) as e:
-        last_problem = f"{type(e).__name__}: {e}"
-        return None
-    g = parse_answer(data, cats, types, recipients)
-    if g:
-        g.via_image = vision
-    else:
-        msg = (data or {}).get("message") or {}
-        raw = (msg.get("content") or "").strip() or (msg.get("thinking") or "").strip()
-        last_problem = ("Antwort ist kein lesbares JSON: " + raw[:200].replace("\n", " ")) if raw \
-            else f"leere Antwort von {model}" + (f" ({data.get('done_reason')})" if data.get("done_reason") else "")
-    return g
+        except (OSError, ValueError) as e:
+            last_problem = f"{type(e).__name__}: {e}"
+            return None
+        g = parse_answer(data, cats, types, recipients)
+        if g:
+            g.via_image = vision
+        else:
+            msg = (data or {}).get("message") or {}
+            raw = (msg.get("content") or "").strip() or (msg.get("thinking") or "").strip()
+            last_problem = ("Antwort ist kein lesbares JSON: " + raw[:200].replace("\n", " ")) if raw \
+                else f"leere Antwort von {model}" + (f" ({data.get('done_reason')})" if data.get("done_reason") else "")
+        return g
 
 
 LOGO_PROMPT = ("Das Bild zeigt einen Ausschnitt eines Briefes oder einer Rechnung (meist ein Firmenlogo). "

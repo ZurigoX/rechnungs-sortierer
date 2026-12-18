@@ -15,8 +15,13 @@ APP_NAME = "rechnungs-sortierer"
 DEFAULT_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 
+_DATA_DIRS: set[str] = set()
+
+
 def data_dir() -> Path:
-    """Datenverzeichnis (Datenbank, Einstellungen, eigener tessdata-Ordner)."""
+    """Datenverzeichnis (Datenbank, Einstellungen, eigener tessdata-Ordner).
+
+    Wird sehr oft gebraucht: angelegt wird es nur beim ersten Mal (je Pfad), nicht bei jedem Aufruf."""
     override = os.environ.get("RS_DATA_DIR")
     if override:
         base = Path(override)
@@ -24,7 +29,10 @@ def data_dir() -> Path:
         base = Path(os.environ["APPDATA"]) / APP_NAME
     else:
         base = Path.home() / f".{APP_NAME}"
-    base.mkdir(parents=True, exist_ok=True)
+    key = str(base)
+    if key not in _DATA_DIRS or not base.is_dir():
+        base.mkdir(parents=True, exist_ok=True)
+        _DATA_DIRS.add(key)
     return base
 
 
@@ -80,6 +88,7 @@ class Settings:
     # Bildmodell: liest Seitenbilder und Logos (auch ohne Text im Dokument), z. B. qwen2.5vl:7b,
     # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
     ollama_vision_model: str = ""
+    debug_protokoll: bool = False  # Debug-Protokoll (debug.log) aufzeichnen
     lernen_beim_pruefen: bool = True  # beim Abhaken (Geprueft) lernen: Korrekturen, Logo, KI-Beispiel
     ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides

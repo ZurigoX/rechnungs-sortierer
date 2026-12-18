@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+import os
 from pathlib import Path
 
 from app.pdf.reader import PdfProblem, read_pdf
@@ -60,7 +61,7 @@ def _excel_text(value) -> str:
 
 def _file_cells(pdf: Path) -> dict:
     """Pfad und Excel-Link. HYPERLINK mit nur einem Argument: unabhaengig vom Listentrennzeichen."""
-    path = str(pdf.resolve())
+    path = os.path.abspath(str(pdf))
     return {"Datei": pdf.name, "Pfad": path, "Link": f'=HYPERLINK("{path}")'}
 
 
@@ -93,13 +94,13 @@ def skip_filed(files: list[Path], base: Path, roots: list[Path]) -> tuple[list[P
     Eingang immer leer. Liefert (behalten, uebersprungen, beteiligte Ordner).
     """
     try:
-        b = Path(base if base.is_dir() else base.parent).resolve()
+        b = Path(os.path.abspath(base if base.is_dir() else base.parent))
     except OSError:
         return list(files), [], []
     below = []
     for rt in roots:
         try:
-            r = Path(rt).resolve()
+            r = Path(os.path.abspath(rt))
         except OSError:
             continue
         if b in r.parents and r not in below:              # Ordner liegt im Eingang
@@ -109,7 +110,7 @@ def skip_filed(files: list[Path], base: Path, roots: list[Path]) -> tuple[list[P
     keep, skipped, hit = [], [], []
     for f in files:
         try:
-            parents = Path(f).resolve().parents
+            parents = Path(os.path.abspath(f)).parents
         except OSError:
             keep.append(f)
             continue
@@ -1072,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
     writer = None
     archive_root = None
     if args.ablegen:
-        roots = [Path(x).resolve() for x in router.roots()]
+        roots = [Path(os.path.abspath(x)) for x in router.roots()]
         if not first_root:
             print("FEHLER: --ablegen braucht eine Ablage (--ablage PFAD, --einstellen ablage=... "
                   "oder Empfaenger mit ablage=... im Profil)")
@@ -1091,7 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
             archive_root = args.archiv or (Path(profile.archiv) if profile.archiv else None) \
                 or ((args.pfad if args.pfad.is_dir() else args.pfad.parent) / "_Archiv")
             archive_root = Path(archive_root)
-            ar = archive_root.resolve()
+            ar = Path(os.path.abspath(archive_root))
             if any(rt == ar or rt in ar.parents for rt in roots):
                 print("FEHLER: Das Archiv darf nicht in einer Ablage liegen.")
                 return 2

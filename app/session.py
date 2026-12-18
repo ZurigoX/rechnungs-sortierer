@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import itertools
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +27,8 @@ from app.storage.folders import load_supplier_settings, remember_alias, supplier
 from app.storage.metadata import row_values
 from app.storage.naming import Target, build_values, make_target, supplier_folder_name
 from app.storage.writer import Writer, undo
+
+from app import debuglog
 
 FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum", "Leistungsdatum",
           "Betrag", "Waehrung"]
@@ -111,6 +114,11 @@ def _iso(display: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
 
 
+def row_ready(d) -> bool:
+    """Ist das Erkennungs-Ergebnis da (ohne es jetzt zu berechnen)?"""
+    return not isinstance(d.row, LazyRow) or d.row.loaded
+
+
 class LazyRow(dict):
     """Erkennungs-Ergebnis, das erst bei Bedarf berechnet wird (wiederhergestellte Liste: schneller Start).
 
@@ -120,14 +128,24 @@ class LazyRow(dict):
     def __init__(self, loader):
         super().__init__()
         self._loader, self._loaded = loader, False
+        self._lock = threading.Lock()
+
+    @property
+    def loaded(self) -> bool:
+        return self._loaded
 
     def _load(self) -> None:
-        if not self._loaded:
-            self._loaded = True
+        """Berechnen (einmal; auch aus einem Hintergrund-Thread - die Oberflaeche wartet nicht darauf)."""
+        if self._loaded:
+            return
+        with self._lock:
+            if self._loaded:
+                return
             try:
                 super().update(self._loader())
             except Exception:                       # z. B. Datei inzwischen weg: ohne Vorschlaege weiter
                 pass
+            self._loaded = True
 
     def __getitem__(self, k):
         self._load()
@@ -253,13 +271,16 @@ class Session:
         return done
 
     def collect(self, path: str | Path, recursive: bool = False) -> list[Path]:
-        path = Path(path)
-        self.input_dir = path if path.is_dir() else path.parent
-        pdfs, skipped, hit = cli.skip_filed(cli.collect_pdfs(path, recursive), path, self.router.roots())
-        self.collect_note = cli.describe_empty(self.input_dir, skipped, hit) if not pdfs else (
-            f"{len(skipped)} Datei(en) übersprungen (liegen in Ablage/Unbekannt: "
-            f"{', '.join(str(r) for r in hit)})" if skipped else "")
-        return sorted(pdfs, key=natural_key)
+        with debuglog.timed('Eingang lesen', pfad=path):
+            from app import fscache
+            fscache.forget()                         # neuer Durchgang: aktuelle Dateiangaben
+            path = Path(path)
+            self.input_dir = path if path.is_dir() else path.parent
+            pdfs, skipped, hit = cli.skip_filed(cli.collect_pdfs(path, recursive), path, self.router.roots())
+            self.collect_note = cli.describe_empty(self.input_dir, skipped, hit) if not pdfs else (
+                f"{len(skipped)} Datei(en) übersprungen (liegen in Ablage/Unbekannt: "
+                f"{', '.join(str(r) for r in hit)})" if skipped else "")
+            return sorted(pdfs, key=natural_key)
 
     # ------------------------------------------------------------ Erkennen
     def doc_files(self, i: int) -> list[Path]:
@@ -478,19 +499,20 @@ class Session:
 
     def read_pages(self, pdf: Path, progress=None) -> list[PageContent]:
         """Seiten lesen - aus dem Seiten-Zwischenspeicher, wenn die Datei schon einmal gelesen wurde."""
-        from app.pdf import pagecache
-        pages = pagecache.load_pages(pdf, self.settings, self.use_ocr)
-        if pages is not None:
-            if progress:
-                progress(len(pages), len(pages))
+        with debuglog.timed('Seiten lesen', datei=Path(pdf).name):
+            from app.pdf import pagecache
+            pages = pagecache.load_pages(pdf, self.settings, self.use_ocr)
+            if pages is not None:
+                if progress:
+                    progress(len(pages), len(pages))
+                return pages
+            pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
+            pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
+            for p in pages:                                   # Scan: Lage der Woerter gleich mit (keine 2. Erkennung)
+                if p.words is not None:
+                    self._words[(pdf, p.number)] = p.words
+                    pagecache.save_words(pdf, p.number, self.settings, self.use_ocr, p.words)
             return pages
-        pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
-        pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
-        for p in pages:                                   # Scan: Lage der Woerter gleich mit (keine 2. Erkennung)
-            if p.words is not None:
-                self._words[(pdf, p.number)] = p.words
-                pagecache.save_words(pdf, p.number, self.settings, self.use_ocr, p.words)
-        return pages
 
     def add(self, docs: list[Doc]) -> None:
         self.docs.extend(docs)
@@ -525,9 +547,10 @@ class Session:
 
     def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True, layout=None,
                  logos=None, page_image=None) -> dict:
-        return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
-                                   self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
-                                   self.router, planned=False, layout=layout, logos=logos, page_image=page_image)
+        with debuglog.timed('Dokument erkennen', seiten=f'{seg.page_from}-{seg.page_to}'):
+            return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
+                                       self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
+                                       self.router, planned=False, layout=layout, logos=logos, page_image=page_image)
 
     def page_image(self, pdf: Path, no: int) -> str:
         from app.llm.ollama import page_image
@@ -573,40 +596,41 @@ class Session:
         Abgelegte Dokumente werden nicht gespeichert; ihre Dateien gelten aber als bekannt und werden beim
         naechsten Oeffnen nicht noch einmal erkannt.
         """
-        import json
-        from dataclasses import asdict
-        from datetime import datetime
-        from app.pdf.pagecache import file_stamp
-        from app.pdf.tables import Table
-        files = {}
-        for pdf in self.known_files():
-            stamp = file_stamp(pdf)
-            if stamp:
-                files[str(pdf)] = list(stamp)
-        docs = []
-        for d in self.docs:
-            if d.filed or any(str(p.pdf) not in files for p in d.parts):
-                continue
-            docs.append({
-                "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
-                "values": d.values, "detected": d.detected, "confidence": d.confidence,
-                "checked": d.checked,
-                "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
-                           for t in ([v] if isinstance(v, Table) else (v or []))]
-                + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
-            })
-        data = {"version": self.STATE_VERSION, "profil": self.profile.name,
-                "eingang": str(self.input_dir) if self.input_dir else "",
-                "gespeichert": datetime.now().isoformat(timespec="seconds"), "dateien": files, "dokumente": docs}
-        p = self.state_path()
-        try:
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            import os
-            os.replace(tmp, p)
-        except OSError:
-            return None
-        return p
+        with debuglog.timed('Liste speichern (Datei)'):
+            import json
+            from dataclasses import asdict
+            from datetime import datetime
+            from app.pdf.pagecache import file_stamp
+            from app.pdf.tables import Table
+            files = {}
+            for pdf in self.known_files():
+                stamp = file_stamp(pdf)
+                if stamp:
+                    files[str(pdf)] = list(stamp)
+            docs = []
+            for d in self.docs:
+                if d.filed or any(str(p.pdf) not in files for p in d.parts):
+                    continue
+                docs.append({
+                    "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
+                    "values": d.values, "detected": d.detected, "confidence": d.confidence,
+                    "checked": d.checked,
+                    "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
+                               for t in ([v] if isinstance(v, Table) else (v or []))]
+                    + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
+                })
+            data = {"version": self.STATE_VERSION, "profil": self.profile.name,
+                    "eingang": str(self.input_dir) if self.input_dir else "",
+                    "gespeichert": datetime.now().isoformat(timespec="seconds"), "dateien": files, "dokumente": docs}
+            p = self.state_path()
+            try:
+                tmp = p.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                import os
+                os.replace(tmp, p)
+            except OSError:
+                return None
+            return p
 
     def restore_state(self) -> list[Path] | None:
         """Gespeicherte Liste dieses Profils laden.
@@ -615,62 +639,66 @@ class Session:
         alles erkennen. Sonst die Dateien, die noch erkannt werden muessen: neu im Eingang oder seither
         geaendert. Dokumente, deren Datei fehlt oder geaendert wurde, fallen weg.
         """
-        import json
-        from app.pdf.pagecache import file_stamp
-        from app.pdf.tables import Table
-        p = self.state_path()
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if data.get("version") != self.STATE_VERSION or not self.input_dir:
-            return None
-        if Path(data.get("eingang") or ".") != Path(self.input_dir):
-            return None
-        files = {Path(k): tuple(v) for k, v in (data.get("dateien") or {}).items()}
-        unchanged = {f for f, stamp in files.items() if file_stamp(f) == stamp}
-        docs = []
-        for raw in data.get("dokumente") or []:
+        with debuglog.timed('Gespeicherte Liste laden'):
+            from app import fscache
+            fscache.forget()                         # geaenderte Dateien erkennen
+            import json
+            from app.pdf.pagecache import file_stamp
+            from app.pdf.tables import Table
+            p = self.state_path()
             try:
-                parts = [Part(Path(a), int(b), int(c)) for a, b, c in raw["parts"]]
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not parts or any(pt.pdf not in unchanged for pt in parts):
-                continue
-            row = LazyRow(lambda parts=parts: self._analyze_parts(parts, ki=False))
-            d = Doc(parts, dict(raw.get("values") or {}), dict(raw.get("detected") or {}),
-                    {k: float(v) for k, v in (raw.get("confidence") or {}).items()}, row)
-            d.checked = bool(raw.get("checked"))
-            for t in raw.get("tables") or []:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if data.get("version") != self.STATE_VERSION or not self.input_dir:
+                return None
+            if Path(data.get("eingang") or ".") != Path(self.input_dir):
+                return None
+            files = {Path(k): tuple(v) for k, v in (data.get("dateien") or {}).items()}
+            unchanged = {f for f, stamp in files.items() if file_stamp(f) == stamp}
+            docs = []
+            for raw in data.get("dokumente") or []:
                 try:
-                    key = (Path(t["pdf"]), int(t["seite"]))
-                    lst = d.tables.setdefault(key, [])
-                    if t.get("tabelle") is None:
-                        continue                                  # 'keine Tabelle auf dieser Seite'
-                    tab = dict(t["tabelle"])
-                    tab["area"] = tuple(tab["area"])
-                    lst.append(Table(**tab))
+                    parts = [Part(Path(a), int(b), int(c)) for a, b, c in raw["parts"]]
                 except (KeyError, TypeError, ValueError):
-                    pass
-            docs.append(d)
-        self.docs = docs
-        self.pages.clear()
-        self.errors.clear()
-        self._restored_files = unchanged
-        self.replan()
-        try:
-            in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
-        except OSError:
-            in_input = []
-        return [f for f in in_input if f not in unchanged]
+                    continue
+                if not parts or any(pt.pdf not in unchanged for pt in parts):
+                    continue
+                row = LazyRow(lambda parts=parts: self._analyze_parts(parts, ki=False))
+                d = Doc(parts, dict(raw.get("values") or {}), dict(raw.get("detected") or {}),
+                        {k: float(v) for k, v in (raw.get("confidence") or {}).items()}, row)
+                d.checked = bool(raw.get("checked"))
+                for t in raw.get("tables") or []:
+                    try:
+                        key = (Path(t["pdf"]), int(t["seite"]))
+                        lst = d.tables.setdefault(key, [])
+                        if t.get("tabelle") is None:
+                            continue                                  # 'keine Tabelle auf dieser Seite'
+                        tab = dict(t["tabelle"])
+                        tab["area"] = tuple(tab["area"])
+                        lst.append(Table(**tab))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                docs.append(d)
+            self.docs = docs
+            self.pages.clear()
+            self.errors.clear()
+            self._restored_files = unchanged
+            self.replan()
+            try:
+                in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
+            except OSError:
+                in_input = []
+            return [f for f in in_input if f not in unchanged]
 
     # ------------------------------------------------------------ Ziel berechnen
     def replan(self) -> None:
         """Ziele aller noch offenen Dokumente neu berechnen (eindeutige Namen in Listen-Reihenfolge)."""
-        self.router.reset_planners()
-        for d in self.docs:
-            if not d.filed:
-                self._plan(d)
+        with debuglog.timed('Ziele berechnen', dokumente=len(self.docs)):
+            self.router.reset_planners()
+            for d in self.docs:
+                if not d.filed:
+                    self._plan(d)
 
     def _plan(self, d: Doc) -> None:
         v = d.values
@@ -944,17 +972,18 @@ class Session:
     # ------------------------------------------------------------ Positionen
     def words_for(self, pdf: Path, page_no: int) -> list:
         """Woerter mit Lage einer Seite (zwischengespeichert; bei Scans per Texterkennung)."""
-        from app.pdf import pagecache
-        from app.pdf.tables import page_words
-        key = (pdf, page_no)
-        if key not in self._words:
-            words = pagecache.load_words(pdf, page_no, self.settings, self.use_ocr)
-            if words is None:
-                words = page_words(self.local_path(pdf), page_no, self.settings, self.use_ocr)
-                if self.needs_ocr_words(pdf, page_no):  # Texterkennung war noetig: merken
-                    pagecache.save_words(pdf, page_no, self.settings, self.use_ocr, words)
-            self._words[key] = words
-        return self._words[key]
+        with debuglog.timed('Wörter mit Lage', datei=Path(pdf).name, seite=page_no):
+            from app.pdf import pagecache
+            from app.pdf.tables import page_words
+            key = (pdf, page_no)
+            if key not in self._words:
+                words = pagecache.load_words(pdf, page_no, self.settings, self.use_ocr)
+                if words is None:
+                    words = page_words(self.local_path(pdf), page_no, self.settings, self.use_ocr)
+                    if self.needs_ocr_words(pdf, page_no):  # Texterkennung war noetig: merken
+                        pagecache.save_words(pdf, page_no, self.settings, self.use_ocr, words)
+                self._words[key] = words
+            return self._words[key]
 
     def needs_ocr_words(self, pdf: Path, page_no: int) -> bool:
         """Wurde die Seite per Texterkennung gelesen (Scan oder unlesbare Schrift)?"""

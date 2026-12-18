@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from app.gui.pageview import PageView
+from app import debuglog
 from app.gui.geometry import remember_geometry
 from app.gui.preload import DocCache, ImageCache, Preloader, render_image
 from app.gui.positions import PositionsPanel
@@ -297,6 +298,73 @@ class AnalyzeThread(QThread):
             done += pages
 
 
+class RowLoader(QThread):
+    """Berechnet Erkennungs-Ergebnisse wiederhergestellter Dokumente nacheinander im Hintergrund."""
+    ready = Signal(int)              # uid
+
+    def __init__(self):
+        super().__init__()
+        import threading
+        self._queue: list = []
+        self._cv = threading.Condition()
+        self.stop = False
+
+    def add(self, d) -> None:
+        with self._cv:
+            if all(x is not d for x in self._queue):
+                self._queue.insert(0, d)              # zuletzt angezeigtes zuerst
+            self._cv.notify()
+
+    def run(self) -> None:
+        while True:
+            with self._cv:
+                while not self._queue and not self.stop:
+                    self._cv.wait(1.0)
+                if self.stop:
+                    return
+                d = self._queue.pop(0)
+            try:
+                with debuglog.timed("Erkennung nachladen", dokument=d.label):
+                    d.row._load()
+                self.ready.emit(d.uid)
+            except Exception:
+                pass
+
+    def finish(self) -> None:
+        with self._cv:
+            self.stop = True
+            self._cv.notify()
+
+
+class NewFilesThread(QThread):
+    """Neue Dateien im Eingang suchen (Netzlaufwerk: nicht im Hauptfenster). done(fertige, noch geschrieben)."""
+    done = Signal(list, bool)
+
+    def __init__(self, session: Session, folder: Path, known: set):
+        super().__init__()
+        self.session, self.folder, self.known = session, folder, known
+
+    def run(self) -> None:
+        import time
+        ready, busy = [], False
+        try:
+            if self.folder.is_dir():
+                for p in self.session.collect(self.folder):
+                    if p in self.known:
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    if st.st_size > 0 and time.time() - st.st_mtime > 2:
+                        ready.append(p)
+                    else:
+                        busy = True                      # Scanner schreibt noch
+        except OSError:
+            pass
+        self.done.emit(ready, busy)
+
+
 class StartupThread(QThread):
     """Start/Profilwechsel im Hintergrund: gibt es den Eingang? Gespeicherte Liste laden (prueft jede Datei auf
     dem Netzlaufwerk). done('fehlt' | 'liste' | 'neu', neue Dateien)."""
@@ -312,10 +380,35 @@ class StartupThread(QThread):
                 self.done.emit("fehlt", None)
                 return
             pending = self.session.restore_state()
+            if pending is not None:                  # Dateien der Liste schon jetzt lokal holen (Vorschau)
+                for pdf in dict.fromkeys(p.pdf for d in self.session.docs if not d.filed for p in d.parts):
+                    try:
+                        self.session.local_path(pdf)
+                    except Exception:
+                        pass
         except OSError:
             self.done.emit("fehlt", None)
             return
         self.done.emit("neu" if pending is None else "liste", pending)
+
+
+def _timed_method(label: str):
+    """Dauer einer Methode im Debug-Protokoll (Hauptfenster: '!! LANGSAM' ab 0.5 s)."""
+    def deco(fn):
+        import functools
+        import inspect
+        params = list(inspect.signature(fn).parameters.values())
+        var = any(p.kind == p.VAR_POSITIONAL for p in params)
+        npos = sum(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params)
+
+        @functools.wraps(fn)
+        def wrap(*a, **k):
+            if not var:
+                a = a[:npos]              # Qt uebergibt ggf. mehr Signal-Argumente als die Methode nimmt
+            with debuglog.timed(label):
+                return fn(*a, **k)
+        return wrap
+    return deco
 
 
 # ---------------------------------------------------------------- Hauptfenster
@@ -326,6 +419,7 @@ class MainWindow(QMainWindow):
         self.resize(1500, 900)
         self.use_ocr, self.ablage = use_ocr, ablage
         self.thread: AnalyzeThread | None = None
+        self._newfiles_again = False
         self._old_threads: list[AnalyzeThread] = []
         self._missing_pkgs: set[str] = set()          # beim Erkennen fehlende Pakete (Nachinstallieren)   # abgebrochene Laeufe, die noch eine Seite beenden
         self.page_index = 0                     # Seite innerhalb des aktuellen Dokuments
@@ -408,6 +502,12 @@ class MainWindow(QMainWindow):
         m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
         self._build_ki_menu(mb.addMenu("&KI"))
         m_help = mb.addMenu("&Hilfe")
+        self.act_debug = m_help.addAction("Debug-Protokoll aufzeichnen", self.toggle_debug)
+        self.act_debug.setCheckable(True)
+        self.act_debug.setToolTip("Zeichnet fast alles mit Zeit und Dauer in debug.log auf (Datenordner) – "
+                                  "für die Fehlersuche. Macht die App etwas langsamer.")
+        m_help.addAction("Debug-Protokoll öffnen", self.open_debug_log)
+        m_help.addSeparator()
         self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
         self.lbl_version = QLabel(f"  Version {VERSION}  ")
         self.lbl_version.setToolTip(f"Rechnungs-Sortierer {__version__}")
@@ -1183,6 +1283,7 @@ class MainWindow(QMainWindow):
             cb.clear()
             cb.addItems(items)
 
+    @_timed_method("Profil wechseln")
     def _profile_changed(self) -> None:
         name = self.cb_profile.currentText()
         if name == self.session.profile.name:
@@ -1349,6 +1450,7 @@ class MainWindow(QMainWindow):
         import time as _time
         if not text:
             return
+        debuglog.log("MELDUNG " + text.replace("\n", " | "))
         lines = text.splitlines()
         stamp = _time.strftime("%H:%M:%S")
         self.log.appendPlainText(f"{stamp}  {lines[0]}" + "".join(f"\n          {ln}" for ln in lines[1:]))
@@ -1405,6 +1507,7 @@ class MainWindow(QMainWindow):
             self.lbl_input.setText(f"  Eingang: {old or '(nicht gesetzt)'}")
             self._watch_input()
 
+    @_timed_method("Erkennen starten")
     def run(self, wait: bool = False) -> bool:
         """Eingang (neu) lesen. Liefert False, wenn abgebrochen."""
         if self.thread and self.thread.isRunning():
@@ -1447,6 +1550,7 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
         return True
 
+    @_timed_method("Liste speichern")
     def save_state(self) -> None:
         """Erkannte Liste des Profils speichern (beim Schliessen, Profilwechsel, nach dem Erkennen/Ablegen)."""
         if self.thread and self.thread.isRunning():
@@ -1464,6 +1568,7 @@ class MainWindow(QMainWindow):
         self._show_restored(pending)
         return True
 
+    @_timed_method("Gespeicherte Liste anzeigen")
     def _show_restored(self, pending: list) -> None:
         self.model.refresh()
         self._start = []
@@ -1480,6 +1585,7 @@ class MainWindow(QMainWindow):
         if pending:
             self.analyze_new(pending)
 
+    @_timed_method("Start/Profilwechsel")
     def autostart(self, wait: bool = False) -> None:
         """Beim Start/Profilwechsel: gespeicherte Liste laden, sonst den Eingang erkennen.
 
@@ -1504,6 +1610,7 @@ class MainWindow(QMainWindow):
             job.wait()
             QApplication.processEvents()
 
+    @_timed_method("Start: Ergebnis übernehmen")
     def _startup_done(self, kind: str, pending: object) -> None:
         job = self.sender()
         if job is not getattr(self, "_startup", None) or job.session is not self.session:
@@ -1529,11 +1636,22 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ neue Dateien im Eingang
     def _watch_input(self) -> None:
+        """Eingang beobachten. Netzlaufwerk: kein Datei-Waechter (blockiert das Fenster, unzuverlaessig),
+        stattdessen alle 60 s im Hintergrund nach neuen Dateien sehen."""
         d = self.session.input_dir
         old = self.watcher.directories()
         if old:
             self.watcher.removePaths(old)
-        if d and d.is_dir():
+        if not hasattr(self, "_net_poll"):
+            from PySide6.QtCore import QTimer
+            self._net_poll = QTimer(self)
+            self._net_poll.timeout.connect(lambda: self.check_new())
+        self._net_poll.stop()
+        if not d:
+            return
+        if self.session.local._is_remote(Path(d)):
+            self._net_poll.start(60_000)
+        elif d.is_dir():
             self.watcher.addPath(str(d))
 
     def _check_soon(self) -> None:
@@ -1572,12 +1690,55 @@ class MainWindow(QMainWindow):
                 busy = True                          # Scanner schreibt noch
         return ready, busy
 
-    def check_new(self, force: bool = False) -> None:
+    @_timed_method("Neue Dateien prüfen")
+    def check_new(self, force: bool = False, wait: bool = False) -> None:
+        """Neue Dateien im Eingang suchen - im Hintergrund; Ergebnis in _new_files_found. wait: Tests."""
         if self.thread and self.thread.isRunning():
             if force:
                 self.say("Erkennen läuft noch - neue Dateien werden danach dazugenommen.")
             return
-        files, busy = self.new_files()
+        running = getattr(self, "_newfiles", None)
+        if running is not None and running.isRunning():
+            if not wait:
+                self._newfiles_again = True                  # danach noch einmal suchen
+                return
+            running.wait()
+            QApplication.processEvents()
+        self._newfiles_again = False
+        d = self.session.input_dir
+        if not d:
+            return
+        known = set(self.session.known_files())
+        if self.thread and self.thread.isRunning() and self.thread.pdfs:
+            known |= set(self.thread.pdfs)
+        job = NewFilesThread(self.session, Path(d), known)
+        job.force = force
+        self._newfiles = job
+        self._old_threads.append(job)
+        job.done.connect(self._new_files_found)
+        job.start()
+        if wait:
+            job.wait()
+            QApplication.processEvents()
+
+    def _new_files_found(self, files: list, busy: bool) -> None:
+        job = self.sender()
+        if job is None or job.session is not self.session:
+            return                                       # anderes Profil
+        known = set(self.session.known_files())          # inzwischen schon erkannt/eingereiht?
+        if self.thread and self.thread.isRunning() and self.thread.pdfs:
+            known |= set(self.thread.pdfs)               # nur der laufende Durchgang (nicht fehlgeschlagene)
+        files = [f for f in files if f not in known]
+        force = getattr(job, "force", False)
+        debuglog.log("Neue Dateien gefunden", dateien=[p.name for p in files], schreibt_noch=busy,
+                     nochmals=self._newfiles_again, erkennen_laeuft=bool(self.thread and self.thread.isRunning()))
+        if getattr(self, "_newfiles_again", False):        # waehrend der Suche verlangt: nochmals suchen
+            self._newfiles_again = False
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, lambda: self.check_new(force=force))
+            return
+        if self.thread and self.thread.isRunning():
+            return
         self.act_new.setText(f"Neue Dateien erkennen ({len(files)})" if files else "Neue Dateien erkennen")
         if busy:
             self._check_soon()
@@ -1624,6 +1785,7 @@ class MainWindow(QMainWindow):
         if self.sender() is self.thread:
             self.lbl_progress.setText(text)
 
+    @_timed_method("Datei fertig (Liste ergänzen)")
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
         if self.sender() is not self.thread or self.thread.session is not self.session:
             return                                  # Lauf eines frueheren Profils: verwerfen
@@ -1675,6 +1837,21 @@ class MainWindow(QMainWindow):
         if msg:
             self.say(msg)
 
+    def toggle_debug(self) -> None:
+        on = self.act_debug.isChecked()
+        self._save_setting(debug_protokoll=on)
+        debuglog.enable(on)
+        self.say(f"Debug-Protokoll {'ein' if on else 'aus'}: {debuglog.path()}")
+
+    def open_debug_log(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        p = debuglog.path()
+        if not p.exists():
+            self.say("Noch kein Debug-Protokoll – zuerst 'Debug-Protokoll aufzeichnen' einschalten.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
     def check_packages(self, startup: bool = True) -> list[str]:
         """Fehlende Python-Pakete (z. B. nach einem Update) anbieten zu installieren. Liefert installierte."""
         from app import deps
@@ -1709,6 +1886,7 @@ class MainWindow(QMainWindow):
         self.say("Installiert: " + ", ".join(names))
         return names
 
+    @_timed_method("Erkennen fertig")
     def _run_finished(self) -> None:
         if self.sender() is not None and self.sender() is not self.thread:
             return
@@ -1739,6 +1917,7 @@ class MainWindow(QMainWindow):
         idx = self.table.currentIndex()
         return idx.row() if idx.isValid() else -1
 
+    @_timed_method("Dokument anzeigen")
     def show_doc(self, row: int) -> None:
         self.page_index = 0
         if row < 0 or row >= len(self.session.docs):
@@ -1751,10 +1930,6 @@ class MainWindow(QMainWindow):
             self.positions.load(None, 1, "")
             return
         d = self.session.docs[row]
-        try:
-            why = {e.key: e.reason for e in self.explain_items(row)}
-        except Exception:                            # Erklaerung ist nur Zusatz
-            why = {}
         self._fill_services(d.values.get("Leistungsart", ""))
         for key, w in self.inputs.items():
             val = d.values.get(key, "")
@@ -1769,18 +1944,12 @@ class MainWindow(QMainWindow):
             self.clear_buttons[key].setEnabled(not d.filed and bool(val))
             unsure = key in d.unsure()
             w.setStyleSheet("background: #fff4c2; color: #000" if unsure else "")
-            tip = self._alternatives(d, key)
-            if why.get(key):
-                tip = f"Warum: {why[key]}  (Strg+I: Details und Regel ändern)" + ("\n" + tip if tip else "")
-            w.setToolTip(HELP.get(key, "") + ("\n\n" + tip if tip else ""))
         self.chk_tax.blockSignals(True)
         self.chk_tax.setChecked(d.values.get("Steuer") == "ja")
         self.chk_tax.blockSignals(False)
         self.chk_tax.setEnabled(not d.filed)
         self.btn_tax_pick.setEnabled(not d.filed)
-        marker = d.row.get("steuer") if isinstance(d.row, dict) else ""
-        self.chk_tax.setToolTip(("Erkannt am Marker: «" + marker + "»\n\n" if marker else "")
-                                + "Wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert.")
+        self._apply_tips(row)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
@@ -1803,6 +1972,47 @@ class MainWindow(QMainWindow):
         self.view.goto(self._start[row], banner=True)
         if self.page_index < 0:
             self._on_page(self._start[row])
+
+    def _apply_tips(self, row: int) -> None:
+        """Tooltips 'Warum' und weitere Vorschlaege. Braucht das Erkennungs-Ergebnis: bei einer gespeicherten
+        Liste wird es im Hintergrund berechnet (nicht im Hauptfenster - Netzlaufwerk!), danach nachgetragen."""
+        from app.session import row_ready
+        if not 0 <= row < len(self.session.docs):
+            return
+        d = self.session.docs[row]
+        ready = row_ready(d)
+        why = {}
+        if ready:
+            try:
+                why = {e.key: e.reason for e in self.explain_items(row)}
+            except Exception:                        # Erklaerung ist nur Zusatz
+                why = {}
+        else:
+            self._request_row(d)
+        for key, w in self.inputs.items():
+            tip = self._alternatives(d, key) if ready else ""
+            if why.get(key):
+                tip = f"Warum: {why[key]}  (Strg+I: Details und Regel ändern)" + ("\n" + tip if tip else "")
+            elif not ready:
+                tip = "(Erklärung wird geladen …)"
+            w.setToolTip(HELP.get(key, "") + ("\n\n" + tip if tip else ""))
+        marker = d.row.get("steuer") if ready else ""
+        self.chk_tax.setToolTip(("Erkannt am Marker: «" + marker + "»\n\n" if marker else "")
+                                + "Wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert.")
+
+    def _request_row(self, d: Doc) -> None:
+        """Erkennungs-Ergebnis eines wiederhergestellten Dokuments im Hintergrund berechnen."""
+        loader = getattr(self, "_row_loader", None)
+        if loader is None:
+            loader = self._row_loader = RowLoader()
+            loader.ready.connect(self._row_ready)
+            loader.start()
+        loader.add(d)
+
+    def _row_ready(self, uid: int) -> None:
+        row = self.current()
+        if 0 <= row < len(self.session.docs) and self.session.docs[row].uid == uid:
+            self._apply_tips(row)
 
     @staticmethod
     def _alternatives(d: Doc, key: str) -> str:
@@ -1845,6 +2055,7 @@ class MainWindow(QMainWindow):
         self.lbl_info.setText(" ".join(info))
 
     # ------------------------------------------------------------ Vorschau ueber alle Dokumente
+    @_timed_method("Vorschau aufbauen")
     def rebuild_preview(self) -> None:
         """Alle Dokumente der Liste als ein durchgehender Seitenstreifen (Balken vor jedem Dokument)."""
         docs = self.session.docs
@@ -1967,6 +2178,7 @@ class MainWindow(QMainWindow):
         if key == "Lieferant":
             self.positions.set_supplier(d.values.get("Lieferant", ""))
 
+    @_timed_method("Abhaken")
     def check_and_next(self) -> None:
         row = self.current()
         if row < 0:
@@ -2433,6 +2645,7 @@ class MainWindow(QMainWindow):
         from app.gui.ki_compare import KiCompareDialog
         return KiCompareDialog(self.session, row, self, autostart=autostart)
 
+    @_timed_method("KI-Werte übernehmen")
     def apply_ki_values(self, uid: int, vals: dict) -> None:
         """Von der KI gewaehlte Werte in die Maske (ein Rueckgaengig-Schritt je Feld)."""
         row = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
@@ -2573,6 +2786,7 @@ class MainWindow(QMainWindow):
 
     _explain = None
 
+    @_timed_method("Erklärung berechnen")
     def explain_items(self, row: int):
         from app.explain import explain
         d = self.session.docs[row]
@@ -2630,6 +2844,7 @@ class MainWindow(QMainWindow):
             self.show_doc(row)
 
     # ------------------------------------------------------------ Ablegen / Rueckgaengig
+    @_timed_method("Ablegen")
     def file_checked(self) -> None:
         n = sum(1 for d in self.session.docs if d.checked and not d.filed)
         if not n:
@@ -2819,6 +3034,10 @@ class MainWindow(QMainWindow):
             self.thread.wait(5000)
         if not (self.thread and self.thread.isRunning()):
             self.save_state()                        # erkannte Liste: beim naechsten Oeffnen ohne Einlesen
+        loader = getattr(self, "_row_loader", None)
+        if loader is not None:
+            loader.finish()
+            loader.wait(3000)
         for t in self._old_threads:
             t.wait(5000)
         if self.build_proc is not None:              # laufendes Bauen beenden
@@ -2869,6 +3088,7 @@ def main(argv: list[str] | None = None) -> int:
     apply_theme(app)
     _install_error_handler()
     from app.gui.hangwatch import HangWatch
+    debuglog.init_from_settings()
     watch = HangWatch().start()              # haengt der Start oder spaeter die Oberflaeche: haenger.log
     try:
         w = MainWindow(profile=args.profil, use_ocr=not args.no_ocr, ablage=args.ablage)
@@ -2876,6 +3096,7 @@ def main(argv: list[str] | None = None) -> int:
         QMessageBox.critical(None, "Profil", f"Profil '{args.profil or Settings.load().aktives_profil}' gibt es nicht.")
         return 2
     w.attach_hangwatch(watch)
+    w.act_debug.setChecked(debuglog.enabled())
     w.show()
     w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:

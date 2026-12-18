@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pymupdf
 
+from app import debuglog
+
 PDF = {".pdf"}
 MAIL = {".eml", ".msg"}
 WORD = {".docx", ".docm", ".doc", ".odt", ".dotx"}
@@ -71,9 +73,10 @@ def _data_dir() -> Path:
 
 
 def _stamp_key(path: Path, extra: str = "") -> str:
+    from app import fscache
     try:
-        st = path.stat()
-        parts = [PREVIEW_VERSION, os.path.normcase(str(path.resolve())), st.st_size, st.st_mtime_ns, extra]
+        st = fscache.stat(path)
+        parts = [PREVIEW_VERSION, fscache.norm(path), st.st_size, st.st_mtime_ns, extra]
     except OSError as e:
         raise FormatProblem(f"Datei nicht lesbar: {e}") from e
     return hashlib.sha1(json.dumps(parts).encode()).hexdigest()[:20]
@@ -93,26 +96,27 @@ def attachments_dir() -> Path:
 
 def preview_pdf(path: str | Path) -> Path:
     """PDF zum Lesen und Anzeigen. Bei PDFs die Datei selbst, sonst eine zwischengespeicherte Vorschau."""
-    path = Path(path)
-    k = kind(path)
-    if k in (None, "pdf"):
-        return path
-    target = preview_dir() / f"{path.stem[:40]}_{_stamp_key(path)}.pdf"
-    if target.exists():
+    with debuglog.timed('Vorschau-PDF', datei=Path(path).name):
+        path = Path(path)
+        k = kind(path)
+        if k in (None, "pdf"):
+            return path
+        target = preview_dir() / f"{path.stem[:40]}_{_stamp_key(path)}.pdf"
+        if target.exists():
+            return target
+        tmp = target.with_suffix(".tmp.pdf")
+        if k == "image":
+            _image_pdf(path, tmp)
+        elif k == "text":
+            _text_pdf(read_text_file(path), path.name, tmp)
+        elif k == "mail":
+            info = parse_mail(path)
+            if not (info.html and _html_mail_pdf(info, path.name, tmp)):
+                _text_pdf(info.as_text(), path.name, tmp)
+        elif k == "office":
+            _office_pdf(path, tmp)
+        os.replace(tmp, target)
         return target
-    tmp = target.with_suffix(".tmp.pdf")
-    if k == "image":
-        _image_pdf(path, tmp)
-    elif k == "text":
-        _text_pdf(read_text_file(path), path.name, tmp)
-    elif k == "mail":
-        info = parse_mail(path)
-        if not (info.html and _html_mail_pdf(info, path.name, tmp)):
-            _text_pdf(info.as_text(), path.name, tmp)
-    elif k == "office":
-        _office_pdf(path, tmp)
-    os.replace(tmp, target)
-    return target
 
 
 def cleanup(max_age_days: int = 90) -> None:

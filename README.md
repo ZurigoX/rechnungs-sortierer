@@ -271,6 +271,15 @@ unterstuetzte Dateiarten, leer).
   Logfenster.
 - **Lange Scans:** jede Seite wird nur noch *einmal* per Texterkennung gelesen (Text und Lage der Woerter
   zusammen; vorher zweimal). Nach der Texterkennung zeigt die Statuszeile 'Dokument 3 von 20 wird erkannt'.
+- **Debug-Protokoll:** Menue *Hilfe > Debug-Protokoll aufzeichnen* schreibt fast alles mit Zeit (ms), Thread
+  und Dauer in `debug.log` im Datenordner (5 MB, danach debug.log.1 ...): Meldungen, Aktionen, Einlesen,
+  Holen vom Netzlaufwerk, Texterkennung, Erkennung je Dokument, KI-Anfragen, Vorschau, Speichern.
+  `!! LANGSAM` markiert Schritte, die das Fenster ueber 0,5 s blockieren (im Hintergrund ab 5 s).
+  *Hilfe > Debug-Protokoll oeffnen* zeigt die Datei. Macht die App etwas langsamer - nur zur Fehlersuche.
+- **Netzlaufwerk im Hauptfenster vermieden:** Suche nach neuen Dateien, Laden der gespeicherten Liste (inkl.
+  Holen der Dateien fuer die Vorschau) und die Erklaerungen ('Warum') wiederhergestellter Dokumente laufen im
+  Hintergrund. Auf einem Netzlaufwerk wird der Eingang alle 60 s geprueft statt ueberwacht. Dateiangaben
+  werden kurz zwischengespeichert, Pfade ohne Serverzugriff vereinheitlicht.
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.

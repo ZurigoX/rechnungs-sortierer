@@ -2655,10 +2655,10 @@ def test_gui_new_files_in_input(tmp_path, monkeypatch):
     os.utime(src / "Scan 3.pdf", (old, old))              # fertig geschrieben
     # ohne Automatik: nur angezeigt
     w.chk_auto.setChecked(False)
-    w.check_new()
+    w.check_new(wait=True)
     assert "(1)" in w.act_new.text() and len(w.session.docs) == 3
     # Knopf: wird erkannt und nach Namen eingereiht, Auswahl bleibt bei Scan 10
-    w.check_new(force=True)
+    w.check_new(force=True, wait=True)
     w.thread.wait()
     app.processEvents()
     names = [d.parts[0].pdf.name for d in w.session.docs]
@@ -2671,7 +2671,7 @@ def test_gui_new_files_in_input(tmp_path, monkeypatch):
     files, busy = w.new_files()
     assert not files and busy
     os.utime(src / "Scan 4.pdf", (old, old))
-    w.check_new()
+    w.check_new(wait=True)
     w.thread.wait()
     app.processEvents()
     assert [d.parts[0].pdf.name for d in w.session.docs][3] == "Scan 4.pdf"
@@ -5478,3 +5478,116 @@ def test_ocr_once_gives_text_and_words(tmp_path, monkeypatch):
     assert any("2026-777" in w.text for w in words) and len(calls) == 1        # keine zweite Erkennung
     w = next(w for w in words if "2026-777" in w.text)
     assert 40 < w.x0 < 300 and 40 < w.y0 < 200                                   # Lage in PDF-Punkten
+
+
+# ---------- Debug-Protokoll, Dateiangaben-Zwischenspeicher, Hauptfenster ohne Netzzugriffe ----------
+def test_debuglog_records_messages_and_slow_main_steps(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app import debuglog
+    debuglog.enable(True)
+    try:
+        debuglog.log("Hallo", datei="a.pdf")
+        with debuglog.timed("Schritt schnell"):
+            pass
+        with debuglog.timed("Schritt langsam", seite=3):
+            time.sleep(0.6)                                      # Hauptthread: ab 0.5 s 'LANGSAM'
+        text = debuglog.path().read_text(encoding="utf-8")
+        assert "Debug-Protokoll eingeschaltet" in text and "[HAUPT" in text and "Hallo datei=a.pdf" in text
+        assert "✔ Schritt schnell" in text and "!! LANGSAM ✔ Schritt langsam 0.6" in text and "seite=3" in text
+        debuglog.enable(False)
+        debuglog.log("nicht mehr")
+        assert "nicht mehr" not in debuglog.path().read_text(encoding="utf-8")
+    finally:
+        debuglog.enable(False)
+
+
+def test_gui_debug_menu_and_say(tmp_path, monkeypatch):
+    app = _qt()
+    from app import debuglog
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    try:
+        w.act_debug.setChecked(True)
+        w.toggle_debug()
+        assert Settings.load().debug_protokoll is True and debuglog.enabled()
+        w.session.input_dir = src
+        w.run(wait=True)
+        text = debuglog.path().read_text(encoding="utf-8")
+        assert "MELDUNG" in text and "Erkenne 3 Datei" in text and "✔ Eingang lesen" in text
+        assert "✔ Dokument erkennen" in text and "✔ Erkennen starten" in text
+        w.act_debug.setChecked(False)
+        w.toggle_debug()
+        assert not debuglog.enabled()
+    finally:
+        debuglog.enable(False)
+        w.close()
+
+
+def test_fscache_stat_and_forget(tmp_path):
+    from app import fscache
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"123")
+    assert fscache.stat(f).st_size == 3
+    f.write_bytes(b"123456")
+    assert fscache.stat(f).st_size == 3                          # gemerkt (kein Serverzugriff)
+    fscache.forget(f)
+    assert fscache.stat(f).st_size == 6
+    import pytest
+    with pytest.raises(OSError):
+        fscache.stat(tmp_path / "fehlt.pdf")
+    assert fscache.norm(tmp_path / "x" / ".." / "a.pdf") == fscache.norm(f)
+
+
+def test_restored_list_loads_explanation_in_background(tmp_path, monkeypatch):
+    app = _qt()
+    import threading
+    import time
+    from app.gui.main import MainWindow
+    from app.session import LazyRow, row_ready
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.close()                                                    # Liste gespeichert
+    main = threading.main_thread()
+    loaded_in = []
+    orig_load = LazyRow._load
+
+    def spy(self):
+        if not self.loaded:
+            loaded_in.append(threading.current_thread())
+        return orig_load(self)
+    monkeypatch.setattr(LazyRow, "_load", spy)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.autostart(wait=True)
+    d = w.session.docs[0]
+    assert isinstance(d.row, LazyRow)
+    w.table.selectRow(0)
+    w.show_doc(0)                                                # darf nicht im Hauptfenster rechnen
+    end = time.time() + 10
+    while time.time() < end and not row_ready(d):
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+    assert row_ready(d) and loaded_in and all(t is not main for t in loaded_in)     # nie im Hauptfenster
+    assert "Warum:" in w.inputs["Lieferant"].toolTip()
+    w.close()
+
+
+def test_network_input_polled_not_watched(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("RS_NETZ_TEST", str(src))
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w._watch_input()
+    assert not w.watcher.directories() and w._net_poll.isActive() and w._net_poll.interval() == 60_000
+    monkeypatch.delenv("RS_NETZ_TEST")
+    w.session.local._remote.clear()
+    w._watch_input()
+    assert w.watcher.directories() and not w._net_poll.isActive()
+    w.close()

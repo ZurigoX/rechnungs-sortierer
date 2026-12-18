@@ -27,8 +27,9 @@ def cache_dir() -> Path:
 
 def file_stamp(pdf: Path) -> tuple[int, int] | None:
     """(Groesse, Aenderungszeit in ns) oder None, wenn die Datei fehlt."""
+    from app import fscache
     try:
-        st = Path(pdf).stat()
+        st = fscache.stat(pdf)                # Netzlaufwerk: nicht bei jedem Zugriff den Server fragen
     except OSError:
         return None
     return st.st_size, st.st_mtime_ns
@@ -40,7 +41,8 @@ def _key(pdf: Path, settings, use_ocr: bool) -> str | None:
         return None
     from app import formats
     pv = formats.PREVIEW_VERSION if formats.keeps_original(pdf) else 0   # neue Vorschau -> neu lesen
-    parts = [VERSION, pv, os.path.normcase(str(Path(pdf).resolve())), *stamp, bool(use_ocr),
+    from app.fscache import norm
+    parts = [VERSION, pv, norm(pdf), *stamp, bool(use_ocr),
              getattr(settings, "ocr_dpi", 300), getattr(settings, "ocr_languages", ""),
              getattr(settings, "min_text_chars", 30)]
     return hashlib.sha1(json.dumps(parts).encode("utf-8")).hexdigest()

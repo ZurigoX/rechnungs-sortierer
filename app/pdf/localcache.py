@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from app import debuglog
+
 DRIVE_REMOTE = 4
 
 
@@ -59,19 +61,20 @@ class LocalCopies:
         if not self._is_remote(path):
             self._map[path] = path
             return path
-        try:
-            st = path.stat()
-            key = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:20]
-            local = self.dir / f"{key}{path.suffix.lower()}"
-            if not local.exists() or local.stat().st_size != st.st_size:
-                self.dir.mkdir(parents=True, exist_ok=True)
-                tmp = local.with_suffix(".tmp")
-                shutil.copyfile(path, tmp)
-                os.replace(tmp, local)
-            self._map[path] = local
-            return local
-        except OSError:
-            return path                                   # Kopieren nicht moeglich: direkt vom Netz lesen
+        with debuglog.timed("Datei vom Netzlaufwerk holen", datei=path.name):
+            try:
+                st = path.stat()
+                key = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:20]
+                local = self.dir / f"{key}{path.suffix.lower()}"
+                if not local.exists() or local.stat().st_size != st.st_size:
+                    self.dir.mkdir(parents=True, exist_ok=True)
+                    tmp = local.with_suffix(".tmp")
+                    shutil.copyfile(path, tmp)
+                    os.replace(tmp, local)
+                self._map[path] = local
+                return local
+            except OSError:
+                return path                               # Kopieren nicht moeglich: direkt vom Netz lesen
 
     def forget(self, path: Path) -> None:
         self._map.pop(Path(path), None)
