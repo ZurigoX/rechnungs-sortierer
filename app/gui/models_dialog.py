@@ -3,8 +3,8 @@ KI-Vergleichen (ueber die letzten X Messungen) - auswaehlen, welche ins Paket ko
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QSpinBox, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSpinBox,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from app.llm import modelpack
 from app.settings import Settings
@@ -13,12 +13,16 @@ COLS = ["Modell", "Grösse", "Variante", "Messungen", "Treffer % Ø", "Note Ø",
 
 
 class ModelsDialog(QDialog):
-    def __init__(self, parent=None, models: list[dict] | None = None, preselect: list[str] | None = None):
+    def __init__(self, parent=None, models: list[dict] | None = None, preselect: list[str] | None = None,
+                 known: list[str] | None = None):
+        """known: weitere Modellnamen (laut Ollama oder aus Bewertungen), auch wenn ihre Dateien fehlen."""
         super().__init__(parent)
         self.setWindowTitle("KI-Modelle mitnehmen")
-        self.resize(900, 460)
+        self.resize(900, 480)
         st = Settings.load()
-        self.models = models if models is not None else modelpack.list_models()
+        self._fixed = models
+        self.known = list(known or [])
+        self.models = self._load()
         pre = set(preselect if preselect is not None else
                   [st.ollama_model, st.ollama_vision_model, *(st.ki_fragen_modelle or [])])
         self.last = QSpinBox()
@@ -39,9 +43,17 @@ class ModelsDialog(QDialog):
         top.addWidget(QLabel("Durchschnitt über die letzten"))
         top.addWidget(self.last)
         top.addStretch(1)
+        self.where = QLabel()
+        self.where.setWordWrap(True)
+        b_dir = QPushButton("Ordner der Modelle…")
+        b_dir.setToolTip("Falls Ollama die Modelle woanders speichert (OLLAMA_MODELS): den Ordner 'models' wählen "
+                         "(enthält 'manifests' und 'blobs')")
+        b_dir.clicked.connect(self.choose_dir)
+        where = QHBoxLayout()
+        where.addWidget(self.where, 1)
+        where.addWidget(b_dir)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"Ollama-Modelle in {modelpack.models_dir()} – angehakte kommen ins Paket und werden "
-                             "auf dem neuen Rechner ohne Internet eingespielt."))
+        lay.addLayout(where)
         lay.addLayout(top)
         lay.addWidget(self.tree, 1)
         lay.addWidget(self.total)
@@ -53,8 +65,35 @@ class ModelsDialog(QDialog):
         self._checked = {m["name"] for m in self.models if m["name"] in pre}
         self.refresh()
 
+    def _load(self) -> list[dict]:
+        found = self._fixed if self._fixed is not None else modelpack.list_models()
+        have = {m["name"] for m in found}
+        extra = [{"name": n, "groesse": 0, "blobs": [], "vollstaendig": False, "fehlt": True}
+                 for n in dict.fromkeys(self.known) if n and n not in have and n + ":latest" not in have]
+        return sorted(found + extra, key=lambda m: m["name"].casefold())
+
+    def choose_dir(self, folder: str | None = None) -> None:
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "Ordner der Ollama-Modelle", str(modelpack.models_dir()))
+            if not folder:
+                return
+        st = Settings.load()
+        st.ollama_modelle_ordner = str(folder)
+        st.save()
+        self._fixed = None
+        self.models = self._load()
+        self.refresh()
+
     def refresh(self) -> None:
         from app.llm.ratings import summary
+        d = modelpack.models_dir()
+        files = [m for m in self.models if not m.get("fehlt")]
+        self.where.setText(
+            f"Modell-Ordner: {d} – angehakte Modelle kommen ins Paket und werden auf dem neuen Rechner ohne "
+            "Internet eingespielt." if files else
+            f"<span style='color:#b36b00'>Keine Modell-Dateien gefunden (gesucht: "
+            f"{'; '.join(str(p) for p in modelpack.candidate_dirs())}). Ollama kennt sie aber – bitte «Ordner der "
+            "Modelle…» wählen (der Ordner mit 'manifests' und 'blobs').</span>")
         if self.tree.topLevelItemCount():
             self._checked = set(self.selected())
         rows = summary(self.last.value())
@@ -70,8 +109,13 @@ class ModelsDialog(QDialog):
             it.setData(0, Qt.ItemDataRole.UserRole, m["name"])
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(0, Qt.CheckState.Checked if m["name"] in self._checked else Qt.CheckState.Unchecked)
-            if not m["vollstaendig"]:
+            if m.get("fehlt"):
+                it.setText(1, "Dateien nicht gefunden")
+                it.setCheckState(0, Qt.CheckState.Unchecked)
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            elif not m["vollstaendig"]:
                 it.setText(1, it.text(1) + " (unvollständig)")
+                it.setCheckState(0, Qt.CheckState.Unchecked)
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
             if not vs:
                 it.setText(2, "noch nicht verglichen")
@@ -96,7 +140,7 @@ class ModelsDialog(QDialog):
         out = []
         for i in range(self.tree.topLevelItemCount()):
             it = self.tree.topLevelItem(i)
-            if it.checkState(0) == Qt.CheckState.Checked:
+            if it.checkState(0) == Qt.CheckState.Checked and it.flags() & Qt.ItemFlag.ItemIsEnabled:
                 out.append(it.data(0, Qt.ItemDataRole.UserRole))
         return out
 

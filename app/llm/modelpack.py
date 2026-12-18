@@ -26,9 +26,73 @@ PREFIX = "ki-modelle"
 DEFAULT_REGISTRY = ("registry.ollama.ai", "library")
 
 
+def _registry_env(name: str) -> list[str]:
+    """Windows: Umgebungsvariable aus der Registry (Benutzer, dann System) - auch wenn sie erst nach dem Start
+    der App gesetzt wurde (dann kennt der laufende Prozess sie nicht)."""
+    if os.name != "nt":
+        return []
+    out = []
+    try:
+        import winreg
+        for hive, key in ((winreg.HKEY_CURRENT_USER, "Environment"),
+                          (winreg.HKEY_LOCAL_MACHINE,
+                           r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    if val:
+                        out.append(os.path.expandvars(str(val)))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    return out
+
+
+def candidate_dirs() -> list[Path]:
+    """Wo Ollama-Modelle liegen koennen, in dieser Reihenfolge: eigene Einstellung, OLLAMA_MODELS (Prozess,
+    Registry), %USERPROFILE%\.ollama\models."""
+    out: list[Path] = []
+    try:
+        from app.settings import Settings
+        own = getattr(Settings.load(), "ollama_modelle_ordner", "")
+        if own:
+            out.append(Path(own))
+    except Exception:
+        pass
+    for v in [os.environ.get("OLLAMA_MODELS", ""), *_registry_env("OLLAMA_MODELS")]:
+        if v:
+            out.append(Path(v))
+    out.append(Path.home() / ".ollama" / "models")
+    if os.name != "nt":
+        out.append(Path("/usr/share/ollama/.ollama/models"))
+    seen, uniq = set(), []
+    for p in out:
+        k = os.path.normcase(os.path.abspath(str(p)))
+        if k not in seen:
+            seen.add(k)
+            uniq.append(p)
+    return uniq
+
+
 def models_dir() -> Path:
-    env = os.environ.get("OLLAMA_MODELS")
+    """Modell-Ordner: der erste Kandidat mit Modellen (sonst der erste, in den Ollama schreiben wuerde)."""
+    cands = candidate_dirs()
+    for p in cands:
+        if (p / "manifests").is_dir():
+            return p
+    env = os.environ.get("OLLAMA_MODELS") or next(iter(_registry_env("OLLAMA_MODELS")), "")
     return Path(env) if env else Path.home() / ".ollama" / "models"
+
+
+def ollama_names(timeout: int = 3) -> list[str] | None:
+    """Modelle laut laufendem Ollama ('ollama list'); None, wenn Ollama nicht erreichbar ist."""
+    try:
+        from app.llm.ollama import list_models as api_list
+        from app.settings import Settings
+        return api_list(Settings.load(), timeout=timeout)
+    except Exception:
+        return None
 
 
 def _manifest_path(name: str, root: Path | None = None) -> Path:

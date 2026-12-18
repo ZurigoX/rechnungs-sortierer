@@ -1083,6 +1083,9 @@ def main(argv: list[str] | None = None) -> int:
             from app.llm.modelpack import export_models
             mp = export_models(args.mit_modellen, path.with_name(path.name.replace("-daten", "-modelle")))
             print(f"KI-Modelle gespeichert: {mp}")
+        else:
+            print("KI-Modelle mitnehmen: python -m app.cli --modelle (Liste mit Durchschnittswerten), dann "
+                  "--daten-export --mit-modellen NAME ... (oder in der App: Datei > Nur Benutzerdaten exportieren)")
         print("Auf dem neuen Rechner neben Installieren.bat legen (oder: --daten-import PFAD).")
         return 0
     if args.modelle:

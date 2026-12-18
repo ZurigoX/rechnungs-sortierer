@@ -91,6 +91,7 @@ class Settings:
     debug_protokoll: bool = False  # Debug-Protokoll (debug.log) aufzeichnen
     lernen_beim_pruefen: bool = True  # beim Abhaken (Geprueft) lernen: Korrekturen, Logo, KI-Beispiel
     ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
+    ollama_modelle_ordner: str = ""  # Ordner der Ollama-Modelle, falls nicht automatisch gefunden
     ki_export_messungen: int = 20  # Export der KI-Modelle: Durchschnitt ueber die letzten X Messungen (0 = alle)
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)

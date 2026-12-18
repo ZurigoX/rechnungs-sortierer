@@ -33,6 +33,12 @@ eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehl
   Import des Datenpakets fragt die App, ob sie die Modelle daneben einspielen soll. Sonst: *Datei > KI-Modelle
   importieren…*
 
+Der Dialog erscheint immer, wenn Ollama laeuft, Modell-Dateien da sind oder Bewertungen gespeichert sind.
+Findet die App die Modell-Dateien nicht (Ollama kennt die Modelle aber), steht das oben im Dialog: mit
+*Ordner der Modelle…* den Ordner waehlen, der `manifests` und `blobs` enthaelt (wird gemerkt). Gesucht wird
+in: dieser Einstellung, `OLLAMA_MODELS` (auch aus der Windows-Registry, falls erst nach dem Start der App
+gesetzt), `%USERPROFILE%\.ollama\models`.
+
 Kopiert werden die Dateien aus `%USERPROFILE%\.ollama\models` (bzw. `OLLAMA_MODELS`), unkomprimiert (Modelle
 lassen sich nicht weiter packen - ein 9b-Modell braucht ca. 6 GB). Beim Einspielen wird jeder Baustein an
 seiner Pruefsumme kontrolliert; vorhandene werden uebersprungen. Ollama muss auf dem neuen Rechner installiert

@@ -6712,3 +6712,40 @@ def test_gui_export_data_with_models_and_import_offers_them(tmp_path, monkeypatc
     assert [m["name"] for m in modelpack.list_models(tmp_path / "neu")] == ["qwen3.5:9b"]
     w._closing_asked = True
     w.close()
+
+
+def test_models_dialog_when_files_not_found_then_folder_chosen(tmp_path, monkeypatch):
+    """Rueckmeldung 2026.12.18: kein Dialog, keine Statistik - Modell-Dateien lagen nicht am erwarteten Ort."""
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.gui.models_dialog import ModelsDialog
+    from app.llm import modelpack, ratings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.delenv("OLLAMA_MODELS", raising=False)
+    monkeypatch.setattr(modelpack, "ollama_names", lambda timeout=3: ["qwen3.5:9b", "gemma3:4b"])
+    elsewhere = tmp_path / "D" / "OllamaModels"                  # z. B. OLLAMA_MODELS erst nach dem Start gesetzt
+    _fake_ollama_models(elsewhere)
+    ratings.add([ratings.make("l1", "d.pdf", "qwen3.5:9b", "Bild", {"Betrag": "gleich"}, 5.0)])
+    assert modelpack.list_models() == []
+    # die App zeigt den Dialog trotzdem (vorher: still ohne Modelle exportiert)
+    w = MainWindow(use_ocr=False)
+    shown = []
+    monkeypatch.setattr(ModelsDialog, "exec", lambda self: shown.append(self) or 1)
+    assert w.choose_models() == [] and shown
+    dlg = shown[0]
+    assert "Keine Modell-Dateien gefunden" in dlg.where.text()
+    names = {dlg.tree.topLevelItem(i).text(0): dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())}
+    assert names["qwen3.5:9b"].text(1) == "Dateien nicht gefunden" and names["qwen3.5:9b"].text(4) == "100.0"
+    dlg.choose_dir(str(elsewhere))                                # Ordner waehlen -> Modelle waehlbar, gemerkt
+    assert Settings.load().ollama_modelle_ordner == str(elsewhere)
+    assert modelpack.models_dir() == elsewhere
+    assert "Modell-Ordner" in dlg.where.text() and dlg.selected() == []
+    top = next(dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())
+               if dlg.tree.topLevelItem(i).text(0) == "qwen3.5:9b")
+    from PySide6.QtCore import Qt
+    top.setCheckState(0, Qt.CheckState.Checked)
+    assert dlg.selected() == ["qwen3.5:9b"] and "GB" in dlg.total.text() or "MB" in dlg.total.text()
+    w._closing_asked = True
+    w.close()

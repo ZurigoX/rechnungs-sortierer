@@ -1743,13 +1743,24 @@ class MainWindow(QMainWindow):
                      "(Import fragt danach) oder Datei › KI-Modelle importieren…")
 
     def choose_models(self) -> list[str] | None:
-        """Dialog: welche KI-Modelle mitnehmen? [] = keine, None = abgebrochen. Ohne Modelle: [] ohne Dialog."""
-        from app.llm.modelpack import list_models
-        models = list_models()
-        if not models:
+        """Dialog: welche KI-Modelle mitnehmen? [] = keine, None = abgebrochen.
+
+        Erscheint, sobald es Modell-Dateien gibt, Ollama Modelle meldet oder Bewertungen da sind - auch wenn die
+        Dateien nicht gefunden werden (dann mit Hinweis und 'Ordner der Modelle…'). Vorher erschien er dann gar
+        nicht, ohne Meldung."""
+        from app.llm import modelpack
+        from app.llm.ratings import load
+        models = modelpack.list_models()
+        api = modelpack.ollama_names() or []
+        rated = sorted({e["modell"] for e in load()})
+        debuglog.log("KI-Modelle fuer den Export", ordner=modelpack.models_dir(), dateien=len(models),
+                     ollama=len(api), bewertet=len(rated))
+        if not models and not api and not rated:
+            self.say("Keine KI-Modelle gefunden (Ollama nicht erreichbar, keine Modell-Dateien in "
+                     + "; ".join(str(p) for p in modelpack.candidate_dirs()) + ") – Export ohne Modelle.")
             return []
         from app.gui.models_dialog import ModelsDialog
-        dlg = ModelsDialog(self, models)
+        dlg = ModelsDialog(self, None, known=api + rated)
         if not dlg.exec():
             return None
         return dlg.selected()
