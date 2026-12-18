@@ -34,6 +34,11 @@ eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehl
     EXE (mehrere GB): als Datei liegen sie als `rechnungs-sortierer-modelle_….zip` daneben (die Setup.exe spielt
     sie ein); bei *aus dem Internet* bietet die Setup.exe am Schluss «KI-Modelle aus dem Internet laden» an.
   - *Ohne Setup*: ZIP-Paket mit `Installieren.bat` (Modelle im Ordner `ki-modelle` bzw. `ki-modelle.txt`).
+  - Rueckmeldung waehrend des Bauens: Statuszeile mit *Schritt x/y*, Balken (Prozent beim Schreiben/Kopieren
+    der Modelle, sonst laufend), Laufzeit und «arbeitet, letzte Meldung vor … s»; lange stille Arbeiten melden
+    alle 10-20 s «laeuft noch». Grosse Dateien (Paket mit Modellen, Modell-ZIP) werden direkt in den gewaehlten
+    Ordner geschrieben (nicht erst nach `dist\` und dann nochmals kopiert). Am Schluss steht im Protokoll und im
+    Fertig-Fenster, welche KI-Modelle wirklich im Paket bzw. in der Modell-ZIP sind («KI-Modelle geprueft: …»).
   - Ist das Ziel FAT32 (viele USB-Sticks) und wird eine Datei groesser als 4 GB, warnt die App vorher. Scheitert
     das Kopieren ins Ziel, steht im Protokoll, wo die Dateien liegen (`dist\`). *Ordner oeffnen* im
     Fertig-Fenster oeffnet den gewaehlten Ordner.

@@ -44,6 +44,97 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, cwd=ROOT)
 
 
+# ---------------------------------------------------------------- Rueckmeldung (die App zeigt das an)
+STEPS = {"n": 0, "total": 0}
+
+
+def step(text: str) -> None:
+    """'SCHRITT 3/7: ...' - die App zeigt Schritt und Text in der Statuszeile."""
+    STEPS["n"] += 1
+    print(f"SCHRITT {STEPS['n']}/{STEPS['total']}: {text}", flush=True)
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
+
+
+def progress(label: str):
+    """Fortschritt in Bytes: 'FORTSCHRITT: label 37 % (1.2 von 3.4 GB)' - je Prozent, hoechstens alle 2 s."""
+    import time
+    last = {"pct": -1, "t": 0.0}
+
+    def cb(done: int, total: int) -> None:
+        pct = int(100 * done / total) if total else 100
+        now = time.monotonic()
+        if pct != last["pct"] and (now - last["t"] >= 2 or pct == 100 or last["pct"] < 0):
+            last["pct"], last["t"] = pct, now
+            print(f"FORTSCHRITT: {label} {pct} % ({_gb(done)} von {_gb(total)})", flush=True)
+    return cb
+
+
+class still_running:
+    """Bei langen Arbeiten ohne eigene Ausgabe alle 10 s: '... laeuft noch: text (2:15)'."""
+
+    def __init__(self, text: str, every: float = 10.0):
+        self.text, self.every = text, every
+
+    def __enter__(self):
+        import threading
+        import time
+        self.t0, self.stop = time.monotonic(), threading.Event()
+
+        def beat():
+            while not self.stop.wait(self.every):
+                sec = int(time.monotonic() - self.t0)
+                print(f"... laeuft noch: {self.text} ({sec // 60}:{sec % 60:02d})", flush=True)
+        self.th = threading.Thread(target=beat, daemon=True)
+        self.th.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.th.join(1)
+        return False
+
+
+def copy_with_progress(src: Path, dst: Path) -> Path:
+    """Kopieren in Stuecken mit Fortschritt (USB-Stick: bei GB-Dateien sonst minutenlang keine Rueckmeldung)."""
+    src, dst = Path(src), Path(dst)
+    total, done = src.stat().st_size, 0
+    cb = progress(f"Kopieren {src.name}")
+    tmp = dst.with_name(dst.name + ".partial")
+    with open(src, "rb") as fin, open(tmp, "wb") as fout:
+        while True:
+            chunk = fin.read(8 << 20)
+            if not chunk:
+                break
+            fout.write(chunk)
+            done += len(chunk)
+            cb(done, total)
+    shutil.copystat(src, tmp)
+    os.replace(tmp, dst)
+    return dst
+
+
+def check_models(path: Path) -> str:
+    """Kontrolle nach dem Bauen: welche KI-Modelle stecken wirklich im Paket bzw. in der Modell-ZIP?"""
+    import json
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            mk = next((n for n in z.namelist() if n.endswith("rechnungs-sortierer-modelle.json")), None)
+            if mk is None:
+                return f"KI-Modelle: KEINE in {Path(path).name}"
+            info = json.loads(z.read(mk).decode("utf-8"))
+            pre = mk[: -len("rechnungs-sortierer-modelle.json")]
+            blobs = [i for i in z.infolist() if i.filename.startswith(pre + "blobs/")]
+            size = sum(i.file_size for i in blobs)
+            return (f"KI-Modelle geprueft: {', '.join(info.get('modelle') or [])} - {len(blobs)} Bausteine, "
+                    f"{_gb(size)} in {Path(path).name}")
+    except (OSError, zipfile.BadZipFile, ValueError) as e:
+        return f"KI-Modelle: Pruefung fehlgeschlagen ({e})"
+
+
 def ensure(module: str, *packages: str) -> None:
     try:
         __import__(module)
@@ -124,31 +215,29 @@ def add_tesseract(out: Path) -> bool:
 
 # ---------------------------------------------------------------- Pakete
 def make_zip(out: Path, variant: str, with_data: bool = False, models: list[str] | None = None,
-             pull: list[str] | None = None) -> Path:
+             pull: list[str] | None = None, folder: Path | None = None) -> Path:
     sys.path.insert(0, str(ROOT))
     from app.bundle import build_frozen
-    target = DIST / f"Rechnungs-Sortierer-{variant}_{version()}.zip"
-    last = [0]
-
-    def progress(done: int, total: int) -> None:          # fuer das Protokoll der App: alle ~10 %
-        pct = int(100 * done / total) if total else 100
-        if pct >= last[0] + 10 or pct == 100:
-            last[0] = pct
-            print(f"KI-Modelle ins Paket: {pct} %", flush=True)
+    target = (folder or DIST) / f"Rechnungs-Sortierer-{variant}_{version()}.zip"
     if models:
-        print(f"KI-Modelle mitnehmen: {', '.join(models)}", flush=True)
-    build_frozen(target, with_data=with_data, program=out, models=models, progress=progress, pull=pull)
+        print(f"KI-Modelle mitnehmen (als Datei): {', '.join(models)}", flush=True)
+    with still_running("Programm und Daten ins ZIP-Paket packen"):
+        build_frozen(target, with_data=with_data, program=out, models=models,
+                     progress=progress("KI-Modelle ins Paket") if models else None, pull=pull)
     return target
 
 
 def extras_for_setup(folder: Path, models: list[str] | None) -> list[Path]:
-    """Neben die Setup.exe: nur die KI-Modelle (zu gross fuer eine EXE). Die Benutzerdaten sind in der Setup.exe."""
+    """Neben die Setup.exe: nur die KI-Modelle (zu gross fuer eine EXE). Die Benutzerdaten sind in der Setup.exe.
+    folder: gleich der Zielordner (kein zweites Kopieren von vielen GB)."""
     sys.path.insert(0, str(ROOT))
     from datetime import datetime
     if not models:
         return []
     from app.llm.modelpack import export_models
-    return [export_models(models, folder / f"rechnungs-sortierer-modelle_{datetime.now():%Y-%m-%d}.zip")]
+    print(f"KI-Modelle mitnehmen (als Datei neben der Setup.exe): {', '.join(models)}", flush=True)
+    target = Path(folder) / f"rechnungs-sortierer-modelle_{datetime.now():%Y-%m-%d}.zip"
+    return [export_models(models, target, progress=progress("KI-Modelle schreiben"))]
 
 
 def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str] | None = None) -> Path | None:
@@ -173,8 +262,9 @@ def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str]
         from app.llm.modelpack import write_list
         extra += [f"/DModelList={write_list(pull, work / 'ki-modelle.txt')}", f"/DModelNames={', '.join(pull)}"]
     name = f"Rechnungs-Sortierer-Setup_{version()}_{variant}" + ("_mit-Daten" if with_data else "")
-    run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DVariant={variant}", f"/DOutDir={DIST}",
-         f"/DOutName={name}", *extra, str(ROOT / "packaging" / "setup.iss")])
+    with still_running("Inno Setup packt die Setup.exe (kann einige Minuten dauern)", every=20):
+        run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DVariant={variant}", f"/DOutDir={DIST}",
+             f"/DOutName={name}", *extra, str(ROOT / "packaging" / "setup.iss")])
     shutil.rmtree(work, ignore_errors=True)
     return DIST / f"{name}.exe"
 
@@ -201,30 +291,57 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--modelle-internet", action="store_true",
                     help="mit --modelle: nicht mitnehmen, sondern auf dem neuen Rechner aus dem Internet laden")
     args = ap.parse_args(argv)
+    DIST.mkdir(exist_ok=True)
     files = None if args.modelle_internet else args.modelle      # Modell-Dateien mitnehmen
     pull = args.modelle if args.modelle_internet else None       # oder nur die Liste (ollama pull)
-    DIST.mkdir(exist_ok=True)
+    ziel = Path(args.ziel) if args.ziel else None
+    if ziel:
+        ziel.mkdir(parents=True, exist_ok=True)
+    same = ziel is None or ziel.resolve() == DIST.resolve()
+    where = DIST if same else ziel                  # grosse Dateien gleich dorthin (nicht zweimal schreiben)
+    # uebersetzen, testen, Setup/Paket (+ Tesseract, + Modell-Datei, + Setup kopieren)
+    STEPS["total"] = 3 + (0 if args.ohne_tesseract else 1) + (1 if args.setup and files else 0) \
+        + (1 if args.setup and not same else 0)
+    step(f"Programm uebersetzen ({args.variante}) - dauert einige Minuten, Ausgabe folgt laufend")
     out = build_pyinstaller() if args.variante == "pyinstaller" else build_nuitka()
     if not args.ohne_tesseract:
-        add_tesseract(out)
+        step("Texterkennung (Tesseract) mitkopieren")
+        with still_running("Tesseract kopieren"):
+            add_tesseract(out)
+    step("Gebautes Programm kurz testen")
     smoke_test(out)
     print(f"Programmordner: {out}")
     if args.setup:                                  # Setup: EINE Datei (Programm + Daten), Modelle daneben
+        step("Setup.exe erstellen" + (" (mit Benutzerdaten)" if args.daten else ""))
         setup = make_setup(out, args.variante, args.daten, pull)
-        pkg = None if setup else make_zip(out, args.variante, args.daten, files, pull)
+        pkg = None
+        if not setup:
+            step("ZIP-Paket erstellen (ohne Setup)")
+            pkg = make_zip(out, args.variante, args.daten, files, pull, where)
     else:
-        setup, pkg = None, make_zip(out, args.variante, args.daten, files, pull)
-    extras = extras_for_setup(DIST, files) if setup else []
-    if args.ziel:                                   # gewaehlter Ordner (z. B. USB-Stick, Netzlaufwerk)
-        ziel = Path(args.ziel)
-        made = [p for p in (pkg, setup, *extras) if p]
+        step("ZIP-Paket erstellen" + (" mit KI-Modellen" if files else ""))
         try:
-            ziel.mkdir(parents=True, exist_ok=True)
-            if ziel.resolve() != DIST.resolve():
-                copied = [Path(shutil.copy2(p, ziel / Path(p).name)) for p in made]
-                pkg = copied[0] if pkg else None
-                setup = copied[1 if pkg else 0] if setup else None
-                extras = copied[len(copied) - len(extras):] if extras else []
+            setup, pkg = None, make_zip(out, args.variante, args.daten, files, pull, where)
+        except OSError as e:
+            print(f"FEHLER: ZIP-Paket schreiben fehlgeschlagen: {e}")
+            if "too large" in str(e).lower() or getattr(e, "errno", 0) == 27:
+                print("Grund vermutlich: das Ziel ist FAT32 (keine Dateien ueber 4 GB).")
+            return 3
+    extras = []
+    if setup and files:
+        step("KI-Modelle als Datei schreiben" + ("" if same else f" (direkt nach {ziel})"))
+        try:
+            extras = extras_for_setup(where, files)
+        except OSError as e:
+            print(f"FEHLER: KI-Modelle schreiben fehlgeschlagen: {e}")
+            if "too large" in str(e).lower() or getattr(e, "errno", 0) == 27:
+                print("Grund vermutlich: das Ziel ist FAT32 (keine Dateien ueber 4 GB).")
+            return 3
+    if setup and not same:                          # Setup.exe (in dist gebaut) in den gewaehlten Ordner
+        step(f"Setup.exe nach {ziel} kopieren")
+        made = [setup]
+        try:
+            setup = copy_with_progress(setup, ziel / Path(setup).name)
         except OSError as e:
             big = max((Path(p).stat().st_size for p in made), default=0)
             print(f"FEHLER: Kopieren nach {ziel} fehlgeschlagen: {e}")
@@ -234,6 +351,10 @@ def main(argv: list[str] | None = None) -> int:
             for p in made:
                 print(f"Liegt in:       {p}")
             return 3
+    for p in ([pkg] if pkg and files else []) + extras:
+        print(check_models(p), flush=True)
+    if pull:
+        print(f"KI-Modelle: werden auf dem neuen Rechner aus dem Internet geladen: {', '.join(pull)}", flush=True)
     if pkg:
         print(f"Paket:          {pkg}")
     for x in extras:

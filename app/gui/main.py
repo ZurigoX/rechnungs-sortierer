@@ -2015,12 +2015,74 @@ class MainWindow(QMainWindow):
         for a in self.build_actions.values():
             a.setEnabled(False)
         self.say(f"Programm wird gebaut: {label}{' + Setup' if setup else ''} …")
-        self.lbl_build = getattr(self, "lbl_build", None) or QLabel()
-        self.lbl_build.setText(f"Bauen: {label} …")
-        self.statusBar().addPermanentWidget(self.lbl_build)
-        self.lbl_build.show()
+        self._build_progress_start(label)
         proc.start(cmd[0], cmd[1:])
         return True
+
+    # ------------------------------------------------------------ Rueckmeldung beim Bauen
+    def _build_progress_start(self, label: str) -> None:
+        """Statuszeile: Schritt, Balken (Prozent oder 'arbeitet'), Laufzeit - jede Sekunde neu."""
+        import time as _t
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QProgressBar
+        if getattr(self, "lbl_build", None) is None:
+            self.lbl_build = QLabel()
+            self.bar_build = QProgressBar()
+            self.bar_build.setMaximumWidth(220)
+            self.bar_build.setTextVisible(True)
+            self.statusBar().addPermanentWidget(self.lbl_build)
+            self.statusBar().addPermanentWidget(self.bar_build)
+            self._build_timer = QTimer(self)
+            self._build_timer.setInterval(1000)
+            self._build_timer.timeout.connect(self._build_tick)
+        self._build_t0 = _t.monotonic()
+        self._build_last_output = _t.monotonic()
+        self._build_step = f"Bauen: {label}"
+        self._build_detail = ""
+        self.bar_build.setRange(0, 0)                    # 'arbeitet' (laufender Balken)
+        self.lbl_build.show()
+        self.bar_build.show()
+        self._build_timer.start()
+        self._build_tick()
+
+    def _build_tick(self) -> None:
+        import time as _t
+        sec = int(_t.monotonic() - getattr(self, "_build_t0", _t.monotonic()))
+        quiet = int(_t.monotonic() - getattr(self, "_build_last_output", _t.monotonic()))
+        text = f"{self._build_step}  –  läuft seit {sec // 60}:{sec % 60:02d}"
+        if self._build_detail:
+            text += f"  –  {self._build_detail}"
+        if quiet >= 30:
+            text += f"  (arbeitet, letzte Meldung vor {quiet} s)"
+        self.lbl_build.setText(text)
+
+    def _build_parse(self, line: str) -> None:
+        import re
+        import time as _t
+        self._build_last_output = _t.monotonic()
+        m = re.match(r"SCHRITT (\d+)/(\d+): (.*)", line)
+        if m:
+            self._build_step = f"Schritt {m.group(1)}/{m.group(2)}: {m.group(3)[:70]}"
+            self._build_detail = ""
+            self.bar_build.setRange(0, 0)
+            self._build_tick()
+            return
+        m = re.match(r"FORTSCHRITT: (.*) (\d+) % \((.*)\)", line)
+        if m:
+            self.bar_build.setRange(0, 100)
+            self.bar_build.setValue(int(m.group(2)))
+            self._build_detail = f"{m.group(1)}: {m.group(3)}"
+            self._build_tick()
+            return
+        if not line.startswith("... laeuft noch"):
+            self._build_detail = line.strip()[:60]
+        self._build_tick()
+
+    def _build_progress_stop(self) -> None:
+        if getattr(self, "lbl_build", None) is not None:
+            self._build_timer.stop()
+            self.lbl_build.hide()
+            self.bar_build.hide()
 
     def _ask_build_target(self) -> str | None:
         """Ordner fuer Installationspaket und Setup (zuletzt gewaehlter vorgeschlagen). None = abgebrochen."""
@@ -2040,9 +2102,13 @@ class MainWindow(QMainWindow):
         for line in text.splitlines():
             if line.strip():
                 self._build_out.append(line)
-                self.log.appendPlainText("  " + line)
-                if hasattr(self, "lbl_build"):
-                    self.lbl_build.setText("Bauen: " + line.strip()[:60])
+                if line.startswith("FORTSCHRITT: "):        # Prozent nur in der Statuszeile (nicht 100 Zeilen)
+                    if line.rstrip().endswith(")") and " 100 % " in line:
+                        self.log.appendPlainText("  " + line)
+                else:
+                    self.log.appendPlainText("  " + line)
+                if getattr(self, "lbl_build", None) is not None:
+                    self._build_parse(line)
 
     def _build_finished(self, variant: str, code: int) -> None:
         from app import buildtools as bt
@@ -2051,11 +2117,13 @@ class MainWindow(QMainWindow):
         ok, _ = bt.can_build()
         for a in self.build_actions.values():
             a.setEnabled(ok)
-        if hasattr(self, "lbl_build"):
-            self.lbl_build.hide()
+        self._build_progress_stop()
         res = bt.parse_result("\n".join(self._build_out))
         if code == 0 and res:
             text = "\n".join(f"{k}: {v}" for k, v in res.items())
+            ki = [ln for ln in self._build_out if ln.startswith("KI-Modelle")]
+            if ki:
+                text += "\n\n" + "\n".join(ki)
             self.say("Programm gebaut.\n" + text)
             box = QMessageBox(QMessageBox.Icon.Information, "Programm bauen",
                               f"Fertig ({bt.VARIANTS[variant][0]}):\n\n{text}", parent=self)

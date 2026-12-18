@@ -6845,6 +6845,10 @@ def test_setup_is_one_file_with_data_models_beside_or_from_internet(tmp_path, mo
     # Modelle als Datei: Setup.exe (mit Daten) + Modell-ZIP, beides im Ziel; kein ZIP-Paket
     assert bauen.main(["pyinstaller", "--setup", "--daten", "--modelle", "gemma3:4b", "--ziel", str(ziel)]) == 0
     out = capsys.readouterr().out
+    steps = [ln for ln in out.splitlines() if ln.startswith("SCHRITT ")]
+    assert steps[0].startswith("SCHRITT 1/6") and steps[-1].startswith("SCHRITT 6/6")   # + Modelle, + kopieren
+    assert "FORTSCHRITT: KI-Modelle schreiben 100 %" in out
+    assert "KI-Modelle geprueft: gemma3:4b - 3 Bausteine" in out              # Kontrolle: wirklich drin
     names = sorted(p.name for p in ziel.iterdir())
     assert names[0].startswith("Rechnungs-Sortierer-Setup_") and names[0].endswith("_pyinstaller_mit-Daten.exe")
     assert names[1].startswith("rechnungs-sortierer-modelle_") and len(names) == 2
@@ -6859,7 +6863,7 @@ def test_setup_is_one_file_with_data_models_beside_or_from_internet(tmp_path, mo
     # Kopieren scheitert (z. B. FAT32 > 4 GB): klare Meldung, Dateien bleiben in dist
     def boom(*a, **k):
         raise OSError(27, "File too large")
-    monkeypatch.setattr(bauen.shutil, "copy2", boom)
+    monkeypatch.setattr(bauen, "copy_with_progress", boom)
     assert bauen.main(["pyinstaller", "--setup", "--ziel", str(tmp_path / "USB2")]) == 3
     out = capsys.readouterr().out
     assert "FEHLER: Kopieren nach" in out and "Liegt in:" in out
@@ -6934,5 +6938,52 @@ def test_fat32_warning_and_open_built_folder(tmp_path, monkeypatch):
     w._build_finished("pyinstaller", 0)
     w.open_built_folder()
     assert opened == [tmp_path / "USB"]
+    w._closing_asked = True
+    w.close()
+
+
+
+def test_zip_package_with_models_written_directly_to_target_with_feedback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    ziel = tmp_path / "USB"
+    assert bauen.main(["pyinstaller", "--modelle", "qwen3.5:9b", "--ziel", str(ziel)]) == 0
+    out = capsys.readouterr().out
+    zips = list(ziel.glob("*.zip"))
+    assert len(zips) == 1 and not list((tmp_path / "dist").glob("*.zip"))     # direkt ins Ziel, nicht doppelt
+    assert "FORTSCHRITT: KI-Modelle ins Paket 100 %" in out and "KI-Modelle geprueft: qwen3.5:9b" in out
+    assert [ln for ln in out.splitlines() if ln.startswith("SCHRITT ")][-1].startswith("SCHRITT 4/4")
+    # Herzschlag bei langen stillen Arbeiten
+    import time
+    with bauen.still_running("Test", every=0.05):
+        time.sleep(0.2)
+    assert "... laeuft noch: Test" in capsys.readouterr().out
+    # Modell-Pruefung meldet auch, wenn nichts drin ist
+    import zipfile
+    empty = tmp_path / "leer.zip"
+    with zipfile.ZipFile(empty, "w") as z:
+        z.writestr("x.txt", "x")
+    assert "KEINE" in bauen.check_models(empty)
+
+
+def test_gui_build_shows_step_progress_and_elapsed(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    w._build_out = []
+    w._build_progress_start("PyInstaller")
+    assert w.bar_build.maximum() == 0 and "läuft seit 0:0" in w.lbl_build.text()
+    w._build_parse("SCHRITT 2/6: Texterkennung (Tesseract) mitkopieren")
+    assert "Schritt 2/6" in w.lbl_build.text()
+    w._build_parse("FORTSCHRITT: KI-Modelle schreiben 37 % (2.2 von 6.0 GB)")
+    assert w.bar_build.value() == 37 and "2.2 von 6.0 GB" in w.lbl_build.text()
+    w._build_last_output -= 45                               # lange still: Hinweis, dass noch gearbeitet wird
+    w._build_t0 -= 125
+    w._build_tick()
+    assert "läuft seit 2:0" in w.lbl_build.text() and "letzte Meldung vor 4" in w.lbl_build.text()
+    w._build_progress_stop()
+    assert w.lbl_build.isHidden()
     w._closing_asked = True
     w.close()
