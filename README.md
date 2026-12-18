@@ -329,6 +329,17 @@ normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…
 «Stempel entfernen»; die Kopie im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen
 Stempel.
 
+## Felder aendern und Zielpfad
+Was man in ein Feld tippt, wird uebernommen, sobald man das Feld verlaesst (Enter, Tab, Klick) - und jetzt auch,
+wenn man direkt weitergeht (Strg+Enter, anderes Dokument in der Liste, Bild-Taste, Scrollen in der Vorschau,
+Ablegen, Schliessen). Vorher ging die Eingabe dann verloren und der Pfad blieb alt. Waehrend des Tippens zeigt
+*Ablage* den Pfad schon als Vorschau.
+
+## Erkennen: aktuelles Dokument oder alle
+*Erkennen* fragt, wenn die Liste Dokumente hat: **Nur aktuelles Dokument** (wie *Neu erkennen*; Korrekturen
+daran gehen verloren, Strg+Z holt sie zurueck) oder **Alle** (Eingang neu einlesen, Liste und Korrekturen gehen
+verloren). Bei leerer Liste liest *Erkennen* wie bisher direkt den Eingang.
+
 ## Quer oder kopfueber eingescannte Seiten
 Bei Seiten, die per Texterkennung gelesen werden (Scans), erkennt Tesseract zuerst die Lage (OSD, ca. 0.2 s je
 Seite). Liegt die Seite quer oder auf dem Kopf, wird das Bild vor der Texterkennung aufrecht gedreht - der Text

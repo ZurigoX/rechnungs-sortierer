@@ -849,7 +849,27 @@ class Session:
                     self._plan(d)
 
     def _plan(self, d: Doc) -> None:
-        v = d.values
+        root, planner, t = self._make_target(d, d.values)
+        d.root = root
+        d.target = planner.reserve(t) if planner else t
+
+    def target_preview(self, i: int, overrides: dict) -> str:
+        """Ziel, wie es mit geaenderten Werten aussaehe (Eingabe laeuft noch) - ohne etwas zu aendern."""
+        d = self.docs[i]
+        if d.filed:
+            return self.target_text(d)
+        values = {**d.values, **{k: str(v).strip() for k, v in overrides.items()}}
+        root, planner, t = self._make_target(d, values)
+        if planner:
+            p2 = copy.copy(planner)
+            p2.used = set(planner.used) - ({d.target.relative().lower()} if d.target else set())
+            t = p2.reserve(t)
+        if not root:
+            return t.relative()
+        return str(Path(root).joinpath(*t.folder, t.filename))
+
+    def _make_target(self, d: Doc, v: dict):
+        """(Ablage-Wurzel, Namensplaner, Ziel noch ohne eindeutigen Namen) fuer die Werte v."""
         route = self.router.route_for(v.get("Empfaenger", ""))
         spec = self.doctypes.get(v.get("Typ", ""), {})
         supplier = v.get("Lieferant", "").strip()
@@ -865,10 +885,8 @@ class Session:
             t.ext = d.parts[0].pdf.suffix.lower()        # Original behalten: Endung bleibt
         if not supplier and route.unknown_root:
             t.folder, t.type_part = [], None
-            d.root, planner = route.unknown_root, route.unknown_planner
-        else:
-            d.root, planner = route.root, route.planner
-        d.target = planner.reserve(t) if planner else t
+            return route.unknown_root, route.unknown_planner, t
+        return route.root, route.planner, t
 
     def target_text(self, d: Doc) -> str:
         if not d.target:

@@ -6484,3 +6484,68 @@ def test_restored_list_rereads_file_that_had_no_pages(tmp_path, monkeypatch):
     s2 = Session(profile="P", use_ocr=False)
     s2.input_dir = src
     assert s2.restore_state() == [f]
+
+
+def test_gui_typed_value_is_kept_and_target_updates(tmp_path, monkeypatch):
+    """Wert getippt und ohne das Feld zu verlassen weiter (Strg+Enter, anderes Dokument): Wert und Pfad stimmen."""
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    w.table.selectRow(1)
+    w.show_doc(1)
+    ed = w.inputs["Nummer"]
+    ed.setText("X-99")
+    ed.textEdited.emit("X-99")                           # wie Tippen (ohne Enter)
+    w._preview_target()
+    assert "X-99" in w.lbl_target.text() and "Vorschau" in w.lbl_target.text()
+    assert s.docs[1].values["Nummer"] == "2026-002"     # noch nicht uebernommen
+    w.check_and_next()                                   # Strg+Enter
+    assert s.docs[1].values["Nummer"] == "X-99" and "X-99" in s.target_text(s.docs[1])
+    assert s.docs[1].checked
+    # anderes Dokument waehlen, waehrend getippt wird: Wert gehoert zum alten Dokument
+    w.table.selectRow(0)
+    w.show_doc(0)
+    led = w.inputs["Lieferant"].lineEdit()
+    led.setText("Swisscom")
+    led.textEdited.emit("Swisscom")
+    w.table.selectRow(2)
+    w.show_doc(2)
+    assert s.docs[0].values["Lieferant"] == "Swisscom" and "Swisscom" in s.target_text(s.docs[0])
+    assert s.docs[2].values["Lieferant"] == "SBB"
+    assert w.inputs["Lieferant"].currentText() == "SBB"
+    w.undo()                                             # einzeln rueckgaengig
+    assert s.docs[0].values["Lieferant"] == "SBB"
+    w._closing_asked = True
+    w.close()
+
+
+def test_gui_recognize_asks_current_or_all(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    s = w.session
+    w.table.selectRow(1)
+    w.show_doc(1)
+    s.set_value(1, "Leistung", "von Hand")
+    s.set_value(0, "Leistung", "auch von Hand")
+    asked = []
+    w._ask_run_scope = lambda label, n: asked.append((label, n)) or "aktuell"
+    w.run_menu()
+    assert asked == [("Scan 2.pdf S.1", 3)]
+    assert s.docs[1].values["Leistung"] != "von Hand" and s.docs[0].values["Leistung"] == "auch von Hand"
+    w._ask_run_scope = lambda label, n: None             # Abbrechen
+    assert w.run_menu() is False and s.docs[0].values["Leistung"] == "auch von Hand"
+    w._ask_run_scope = lambda label, n: "alle"           # alle: ohne zweite Rueckfrage neu einlesen
+    w.run_menu()
+    w.thread.wait()
+    app.processEvents()
+    assert len(s.docs) == 3 and s.docs[0].values["Leistung"] != "auch von Hand"
+    w._closing_asked = True
+    w.close()

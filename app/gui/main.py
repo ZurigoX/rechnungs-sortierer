@@ -668,10 +668,12 @@ class MainWindow(QMainWindow):
                 w.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
                 if w.isEditable():
                     w.lineEdit().editingFinished.connect(lambda k=key: self._edited(k))
+                    w.lineEdit().textEdited.connect(lambda _t, k=key: self._mark_dirty(k))
                 w.activated.connect(lambda _=0, k=key: self._edited(k))
             else:
                 w = QLineEdit()
                 w.editingFinished.connect(lambda k=key: self._edited(k))
+                w.textEdited.connect(lambda _t, k=key: self._mark_dirty(k))
             self.inputs[key] = w
             pick = QToolButton()
             pick.setText("PDF")
@@ -925,7 +927,7 @@ class MainWindow(QMainWindow):
         self.act_app_export.triggered.connect(self.export_app)
         self.act_data_export.triggered.connect(self.export_data)
         self.act_data_import.triggered.connect(self.import_data)
-        self.act_run.triggered.connect(self.run)
+        self.act_run.triggered.connect(lambda: self.run_menu())
         self.act_file.triggered.connect(self.file_checked)
         self.act_undo.triggered.connect(self.undo)
         self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
@@ -1101,6 +1103,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Schliessen
     def _ask_file_on_close(self) -> bool:
         """Beim Schliessen: geprüfte, noch nicht abgelegte Dokumente jetzt ablegen? False = nicht schliessen."""
+        self._commit_pending()
         if self.thread and self.thread.isRunning():
             return True
         n = sum(1 for d in self.session.docs if d.checked and not d.filed)
@@ -2004,8 +2007,41 @@ class MainWindow(QMainWindow):
             self.lbl_input.setText(f"  Eingang: {old or '(nicht gesetzt)'}")
             self._watch_input()
 
+    def _ask_run_scope(self, label: str, unfiled: int) -> str | None:
+        """'aktuell' | 'alle' | None (abbrechen)."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Erkennen")
+        box.setText("Was soll neu erkannt werden?")
+        box.setInformativeText(f"Nur das aktuelle Dokument «{label}» (eigene Korrekturen daran gehen verloren, "
+                               f"Strg+Z holt sie zurück)\n\noder alle: den Eingang neu einlesen – {unfiled} nicht "
+                               "abgelegte Dokumente und alle Korrekturen gehen verloren.")
+        b_cur = box.addButton("Nur aktuelles Dokument", QMessageBox.ButtonRole.AcceptRole)
+        b_all = box.addButton("Alle", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_cur)
+        box.exec()
+        return {b_cur: "aktuell", b_all: "alle"}.get(box.clickedButton())
+
+    def run_menu(self) -> bool:
+        """Knopf/Menue 'Erkennen': nur das aktuelle Dokument oder alle (Eingang neu lesen)?"""
+        self._commit_pending()
+        if self.thread and self.thread.isRunning():
+            return self.run()                            # 'Abbrechen'
+        row = self.current()
+        unfiled = [d for d in self.session.docs if not d.filed]
+        if row < 0 or not unfiled or self.session.docs[row].filed:
+            return self.run()
+        scope = self._ask_run_scope(self.session.docs[row].label, len(unfiled))
+        if scope == "aktuell":
+            self.reanalyze()
+            self._update_undo()
+            return True
+        if scope == "alle":
+            return self.run(ask=False)
+        return False
+
     @_timed_method("Erkennen starten")
-    def run(self, wait: bool = False) -> bool:
+    def run(self, wait: bool = False, ask: bool = True) -> bool:
         """Eingang (neu) lesen. Liefert False, wenn abgebrochen."""
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
@@ -2014,7 +2050,7 @@ class MainWindow(QMainWindow):
             self.choose_folder()                         # liest den gewaehlten Ordner selbst
             return bool(self.session.input_dir)
         unfiled = [d for d in self.session.docs if not d.filed]
-        if unfiled and not wait and QMessageBox.question(
+        if unfiled and not wait and ask and QMessageBox.question(
                 self, "Neu erkennen", f"{len(unfiled)} nicht abgelegte Dokumente und Korrekturen gehen verloren. "
                                       "Weiter?") != QMessageBox.StandardButton.Yes:
             return False
@@ -2441,6 +2477,10 @@ class MainWindow(QMainWindow):
 
     @_timed_method("Dokument anzeigen")
     def show_doc(self, row: int) -> None:
+        if self._dirty:
+            uid = self._dirty[1]
+            if not (0 <= row < len(self.session.docs) and self.session.docs[row].uid == uid):
+                self._commit_pending()                   # Eingabe gehoert zum vorherigen Dokument
         self.page_index = 0
         if row < 0 or row >= len(self.session.docs):
             if not self.session.docs:
@@ -2703,7 +2743,71 @@ class MainWindow(QMainWindow):
             self.positions.btn_cols.setChecked(False)
 
     # ------------------------------------------------------------ Bearbeiten
+    # ------------------------------------------------------------ Eingabe uebernehmen / Pfad-Vorschau
+    _dirty = None                                        # (Feld, uid des Dokuments) - getippt, noch nicht uebernommen
+
+    def _mark_dirty(self, key: str) -> None:
+        """Im Feld getippt: merken (wird uebernommen, bevor ein anderes Dokument kommt) und Ziel live zeigen."""
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        pend = self._dirty
+        if pend and (pend[0] != key or pend[1] != self.session.docs[row].uid):
+            self._commit_pending()
+        self._dirty = (key, self.session.docs[row].uid)
+        if not hasattr(self, "_preview_timer"):
+            from PySide6.QtCore import QTimer
+            self._preview_timer = QTimer(self)
+            self._preview_timer.setSingleShot(True)
+            self._preview_timer.setInterval(300)
+            self._preview_timer.timeout.connect(self._preview_target)
+        self._preview_timer.start()
+
+    def _field_text(self, key: str) -> str:
+        w = self.inputs[key]
+        return w.currentText() if isinstance(w, QComboBox) else w.text()
+
+    def _preview_target(self) -> None:
+        """Zielpfad mit dem gerade getippten Wert (noch nicht uebernommen)."""
+        pend, row = self._dirty, self.current()
+        if not pend or row < 0 or self.session.docs[row].uid != pend[1]:
+            return
+        from html import escape
+        try:
+            text = self.session.target_preview(row, {pend[0]: self._field_text(pend[0])})
+        except Exception:
+            return
+        self.lbl_target.setText(f"{escape(text)} <span style='color:#777'>(Vorschau – wird beim Verlassen des "
+                                f"Feldes übernommen)</span>")
+
+    def _commit_pending(self) -> None:
+        """Getippten, noch nicht uebernommenen Wert dem Dokument geben, zu dem er gehoert (vor einem Wechsel,
+        Abhaken, Ablegen ...). Vorher ging er verloren, wenn man z. B. mit Strg+Enter weiterging."""
+        pend, self._dirty = self._dirty, None
+        if not pend:
+            return
+        key, uid = pend
+        idx = next((i for i, d in enumerate(self.session.docs) if d.uid == uid), -1)
+        if idx < 0 or self.session.docs[idx].filed:
+            return
+        val = self._field_text(key)
+        if self.session.docs[idx].values.get(key, "") == val.strip():
+            return
+        if idx == self.current():
+            self._edited(key)
+            return
+        self.session.set_value(idx, key, val)
+        self._say_learned()
+        self._update_undo()
+        n = len(self.session.docs)                       # kein Reset: die Auswahl wechselt gerade
+        if n:
+            self.model._groups = None
+            self.model.dataChanged.emit(self.model.index(0, 0), self.model.index(n - 1, len(COLUMNS) - 1))
+        self.say(f"{LABELS.get(key, key)} übernommen: {val.strip()} ({self.session.docs[idx].label})")
+
     def _edited(self, key: str) -> None:
+        if self._dirty and self._dirty[0] == key:
+            self._dirty = None
         row = self.current()
         if row < 0:
             return
@@ -2740,6 +2844,7 @@ class MainWindow(QMainWindow):
 
     @_timed_method("Abhaken")
     def check_and_next(self) -> None:
+        self._commit_pending()                           # Strg+Enter direkt nach dem Tippen
         row = self.current()
         if row < 0:
             return
@@ -3491,6 +3596,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Ablegen / Rueckgaengig
     @_timed_method("Ablegen")
     def file_checked(self) -> None:
+        self._commit_pending()
         n = sum(1 for d in self.session.docs if d.checked and not d.filed)
         if not n:
             self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
