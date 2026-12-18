@@ -6394,3 +6394,93 @@ def test_rotated_copy_and_pagecache_keep_rotation(tmp_path, monkeypatch):
     st = Settings.load()
     pagecache.save_pages(f, st, True, [PageContent(1, "x", "ocr"), PageContent(2, "y", "ocr", rotate=90)])
     assert [p.rotate for p in pagecache.load_pages(f, st, True)] == [0, 90]
+
+
+_HALF_PDF = (b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+             b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n")     # Scanner hat erst den Kopf geschrieben
+
+
+def test_half_written_scan_is_retried_not_swallowed(tmp_path, monkeypatch):
+    """Debug-Log 2026.12.18 11:18: neue Datei gemeldet, '0 Dokument(e)', danach nie wieder versucht."""
+    import os
+    import time
+    from app.pdf import pagecache
+    from app.pdf.reader import PdfProblem
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    f = src / "E77676A2X113106_01012018_000124_000226.pdf"
+    f.write_bytes(_HALF_PDF)
+    s = Session(profile="P", use_ocr=False)
+    with pytest.raises(PdfProblem, match="noch geschrieben"):
+        s.analyze_pdf(f)
+    assert f not in s.known_files() and f in s.not_ready                       # nicht 'erledigt'
+    assert pagecache.load_pages(f, s.settings, False) is None                   # nicht als leer gemerkt
+    # Scanner fertig: gleiche Datei, jetzt mit Seite -> wird gelesen
+    make_pdf(f, ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-124\n"
+                 "Rechnungsdatum: 01.12.2026\nTotal CHF 9.00\n"])
+    old = time.time() - 10
+    os.utime(f, (old, old))
+    docs = s.analyze_pdf(f)
+    assert len(docs) == 1 and f not in s.not_ready
+
+
+def test_gui_half_written_scan_on_network_waits_then_appears(tmp_path, monkeypatch):
+    app = _qt()
+    import os
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("RS_NETZ_TEST", str(src))                                 # Eingang 'auf N:'
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    n = len(w.session.docs)
+    f = src / "E77676A2X113106_01012018_000124_000226.pdf"
+    f.write_bytes(_HALF_PDF)
+    old = time.time() - 10
+    os.utime(f, (old, old))
+    w.chk_auto.setChecked(True)
+    w.check_new(wait=True)                    # 1. Suche: neu, aber noch nicht zweimal gleich -> warten
+    assert len(w.session.docs) == n and not (w.thread and w.thread.isRunning())
+    w.check_new(wait=True)                    # 2. Suche: gleich geblieben -> lesen; 0 Seiten -> Meldung, kein Haken
+    if w.thread:
+        w.thread.wait()
+    app.processEvents()
+    assert "noch geschrieben" in w.log.toPlainText() and f not in w.session.known_files()
+    w.check_new(wait=True)                    # unveraendert: nicht dauernd neu versuchen
+    assert not (w.thread and w.thread.isRunning() and f in (w.thread.pdfs or []))
+    # Scanner fertig
+    make_pdf(f, ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-124\n"
+                 "Rechnungsdatum: 01.12.2026\nTotal CHF 9.00\n"])
+    os.utime(f, (old, old))
+    for _ in range(2):                        # zweimal sehen (fertig?), dann lesen
+        w.check_new(wait=True)
+        if w.thread:
+            w.thread.wait()
+        app.processEvents()
+    assert any(d.parts[0].pdf == f for d in w.session.docs)
+    w._closing_asked = True
+    w.close()
+
+
+def test_restored_list_rereads_file_that_had_no_pages(tmp_path, monkeypatch):
+    """Alte Liste (vor 0.9.29) mit einer Datei ohne Dokument und ohne gelesene Seiten: beim Start nochmals."""
+    import json
+    from app.pdf.pagecache import file_stamp
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.input_dir = src
+    s.analyze(s.collect(src))
+    s.save_state()
+    p = s.state_path()
+    data = json.loads(p.read_text(encoding="utf-8"))
+    f = src / "neu.pdf"
+    make_pdf(f, ["SBB AG\nRechnung\nRechnungsnummer: 2026-777\nTotal CHF 1.00\n"])
+    data["dateien"][str(f)] = list(file_stamp(f))                              # 'bekannt', aber nie gelesen
+    p.write_text(json.dumps(data), encoding="utf-8")
+    s2 = Session(profile="P", use_ocr=False)
+    s2.input_dir = src
+    assert s2.restore_state() == [f]

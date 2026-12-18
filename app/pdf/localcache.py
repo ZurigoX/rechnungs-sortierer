@@ -70,6 +70,14 @@ class LocalCopies:
                     self.dir.mkdir(parents=True, exist_ok=True)
                     tmp = local.with_suffix(".tmp")
                     shutil.copyfile(path, tmp)
+                    after = path.stat()
+                    if (tmp.stat().st_size != st.st_size or after.st_size != st.st_size
+                            or after.st_mtime_ns != st.st_mtime_ns):
+                        # waehrend des Kopierens veraendert: wird noch geschrieben (Scanner) - nicht merken
+                        debuglog.log("Datei wird noch geschrieben", datei=path.name, vorher=st.st_size,
+                                     nachher=after.st_size)
+                        tmp.unlink(missing_ok=True)
+                        return path
                     os.replace(tmp, local)
                 self._map[path] = local
                 return local

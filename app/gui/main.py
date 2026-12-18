@@ -341,10 +341,13 @@ class NewFilesThread(QThread):
     """Neue Dateien im Eingang suchen (Netzlaufwerk: nicht im Hauptfenster). done(fertige, noch geschrieben)."""
     done = Signal(list, bool, object)            # fertige neue, noch geschrieben, ganze Liste (None: Fehler)
 
-    def __init__(self, session: Session, folder: Path, known: set):
+    def __init__(self, session: Session, folder: Path, known: set, prev: dict | None = None, force: bool = False):
         super().__init__()
         self.session, self.folder, self.known = session, folder, known
         self.seconds = 0.0
+        self.prev = dict(prev or {})          # Netzlaufwerk: Stand neuer Dateien bei der letzten Suche
+        self.stamps: dict = {}
+        self.force = force
 
     def run(self) -> None:
         import time
@@ -355,14 +358,22 @@ class NewFilesThread(QThread):
             listing = self.session.collect(self.folder)
             if not listing and not self.folder.is_dir():
                 listing = None                           # Eingang nicht erreichbar: nichts daraus schliessen
+            import os
+            remote = self.session.local._is_remote(self.folder)
             for p in listing:
                 if p in self.known:
                     continue
                 try:
-                    st = fscache.stat(p)                # aus der Ordnerliste - kein weiterer Serverzugriff
+                    # Netzlaufwerk: neue Dateien frisch fragen (die Ordnerliste des Servers kann Sekunden alt sein)
+                    st = os.stat(p) if remote else fscache.stat(p)
                 except OSError:
                     continue
-                if st.st_size > 0 and time.time() - st.st_mtime > 2:
+                stamp = (st.st_size, st.st_mtime_ns)
+                self.stamps[p] = stamp
+                if not self.force and self.session.not_ready.get(p, ()) == stamp:
+                    continue                             # schon ohne Seiten gelesen und seither unveraendert
+                stable = not remote or self.prev.get(p) == stamp   # Netz: zweimal gleich gross = fertig
+                if st.st_size > 0 and time.time() - st.st_mtime > 2 and stable:
                     ready.append(p)
                 else:
                     busy = True                          # Scanner schreibt noch
@@ -2217,8 +2228,7 @@ class MainWindow(QMainWindow):
         known = set(self.session.known_files())
         if self.thread and self.thread.isRunning() and self.thread.pdfs:
             known |= set(self.thread.pdfs)
-        job = NewFilesThread(self.session, Path(d), known)
-        job.force = force
+        job = NewFilesThread(self.session, Path(d), known, getattr(self, "_new_stamps", {}), force)
         self._newfiles = job
         self._old_threads.append(job)
         job.done.connect(self._new_files_found)
@@ -2231,6 +2241,7 @@ class MainWindow(QMainWindow):
         job = self.sender()
         if job is None or job.session is not self.session:
             return                                       # anderes Profil
+        self._new_stamps = getattr(job, "stamps", {})       # fuer 'fertig geschrieben?' bei der naechsten Suche
         if listing is not None:
             gone = self.session.note_listing(listing)   # abgelegte Originale, die nicht mehr im Eingang liegen
             if gone:

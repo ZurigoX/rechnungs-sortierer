@@ -90,8 +90,8 @@ def load_pages(pdf: Path, settings, use_ocr: bool):
 
 def save_pages(pdf: Path, settings, use_ocr: bool, pages) -> None:
     """Seiten speichern - nicht, wenn die Texterkennung fehlte (dann beim naechsten Mal neu versuchen)."""
-    if any(p.method == "ocr_failed" for p in pages):
-        return
+    if not pages or any(p.method == "ocr_failed" for p in pages):
+        return                                    # keine Seiten (halb geschriebene Datei): nicht merken
     key = _key(pdf, settings, use_ocr)
     data = _read(key) or {}
     data["pages"] = [[p.number, p.text, p.method] + ([p.rotate] if getattr(p, "rotate", 0) else []) for p in pages]

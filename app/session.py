@@ -227,6 +227,7 @@ class Session:
         self._forgotten: set[Path] = set()          # abgelegt und aus dem Eingang verschwunden: wieder 'neu'
         self._rot: dict[Path, dict[int, int]] = {}  # quer/kopfueber gescannt: Seite -> Drehung (Grad)
         self.filed_docs: list[Doc] = []             # abgelegt und aus der Liste genommen (Oberflaeche)
+        self.not_ready: dict[Path, tuple | None] = {}  # ohne Seiten gelesen (noch geschrieben?): Datei -> Stand
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -371,6 +372,15 @@ class Session:
         if formats.kind(pdf) == "mail":
             return self._analyze_mail(pdf, progress)
         pages = self.read_pages(pdf, progress=progress)
+        if not pages:
+            # keine einzige Seite: meist schreibt der Scanner noch (halbe Datei geholt). Nicht als erledigt merken -
+            # die Suche nach neuen Dateien versucht es wieder, sobald sich die Datei aendert
+            self.local.forget(pdf)
+            from app.pdf.pagecache import file_stamp
+            self.not_ready[Path(pdf)] = file_stamp(pdf)
+            raise PdfProblem("keine Seiten gelesen – Datei wird vermutlich noch geschrieben; "
+                             "wird erneut versucht, sobald sie fertig ist")
+        self.not_ready.pop(Path(pdf), None)
         self.pages[pdf] = pages
         self._forgotten.discard(pdf)                     # wieder im Eingang und neu gelesen
         out = []
@@ -776,10 +786,18 @@ class Session:
                 in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
             except OSError:
                 in_input = []
+            with_docs = {Path(a) for raw in data.get("dokumente") or [] for a, *_ in (raw.get("parts") or [])
+                         if isinstance(a, str)}
             listed, folder = set(in_input), fscache.norm(self.input_dir)
             # Datei direkt im Eingang, aber nicht in der Liste: fehlt (nicht einzeln beim Server nachfragen)
             unchanged = {f for f, stamp in files.items()
                          if (f in listed or fscache.norm(f.parent) != folder) and file_stamp(f) == stamp}
+            # Datei ohne Dokument, deren Seiten nie gelesen wurden (0 Seiten - halb geschrieben geholt): nochmals
+            from app.pdf import pagecache
+            for f in [f for f in unchanged if f not in with_docs]:
+                cached = pagecache.load_pages(f, self.settings, self.use_ocr)
+                if not cached:
+                    unchanged.discard(f)
             for f in unchanged:
                 self._stamps[Path(f)] = tuple(files[f])
             for k, v in (data.get("drehung") or {}).items():       # quer gescannte Seiten: gleich aufrecht zeigen

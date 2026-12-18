@@ -292,6 +292,12 @@ unterstuetzte Dateiarten, leer).
   zu viert gleichzeitig geholt. Im Hauptfenster: die Summe der Positionen wird nicht mehr nach jeder
   vorgeladenen Seite ueber alle Seiten neu berechnet, Erklaerungen werden gemerkt, und das Vorladen des alten
   Profils endet beim Profilwechsel.
+- **Neue Scans auf dem Netzlaufwerk (0.9.29):** eine neue Datei wird erst gelesen, wenn sie bei zwei Suchen
+  hintereinander gleich gross ist (der Scanner schreibt sonst evtl. noch). Aendert sie sich waehrend des
+  Holens, wird die halbe Kopie verworfen. Liefert eine Datei keine einzige Seite, steht im Log «wird vermutlich
+  noch geschrieben» - sie gilt NICHT als erledigt und wird erneut gelesen, sobald sie sich aendert (Knopf
+  *Neue Dateien erkennen*: sofort). Vorher konnte so eine Datei mit «0 Dokument(e)» fuer immer aus der Liste
+  verschwinden; solche Dateien aus aelteren gespeicherten Listen werden beim Start nochmals gelesen.
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.
