@@ -283,17 +283,45 @@ unterstuetzte Dateiarten, leer).
 - **Profilwechsel und Speichern:** Lieferanten-Ordner werden in einem einzigen Zugriff und im Hintergrund
   gelesen (Auswahlliste wird danach ergaenzt); beim Speichern der Liste werden die beim Lesen erfassten
   Dateiangaben verwendet. Der Profil-Dialog prueft Ordner mit Zeitlimit (3 s).
+- **Grosser Eingang auf dem Netzlaufwerk (0.9.26):** der Eingang wird mit *einer* Ordnerliste gelesen
+  (Groesse und Aenderungszeit kommen mit; vorher eine Rueckfrage beim Server je Datei, ueber 80 s). Waehrend
+  Start/Profilwechsel den Eingang lesen, sucht die App nicht zusaetzlich nach neuen Dateien (vorher lasen
+  bis zu drei Durchgaenge denselben Ordner gleichzeitig); auf dem Netzlaufwerk nur noch der 60-s-Takt (nicht
+  zusaetzlich alle 20 s), bei langsamem Lesen seltener (bis 10 min). Zielnamen: in neuen Ordnern keine
+  Rueckfrage, sonst eine Ordnerliste statt einer Rueckfrage je Datei. Dateien der gespeicherten Liste werden
+  zu viert gleichzeitig geholt. Im Hauptfenster: die Summe der Positionen wird nicht mehr nach jeder
+  vorgeladenen Seite ueber alle Seiten neu berechnet, Erklaerungen werden gemerkt, und das Vorladen des alten
+  Profils endet beim Profilwechsel.
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.
 
 ## Bezahlt-Stempel
-Feld **Bezahlt** in der Maske (Datum, *Heute*, ✕; auch `24.12.2026` wird verstanden): beim Ablegen kommt oben
-rechts auf Seite 1 ein roter Stempel «Bezahlt: 2026.12.24» (steht dort Text: oben links bzw. unten). Der
-Stempel ist eine PDF-Anmerkung: in jedem PDF-Programm sichtbar und gedruckt, wieder entfernbar; die Seite
+Feld **Bezahlt** in der Maske: Datum eintippen (`2026.12.24`, `24.12.2026`, `25. Dezember 2026`), 📅 Kalender,
+*Heute*, *PDF* (Datum im PDF markieren, auch ausgeschrieben) oder ✕. Steht im Text z. B. «Betrag dankend
+erhalten am 03.11.2026» oder «bezahlt am ...», erscheint darunter ein Vorschlag zum Uebernehmen (nicht bei
+«zahlbar bis», «bitte bezahlen bis»).
+
+Beim Ablegen kommt auf Seite 1 ein roter Stempel:
+
+    Bezahlt: 2026.12.24
+    ZurigoX
+
+Die zweite Zeile ist der Windows-Benutzer (`USERNAME`). Anderer Name: `--einstellen stempel_name="Markus"`
+(allgemein) oder `--profil P --einstellen stempel_name=...` (nur dieses Profil); `stempel_name=-` = ohne Namen.
+
+**Ort:** *automatisch* (Standard) sucht eine Stelle, unter der nichts Sichtbares liegt - geprueft am Pixelbild
+der Seite (auch Scans ohne Textebene, Logos, Bilder, Linien) und an Text, OCR-Woertern, Bildern und
+Zeichnungen: zuerst die vier Ecken, dann am oberen/unteren Rand entlang, dann irgendwo. Gibt es keinen
+freien Platz, kommt der Stempel in die Ecke, die am wenigsten verdeckt, und im Logfenster steht ein Hinweis.
+Je Dokument waehlbar unter *Ort* (Ecke) oder mit *PDF* daneben eine Stelle auf Seite 1 in der Vorschau
+markieren. Standard fuer alle: `--einstellen stempel_ort="unten rechts"`.
+
+Der Stempel ist eine PDF-Anmerkung: in jedem PDF-Programm sichtbar und gedruckt, wieder entfernbar; die Seite
 selbst bleibt unveraendert. Er wird vor dem Speichern gesetzt - *Rueckgaengig* nach dem Ablegen funktioniert
-normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…* (leer = entfernen; die Kopie
-im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen Stempel.
+normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…* (Datum mit Kalender, Ort,
+«Stempel entfernen»; die Kopie im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen
+Stempel.
 
 ## Unterordner je Lieferant
 *Listen > Lieferanten > Unterordner nach*: was die Ordner unter dem Lieferanten-Ordner bestimmt - Leistungsart,
@@ -466,6 +494,9 @@ Ohne `--ablegen` ist jeder Lauf ein Probelauf. Mit `--ablegen`:
   erkannten Text als unsichtbare Textebene; Schriften mit "privaten" Zeichen (Bank-PDF/A) werden so
   repariert, dass Kopieren und Suchen lesbaren Text liefert. Das Original bleibt unveraendert.
   Ausschalten: `"ocr_textebene": false` in `settings.json`.
+- Ein abgelegtes Original, das danach nicht mehr im Eingang liegt (archiviert oder weggenommen), ist
+  vergessen: legt man dieselbe Datei wieder in den Eingang (z. B. aus dem Archiv zurueckgeholt), wird sie
+  wie eine neue Datei erkannt - auch nach einem Neustart.
 - Bereits abgelegte Seiten derselben Datei werden uebersprungen. Liegt dasselbe Dokument aus einer
   anderen Datei schon da (gleicher Name, gleiche Seitenzahl, fast gleicher Text, z. B. zwei
   Scan-Versionen), wird es als "Duplikat" nicht nochmals abgelegt.

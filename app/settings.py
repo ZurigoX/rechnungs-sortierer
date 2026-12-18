@@ -103,6 +103,8 @@ class Settings:
     ordner_installation: str = ""   # zuletzt gewaehlter Ordner fuer Installationspakete / Setup
     ordner_daten: str = ""          # zuletzt gewaehlter Ordner fuer Benutzerdaten (Export/Import)
     metadaten_xml: bool = False  # Angaben als .xml neben dem abgelegten PDF speichern
+    stempel_name: str = ""     # zweite Zeile im Bezahlt-Stempel: leer = Windows-Benutzer, "-" = kein Name
+    stempel_ort: str = "automatisch"   # automatisch | oben rechts | oben links | unten rechts | unten links
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300
     # Ablage und Dateinamen. Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung}

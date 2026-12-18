@@ -96,11 +96,11 @@ def attachments_dir() -> Path:
 
 def preview_pdf(path: str | Path) -> Path:
     """PDF zum Lesen und Anzeigen. Bei PDFs die Datei selbst, sonst eine zwischengespeicherte Vorschau."""
-    with debuglog.timed('Vorschau-PDF', datei=Path(path).name):
-        path = Path(path)
-        k = kind(path)
-        if k in (None, "pdf"):
-            return path
+    path = Path(path)
+    k = kind(path)
+    if k in (None, "pdf"):
+        return path                        # PDF: nichts zu tun (nicht protokollieren - wird sehr oft gefragt)
+    with debuglog.timed('Vorschau-PDF', datei=path.name):
         target = preview_dir() / f"{path.stem[:40]}_{_stamp_key(path)}.pdf"
         if target.exists():
             return target

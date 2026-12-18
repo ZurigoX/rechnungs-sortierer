@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 TTL = 10.0
+LIST_TTL = 300.0          # aus einer Ordnerliste (os.scandir) - die naechste Liste erneuert die Angaben ohnehin
 _cache: dict[str, tuple[float, object]] = {}
 _lock = threading.Lock()
 
@@ -28,7 +29,7 @@ def stat(path):
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
-    if hit is not None and now - hit[0] < TTL:
+    if hit is not None and now < hit[0]:
         if isinstance(hit[1], OSError):
             raise hit[1]
         return hit[1]
@@ -36,11 +37,17 @@ def stat(path):
         st = os.stat(str(path))
     except OSError as e:
         with _lock:
-            _cache[key] = (now, e)
+            _cache[key] = (now + TTL, e)
         raise
     with _lock:
-        _cache[key] = (now, st)
+        _cache[key] = (now + TTL, st)
     return st
+
+
+def put(path, st, ttl: float = LIST_TTL) -> None:
+    """Angaben aus einer Ordnerliste merken (os.DirEntry.stat(): unter Windows ohne eigenen Serverzugriff)."""
+    with _lock:
+        _cache[norm(path)] = (time.monotonic() + ttl, st)
 
 
 def forget(path=None) -> None:

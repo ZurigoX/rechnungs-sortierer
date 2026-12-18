@@ -265,6 +265,16 @@ def _listdir(path: Path) -> list[str]:
         return []
 
 
+def _listnames(path: Path) -> set[str] | None:
+    """Alle Namen eines Ordners (ein Zugriff fuer alle Zieldateien darin statt einer Rueckfrage je Datei)."""
+    import os
+    try:
+        with os.scandir(path) as it:
+            return {os.path.normcase(e.name) for e in it}
+    except OSError:
+        return None
+
+
 class NamePlanner:
     """Verhindert gleiche Zielnamen und nutzt bestehende Ordner der Ablage."""
 
@@ -348,19 +358,25 @@ class NamePlanner:
         target.folder, target.new_folders = parts, new
         return target
 
-    def _exists(self, rel: str) -> bool:
+    def _exists(self, rel: str, target: Target | None = None) -> bool:
         if rel.lower() in self.used:
             return True
         if not self.root:
             return False
+        if target is not None and target.new_folders:
+            return False                       # Ordner gibt es noch nicht: die Datei auch nicht (kein Zugriff)
         p = self.root / Path(*PureWindowsPath(rel).parts)
-        return FS.get("exists", p, p.exists)
+        names = FS.get("files", p.parent, lambda: _listnames(p.parent))
+        if names is None:                      # Ordner nicht lesbar: einzeln nachsehen
+            return FS.get("exists", p, p.exists)
+        import os
+        return os.path.normcase(p.name) in names
 
     def reserve(self, target: Target) -> Target:
         self.resolve_folders(target)
         base_l, base_k = target.name_lang, target.name_kurz
         n = 1
-        while self._exists(target.relative()):
+        while self._exists(target.relative(), target):
             n += 1
             target.name_lang, target.name_kurz = f"{base_l}_{n}", f"{base_k}_{n}"
         self.used.add(target.relative().lower())

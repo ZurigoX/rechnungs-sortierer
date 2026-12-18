@@ -69,19 +69,42 @@ def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
     """Alle verarbeitbaren Dateien eines Ordners (PDF, Mail, Office, Text, Bild; sortiert).
 
     Ordner mit '_' oder '.' am Anfang werden uebersprungen."""
+    from app import fscache
     from app.formats import is_supported
-    if path.is_file():
-        return [path]
-    if not path.is_dir():
-        return []
-    files = path.rglob("*") if recursive else path.glob("*")
-    out = []
-    for f in files:
-        rel = f.relative_to(path).parts
-        if any(p.startswith(("_", ".")) for p in rel[:-1]):
+    path = Path(path)
+    out: list[Path] = []
+    todo = [path]
+    first = True
+    while todo:
+        folder = todo.pop()
+        # os.scandir: Name, 'Datei?', Groesse und Aenderungszeit kommen unter Windows mit der Liste - EIN Zugriff
+        # auf das Netzlaufwerk statt einer Rueckfrage je Datei (vorher bei grossen Eingaengen ueber 80 s)
+        try:
+            it = os.scandir(folder)
+        except NotADirectoryError:
+            return [path] if first else out
+        except OSError:
+            if first:
+                return [path] if path.is_file() else []
             continue
-        if f.is_file() and is_supported(f):
-            out.append(f)
+        first = False
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir():
+                        if recursive and not e.name.startswith(("_", ".")):
+                            todo.append(Path(e.path))
+                        continue
+                    if not e.is_file() or not is_supported(e.name):
+                        continue
+                    p = Path(e.path)
+                    try:
+                        fscache.put(p, e.stat())          # Windows: ohne weiteren Serverzugriff
+                    except OSError:
+                        pass
+                    out.append(p)
+                except OSError:
+                    continue
     return sorted(out, key=lambda p: str(p).lower())
 
 
@@ -789,8 +812,9 @@ _SETTING_KEYS = {"ablage": "target_dir", "archiv": "archive_dir", "eingang": "in
                  "unbekannt": "unbekannt_dir", "profil": "aktives_profil", "ki": "ki_modus",
                  "xml": "metadaten_xml",
                  "name": "eigene_namen", "eigene_namen": "eigene_namen", "dateiname": "dateiname",
-                 "typ_unterordner": "typ_unterordner", "modell": "ollama_model"}
-_PROFILE_KEYS = {"eingang", "archiv", "unbekannt"}
+                 "typ_unterordner": "typ_unterordner", "modell": "ollama_model",
+                 "stempel_name": "stempel_name", "stempel_ort": "stempel_ort"}
+_PROFILE_KEYS = {"eingang", "archiv", "unbekannt", "stempel_name"}
 _RECIPIENT_KEYS = {"ablage", "unbekannt", "namen", "namen+", "adresse", "adresse+", "adresse-"}
 _LIST_KEYS = {"namen": "namen", "adresse": "adressen"}       # Listen: mehrere Werte mit ; trennen
 
@@ -916,6 +940,11 @@ def _settings_cmd(pairs: list[str], profile_name: str | None = None) -> int:
                 return 2
             setattr(st, attr, val.lower() in ("ja", "an", "1", "true"))
             continue
+        if attr == "stempel_ort":
+            from app.pdf.stamp import POSITIONS
+            if val not in POSITIONS:
+                print(f"FEHLER: stempel_ort={' | '.join(POSITIONS)}")
+                return 2
         if attr == "ki_modus" and val not in ("aus", "auto", "immer"):
             print("FEHLER: ki=aus, ki=auto (nur wenn unsicher) oder ki=immer")
             return 2

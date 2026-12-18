@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -82,6 +83,7 @@ class Doc:
     uid: int = field(default_factory=lambda: next(_UID))   # bleibt bei Kopien fuer Rueckgaengig gleich
     learned_sig: str = ""          # Stand der Werte beim letzten Lernen (nicht doppelt lernen)
     tax_path: Path | None = None   # Kopie im Steuerordner (Steuerunterlage)
+    stamp_pos: str = ""            # Ort des Bezahlt-Stempels ('' = Einstellung; Ecke oder 'x,y' aus der Vorschau)
 
     @property
     def filed(self) -> bool:
@@ -220,6 +222,7 @@ class Session:
         self.auto_learned: list[str] = []           # beim Ablegen automatisch Gelerntes (Meldungen)
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
+        self._forgotten: set[Path] = set()          # abgelegt und aus dem Eingang verschwunden: wieder 'neu'
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -342,6 +345,7 @@ class Session:
             return self._analyze_mail(pdf, progress)
         pages = self.read_pages(pdf, progress=progress)
         self.pages[pdf] = pages
+        self._forgotten.discard(pdf)                     # wieder im Eingang und neu gelesen
         out = []
         if formats.keeps_original(pdf):                   # Original wird ganz abgelegt: ein Dokument
             segs = [Segment(1, max(len(pages), 1), 1.0, ["ganze Datei"])]
@@ -504,6 +508,7 @@ class Session:
                 self.errors.append((a, str(e)))
         pages = self.read_pages(mail, progress=progress)
         self.pages[mail] = pages
+        self._forgotten.discard(mail)
         if formats.body_relevant(info, bool(docs)):
             seg = Segment(1, max(len(pages), 1), 1.0, ["Mailtext"])
             docs.insert(0, self._doc_from_row([Part(mail, seg.page_from, seg.page_to)], self._analyze(pages, seg, 1)))
@@ -534,8 +539,63 @@ class Session:
         self.replan()
 
     def known_files(self) -> set[Path]:
-        """Dateien, die schon in der Liste sind (oder gelesen wurden)."""
-        return set(self.pages) | {p.pdf for d in self.docs for p in d.parts} | set(self._restored_files)
+        """Dateien, die schon in der Liste sind (oder gelesen wurden).
+
+        Abgelegte Originale, die danach aus dem Eingang verschwunden sind (archiviert oder weggenommen), gehoeren
+        nicht mehr dazu: legt man dieselbe Datei wieder in den Eingang, wird sie erneut erkannt."""
+        out = set(self.pages) | set(self._restored_files)
+        for d in self.docs:
+            for p in d.parts:
+                if not d.filed or p.pdf not in self._forgotten:
+                    out.add(p.pdf)
+        return out
+
+    def _open_files(self) -> set[Path]:
+        """Originale (Mail statt ausgepacktem Anhang), zu denen noch nicht abgelegte Dokumente gehoeren."""
+        from app.formats import origin_of
+        return {origin_of(p.pdf) for d in self.docs if not d.filed for p in d.parts}
+
+    def forget_file(self, pdf: Path) -> None:
+        """Abgelegte Datei vergessen: kommt sie wieder in den Eingang, wird sie neu gelesen und erkannt."""
+        from app import fscache
+        from app.formats import origin_of
+        pdf = Path(pdf)
+        related = {pdf} | {p.pdf for d in self.docs for p in d.parts if origin_of(p.pdf) == pdf}
+        for f in related:
+            self._forgotten.add(f)
+            self.pages.pop(f, None)
+            self._restored_files.discard(f)
+            self._stamps.pop(f, None)
+            self.local.forget(f)                   # gleicher Pfad, evtl. anderer Inhalt: neu kopieren
+            fscache.forget(f)
+            for cache in (self._words, self._sizes):
+                for k in [k for k in cache if k[0] == f]:
+                    cache.pop(k, None)
+            for k in [k for k in self._logos if k[0] == f]:
+                self._logos.pop(k, None)
+
+    def note_listing(self, listing: list[Path]) -> list[Path]:
+        """Liste des Eingangs (neue Dateien suchen): erledigte Dateien (alle Dokumente abgelegt), die nicht mehr im
+        Eingang liegen, vergessen. Liefert die vergessenen Dateien."""
+        if not self.input_dir:
+            return []
+        from app import fscache
+        from app.formats import origin_of
+        listed = {fscache.norm(p) for p in listing}
+        base = fscache.norm(self.input_dir)
+        open_ = self._open_files()
+        cands = set(self.pages) | set(self._restored_files) | {
+            origin_of(p.pdf) for d in self.docs if d.filed for p in d.parts}
+        gone = []
+        for f in sorted(cands):
+            if f in self._forgotten or f in open_ or "anhaenge" in f.parts:
+                continue
+            n = fscache.norm(f)
+            if n in listed or not n.startswith(base + os.sep):
+                continue                                # liegt noch da, oder gar nicht im Eingang
+            self.forget_file(f)
+            gone.append(f)
+        return gone
 
     def insert_sorted(self, docs: list[Doc]) -> int:
         """Nachtraeglich erkannte Dokumente nach Dateinamen einreihen. Liefert die Position des ersten."""
@@ -630,7 +690,7 @@ class Session:
                 docs.append({
                     "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
                     "values": d.values, "detected": d.detected, "confidence": d.confidence,
-                    "checked": d.checked,
+                    "checked": d.checked, "stempel_ort": d.stamp_pos,
                     "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
                                for t in ([v] if isinstance(v, Table) else (v or []))]
                     + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
@@ -671,7 +731,16 @@ class Session:
             if Path(data.get("eingang") or ".") != Path(self.input_dir):
                 return None
             files = {Path(k): tuple(v) for k, v in (data.get("dateien") or {}).items()}
-            unchanged = {f for f, stamp in files.items() if file_stamp(f) == stamp}
+            # zuerst den Eingang auflisten: liefert Groesse/Zeit aller Dateien in einem Zugriff (Netzlaufwerk),
+            # danach kostet der Vergleich unten keine Rueckfrage beim Server mehr je Datei
+            try:
+                in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
+            except OSError:
+                in_input = []
+            listed, folder = set(in_input), fscache.norm(self.input_dir)
+            # Datei direkt im Eingang, aber nicht in der Liste: fehlt (nicht einzeln beim Server nachfragen)
+            unchanged = {f for f, stamp in files.items()
+                         if (f in listed or fscache.norm(f.parent) != folder) and file_stamp(f) == stamp}
             for f in unchanged:
                 self._stamps[Path(f)] = tuple(files[f])
             docs = []
@@ -686,6 +755,7 @@ class Session:
                 d = Doc(parts, dict(raw.get("values") or {}), dict(raw.get("detected") or {}),
                         {k: float(v) for k, v in (raw.get("confidence") or {}).items()}, row)
                 d.checked = bool(raw.get("checked"))
+                d.stamp_pos = str(raw.get("stempel_ort") or "")
                 for t in raw.get("tables") or []:
                     try:
                         key = (Path(t["pdf"]), int(t["seite"]))
@@ -703,10 +773,6 @@ class Session:
             self.errors.clear()
             self._restored_files = unchanged
             self.replan()
-            try:
-                in_input = self.collect(self.input_dir) if Path(self.input_dir).is_dir() else []
-            except OSError:
-                in_input = []
             return [f for f in in_input if f not in unchanged]
 
     # ------------------------------------------------------------ Ziel berechnen
@@ -818,6 +884,9 @@ class Session:
                     pass
             self.reload_lists()
         self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
+        for d in self.docs:                             # Originale wieder im Eingang: gehoeren wieder dazu
+            if not d.filed:
+                self._forgotten.difference_update(p.pdf for p in d.parts)
         from app.storage.naming import FS
         FS.clear()
         self.replan()
@@ -1112,14 +1181,19 @@ class Session:
                 d.status, d.message = "Fehler", f"Ablage gibt es nicht: {d.root}"
                 continue
             paid = d.values.get("Bezahlt", "")
+            placed: list = []
             if paid:                                      # Bezahlt-Stempel beim Schreiben (gleiche Datei)
                 from app.pdf import stamp
-                writer.postprocess = lambda doc, paid=paid: stamp.apply(doc, paid)
+                user, pos, extra = self.stamp_user(), self.stamp_position(d), self._stamp_obstacles(d)
+                writer.postprocess = lambda doc, paid=paid, user=user, pos=pos, extra=extra: placed.append(
+                    stamp.apply(doc, paid, user, pos, extra))
             try:
                 res = writer.file_parts([(p.pdf, p.page_from, p.page_to) for p in d.parts],
                                         d.target.folder, d.target.filename, root=d.root)
             finally:
                 writer.postprocess = None
+            if placed and placed[-1].note and res.status == "abgelegt":
+                res.message = (res.message + "; " if res.message else "") + placed[-1].note
             if paid and res.status == "abgelegt" and d.target.ext != ".pdf":
                 res.message = (res.message + "; " if res.message else "") + \
                     "Bezahlt-Stempel nur bei PDF möglich (Original abgelegt)"
@@ -1169,20 +1243,51 @@ class Session:
             return res.message
         return f"Steuerordner: {res.path}" + (" (war schon da)" if res.status != "abgelegt" else "")
 
-    def stamp_filed(self, i: int, date: str) -> str:
-        """Bezahlt-Stempel auf ein bereits abgelegtes PDF setzen ('' = entfernen). Liefert eine Meldung."""
+    def set_stamp_pos(self, i: int, position: str) -> None:
+        """Ort des Bezahlt-Stempels fuer dieses Dokument ('' = wie eingestellt)."""
+        d = self.docs[i]
+        if d.filed or d.stamp_pos == position:
+            return
+        self.checkpoint("Ort des Bezahlt-Stempels")
+        d.stamp_pos = position
+
+    def stamp_user(self) -> str:
+        """Name im Bezahlt-Stempel (Profil, allgemeine Einstellung oder Windows-Benutzer)."""
+        return self.profile.stamp_user(self.settings)
+
+    def stamp_position(self, d: Doc) -> str:
+        return d.stamp_pos or getattr(self.settings, "stempel_ort", "") or "automatisch"
+
+    def _stamp_obstacles(self, d: Doc) -> list:
+        """Scan: Woerter der Texterkennung auf der ersten Seite (sonst sieht der Stempel nur das Pixelbild)."""
+        if not d.parts:
+            return []
+        pdf, no = d.parts[0].pdf, d.parts[0].page_from
+        try:
+            return list(self.words_for(pdf, no)) if self.needs_ocr_words(pdf, no) else []
+        except Exception:
+            return []
+
+    def stamp_filed(self, i: int, date: str, position: str | None = None) -> str:
+        """Bezahlt-Stempel auf ein bereits abgelegtes PDF setzen ('' = entfernen). Liefert eine Meldung.
+        position: Ort ('' / None = wie beim Dokument eingestellt)."""
         from app.pdf import stamp
         d = self.docs[i]
         if not d.filed or not d.path or Path(d.path).suffix.lower() != ".pdf" or not Path(d.path).exists():
             return "Stempel nur auf abgelegte PDF-Dateien"
+        if position is not None:
+            d.stamp_pos = position
+        pos, user = self.stamp_position(d), self.stamp_user()
         try:
-            stamp.stamp_file(d.path, date)
+            where = stamp.stamp_file(d.path, date, user, pos)
             if d.tax_path and Path(d.tax_path).exists():      # Kopie im Steuerordner gleich mit
-                stamp.stamp_file(d.tax_path, date)
+                stamp.stamp_file(d.tax_path, date, user, pos)
         except Exception as e:
             return f"Stempel nicht möglich: {type(e).__name__}: {e}"
         d.values["Bezahlt"] = date
-        return (f"Bezahlt-Stempel {date} gesetzt: {d.path}" if date else f"Bezahlt-Stempel entfernt: {d.path}")
+        if not date:
+            return f"Bezahlt-Stempel entfernt: {d.path}"
+        return f"Bezahlt-Stempel {date} gesetzt ({where.where}): {d.path}" + (f"\n⚠ {where.note}" if where.note else "")
 
     def add_tax_marker(self, i: int, text: str) -> str:
         """Text aus dem PDF als Steuer-Marker merken und das Dokument als Steuerunterlage markieren."""
@@ -1265,13 +1370,16 @@ class Session:
             return []
         msgs = []
         from app.formats import is_attachment, origin_of
-        for pdf in list(self.pages):
+        cands = list(self.pages) + [origin_of(p.pdf) for d in self.docs for p in d.parts]
+        for pdf in dict.fromkeys(cands):
             if is_attachment(pdf):                      # ausgepackter Anhang: die Mail wird archiviert
                 continue
             docs = [d for d in self.docs if any(origin_of(p.pdf) == pdf for p in d.parts)]
             if not pdf.exists() or not docs or not all(d.filed for d in docs):
                 continue
             res = writer.archive(pdf, root)
+            if res.status == "archiviert":
+                self.forget_file(pdf)                   # archiviert: kommt sie zurueck, ist sie wieder neu
             msgs.append(f"Original {pdf.name}: {res.status}" + (f" -> {res.path}" if res.path else "")
                         + (f" ({res.message})" if res.message else ""))
         return msgs

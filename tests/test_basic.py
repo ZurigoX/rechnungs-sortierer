@@ -5791,3 +5791,305 @@ def test_gui_paid_field_and_context(tmp_path, monkeypatch):
     w.undo()
     assert w.session.docs[1].values["Bezahlt"]
     w.close()
+
+
+def test_filed_file_back_in_input_is_new_again(tmp_path, monkeypatch):
+    """0.9.26: abgelegte Datei wieder aus dem Archiv in den Eingang -> wird erneut erkannt (auch nach Neustart)."""
+    import os
+    import shutil
+    import time
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    for i in range(len(s.docs)):
+        s.set_checked(i, True)
+    s.file()
+    assert not list(src.glob("*.pdf"))                               # alle archiviert
+    arch = next((src / "_Archiv").rglob("Scan 2.pdf"))
+    assert src / "Scan 2.pdf" not in s.known_files()                 # vergessen
+    shutil.copy2(arch, src / "Scan 2.pdf")                           # Benutzer holt sie zurueck (gleiche Zeit)
+    new = [p for p in s.collect(src) if p not in s.known_files()]
+    assert [p.name for p in new] == ["Scan 2.pdf"]
+    s.analyze(new)
+    assert src / "Scan 2.pdf" in s.known_files()                     # gelesen: wieder bekannt
+    # Liste speichern und neu starten: Datei liegt (unveraendert) im Eingang, ihr Dokument ist offen
+    s.save_state()
+    s2 = Session(use_ocr=False)
+    s2.input_dir = src
+    pending = s2.restore_state()
+    assert pending == [] and [d.parts[0].pdf.name for d in s2.docs] == ["Scan 2.pdf"]
+    # ohne Archiv abgelegt, Datei bleibt liegen -> bekannt; vom Benutzer weggenommen -> vergessen
+    s2.set_checked(0, True)
+    s2.file(archive=False)
+    assert (src / "Scan 2.pdf").exists() and src / "Scan 2.pdf" in s2.known_files()
+    assert s2.note_listing(s2.collect(src)) == []
+    shutil.move(src / "Scan 2.pdf", tmp_path / "weg.pdf")
+    assert [p.name for p in s2.note_listing(s2.collect(src))] == ["Scan 2.pdf"]
+    s2.save_state()
+    shutil.move(tmp_path / "weg.pdf", src / "Scan 2.pdf")
+    s3 = Session(use_ocr=False)
+    s3.input_dir = src
+    assert [p.name for p in s3.restore_state()] == ["Scan 2.pdf"]   # nach Neustart: neu
+
+
+def test_gui_refiles_file_from_archive(tmp_path, monkeypatch):
+    app = _qt()
+    import os
+    import shutil
+    import time
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    for i in range(len(w.session.docs)):
+        w.session.set_checked(i, True)
+    w.session.file()
+    arch = next((src / "_Archiv").rglob("Scan 2.pdf"))
+    shutil.copy2(arch, src / "Scan 2.pdf")
+    old = time.time() - 10
+    os.utime(src / "Scan 2.pdf", (old, old))
+    w.chk_auto.setChecked(False)
+    w.check_new(force=True, wait=True)
+    w.thread.wait()
+    app.processEvents()
+    open_docs = [d.parts[0].pdf.name for d in w.session.docs if not d.filed]
+    assert open_docs == ["Scan 2.pdf"]                               # nicht 'keine neuen Dateien'
+    w.close()
+
+
+def test_collect_uses_one_listing_and_fills_stat_cache(tmp_path, monkeypatch):
+    """Debug-Log 0.9.25: 'Eingang lesen' 86-106 s auf N: - jetzt eine Ordnerliste, keine Rueckfrage je Datei."""
+    import os
+    from app import fscache
+    from app.cli import collect_pdfs
+    src = tmp_path / "in"
+    (src / "sub").mkdir(parents=True)
+    (src / "_alt").mkdir()
+    for n in ("a.pdf", "B.PDF", "notiz.xyz"):
+        (src / n).write_bytes(b"%PDF-1.4 x")
+    (src / "sub" / "c.pdf").write_bytes(b"%PDF")
+    (src / "_alt" / "d.pdf").write_bytes(b"%PDF")
+    fscache.forget()
+    assert [p.name for p in collect_pdfs(src)] == ["a.pdf", "B.PDF"]
+    assert [p.name for p in collect_pdfs(src, recursive=True)] == ["a.pdf", "B.PDF", "c.pdf"]
+    assert collect_pdfs(src / "a.pdf") == [src / "a.pdf"] and collect_pdfs(tmp_path / "fehlt") == []
+    real = os.stat
+    monkeypatch.setattr(fscache.os, "stat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Serverzugriff")))
+    assert fscache.stat(src / "a.pdf").st_size == 10                   # aus der Liste
+    monkeypatch.setattr(fscache.os, "stat", real)
+
+
+def test_target_names_need_no_access_for_new_folders(tmp_path):
+    from app.storage import naming
+    root = tmp_path / "Ablage"
+    (root / "SBB").mkdir(parents=True)
+    (root / "SBB" / "a.pdf").write_bytes(b"x")
+    naming.FS.clear()
+    pl = naming.NamePlanner(root)
+    calls = []
+    orig = naming._listnames
+    naming._listnames = lambda p: calls.append(p) or orig(p)
+    try:
+        t = naming.Target(folder=["Neu AG"], name_lang="a", name_kurz="a", chosen="lang", new_folders=["Neu AG"])
+        assert pl._exists("Neu AG\\a.pdf", t) is False
+        assert calls == []                                              # neuer Ordner: kein Zugriff
+        assert pl._exists("SBB\\a.pdf") and not pl._exists("SBB\\b.pdf")
+        assert calls == [root / "SBB"]                                  # eine Liste fuer beide Fragen
+    finally:
+        naming._listnames = orig
+
+
+# ---------- Bezahlt-Stempel 0.9.26 ----------
+def test_paid_stamp_user_line_and_dates(monkeypatch):
+    import pymupdf
+    from app.pdf import stamp
+    monkeypatch.setenv("USERNAME", "ZurigoX")
+    assert stamp.default_user() == "ZurigoX" and stamp.user_name("") == "ZurigoX"
+    assert stamp.user_name("Markus") == "Markus" and stamp.user_name("-") == ""
+    assert stamp.text_for("2026.12.24", "ZurigoX") == "Bezahlt: 2026.12.24\nZurigoX"
+    w1, h1 = stamp.size_for(stamp.text_for("2026.12.24"))
+    w2, h2 = stamp.size_for(stamp.text_for("2026.12.24", "ZurigoX"))
+    assert h2 > h1 and w2 == w1 == stamp.WIDTH
+    assert stamp.size_for(stamp.text_for("2026.12.24", "Sehr langer Benutzername Muster"))[0] > stamp.WIDTH
+    # ausgeschriebene Daten (aus dem PDF markiert)
+    assert stamp.normalize_date("25. Dezember 2026") == "2026.12.25"
+    assert stamp.normalize_date("bezahlt am 3. März 2026") == "2026.03.03"
+    assert stamp.normalize_date("Dec 25, 2026") == "2026.12.25" and stamp.normalize_date("morgen") == ""
+    # Vorschlag aus dem Text
+    assert stamp.find_paid_date("Rechnung\nBetrag dankend erhalten: 03.11.2026\n") == "2026.11.03"
+    assert stamp.find_paid_date("Bezahlt am 25. Dezember 2026") == "2026.12.25"
+    assert stamp.find_paid_date("Bitte bezahlen bis 31.01.2027\nZahlbar bis 31.01.2027") == ""
+    doc = pymupdf.open()
+    doc.new_page()
+    assert stamp.apply(doc, "2026.12.24", "ZurigoX")
+    page = doc[0]
+    assert page.first_annot.info["content"] == "Bezahlt: 2026.12.24\nZurigoX"
+    assert stamp.read(doc) == "2026.12.24"
+    assert abs(page.first_annot.rect.height - h2) <= 2.5                      # + Rahmen
+
+
+def _scan_page(tmp_path, texts):
+    """Seite als Bild (wie ein Scan, ohne Textebene)."""
+    import pymupdf
+    src = pymupdf.open()
+    p = src.new_page()
+    for (x, y), t, size in texts:
+        p.insert_text((x, y), t, fontsize=size)
+    pix = p.get_pixmap(dpi=100)
+    out = pymupdf.open()
+    sp = out.new_page(width=p.rect.width, height=p.rect.height)
+    sp.insert_image(sp.rect, pixmap=pix)
+    return out
+
+
+def test_paid_stamp_finds_free_place_on_scans_images_and_drawings(tmp_path):
+    import pymupdf
+    from app.pdf import stamp
+    # Scan ohne Textebene: oben links und oben rechts beschrieben -> nicht dorthin
+    doc = _scan_page(tmp_path, [((40, 60), "LOGO LINKS GROSS", 20), ((380, 60), "Absender rechts", 20)])
+    r = stamp.apply(doc, "2026.12.24", "X")
+    assert r.free and r.where not in ("oben rechts", "oben links") and r.rect.y0 > 100
+    # Bild oben rechts, Linie oben links -> unten rechts
+    doc = pymupdf.open()
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
+    pix.set_rect(pix.irect, (0, 0, 200))
+    page.insert_image(pymupdf.Rect(420, 20, 580, 80), pixmap=pix)
+    page.draw_line((20, 40), (250, 40), color=(0, 0, 0), width=1)
+    r = stamp.apply(doc, "2026.12.24")
+    assert r.where == "unten rechts" and r.free
+    # OCR-Woerter als weitere Hindernisse (falls das Pixelbild nichts zeigt)
+    doc = pymupdf.open()
+    doc.new_page()
+    ocr = [pymupdf.Rect(400, 30, 560, 50), pymupdf.Rect(30, 30, 200, 50)]
+    assert stamp.apply(doc, "2026.12.24", extra=ocr).where == "unten rechts"
+    # ganz voll: Ecke mit Hinweis
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y in range(30, 830, 14):
+        page.insert_text((10, y), "X" * 120, fontsize=11)
+    r = stamp.apply(doc, "2026.12.24")
+    assert r and not r.free and "kein freier Platz" in r.note
+    # fester Ort und markierte Stelle
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((300, 800), "Fuss", fontsize=11)
+    assert stamp.apply(doc, "2026.12.24", position="unten rechts").where == "unten rechts"
+    r = stamp.apply(doc, "2026.12.24", position="100,200")
+    assert (round(r.rect.x0), round(r.rect.y0)) == (100, 200) and r.free
+    r = stamp.apply(doc, "2026.12.24", position="9999,9999")                  # bleibt auf der Seite
+    page = doc[0]
+    assert page.rect.contains(r.rect)
+
+
+def test_paid_stamp_settings_profile_and_filing_note(tmp_path, monkeypatch):
+    import pymupdf
+    from app.cli import main
+    from app.pdf import stamp
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("USERNAME", "ZurigoX")
+    assert main(["--einstellen", "stempel_ort=mitte"]) == 2
+    assert main(["--einstellen", "stempel_ort=unten links", "stempel_name=Buchhaltung"]) == 0
+    st = Settings.load()
+    assert st.stempel_ort == "unten links" and st.stempel_name == "Buchhaltung"
+    s = Session(profile="P", use_ocr=False)
+    assert s.stamp_user() == "Buchhaltung"
+    assert main(["--profil", "P", "--einstellen", "stempel_name=Markus"]) == 0
+    s = Session(profile="P", use_ocr=False)
+    assert s.stamp_user() == "Markus"
+    s.analyze(s.collect(src))
+    s.set_value(1, "Bezahlt", "2026.12.24")
+    assert s.stamp_position(s.docs[1]) == "unten links"
+    s.set_stamp_pos(1, "oben rechts")
+    s.undo()
+    assert s.docs[1].stamp_pos == ""                                           # Rueckgaengig
+    s.set_stamp_pos(1, "oben rechts")
+    s.set_checked(1, True)
+    s.file(archive=False)
+    d = s.docs[1]
+    with pymupdf.open(str(d.path)) as doc:
+        page = doc[0]
+        a = page.first_annot
+        assert a.info["content"] == "Bezahlt: 2026.12.24\nMarkus"
+        assert a.rect.x1 > page.rect.width / 2 and a.rect.y0 < 100               # oben rechts
+    # nachtraeglich: anderer Ort, Steuerkopie nicht vorhanden
+    msg = s.stamp_filed(1, "2027.01.10", "unten links")
+    assert "gesetzt (unten links)" in msg and s.docs[1].stamp_pos == "unten links"
+    # volle Seite: Hinweis in der Meldung beim Ablegen
+    full = src / "voll.pdf"
+    make_pdf(full, [""])
+    with pymupdf.open(str(full)) as doc:
+        page = doc[0]
+        for y in range(30, 830, 14):
+            page.insert_text((10, y), "SBB AG Rechnung " * 8, fontsize=11)
+        doc.saveIncr()
+    s.analyze([full])
+    i = next(k for k, x in enumerate(s.docs) if x.parts[0].pdf == full)
+    s.set_value(i, "Bezahlt", "2026.12.24")
+    s.set_stamp_pos(i, "automatisch")
+    s.set_checked(i, True)
+    s.file(indices=[i], archive=False)
+    assert "kein freier Platz" in s.docs[i].message
+    # Ort wird mit der Liste gespeichert
+    s.docs[0].stamp_pos = "120,300"
+    s.save_state()
+    s2 = Session(profile="P", use_ocr=False)
+    s2.input_dir = src
+    s2.restore_state()
+    assert any(x.stamp_pos == "120,300" for x in s2.docs)
+
+
+def test_gui_paid_calendar_pick_position_hint_dialog(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import QDate
+    from app.gui.main import MainWindow
+    from app.gui.stamp_dialog import StampDialog
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    make_pdf(src / "Scan 5.pdf", ["SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: 2026-005\n"
+                                  "Rechnungsdatum: 01.12.2026\nBetrag dankend erhalten am 25. Dezember 2026\n"
+                                  "Total CHF 9.00\n"])
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    row = next(k for k, d in enumerate(w.session.docs) if d.parts[0].pdf.name == "Scan 5.pdf")
+    w.table.selectRow(row)
+    w.show_doc(row)
+    # Vorschlag aus dem Text
+    assert w.btn_paid_hint.isVisibleTo(w) and "2026.12.25" in w.btn_paid_hint.text()
+    w.btn_paid_hint.click()
+    assert w.session.docs[row].values["Bezahlt"] == "2026.12.25" and not w.btn_paid_hint.isVisibleTo(w)
+    # Kalender
+    w._paid_calendar()
+    w._paid_cal.clicked.emit(QDate(2026, 11, 3))
+    assert w.session.docs[row].values["Bezahlt"] == "2026.11.03"
+    # aus dem PDF markieren (Datum ausgeschrieben)
+    g = w._start[row]
+    page = w.session.docs[row].pages[0]
+    words = w.positions.words_for(*page)
+    line = [x for x in words if x.text in ("25.", "Dezember")]
+    w.start_pick("Bezahlt")
+    w._picked(g, (0, min(x.y0 for x in line) - 1, 600, max(x.y1 for x in line) + 1))
+    assert w.session.docs[row].values["Bezahlt"] == "2026.12.25"
+    # Ort: Auswahl und Stelle in der Vorschau
+    w.cb_paid_pos.setCurrentIndex(w.cb_paid_pos.findData("unten links"))
+    w.cb_paid_pos.activated.emit(w.cb_paid_pos.currentIndex())
+    assert w.session.docs[row].stamp_pos == "unten links" and "(unten links)" in w.lbl_target.text()
+    w.start_pick("Stempelort")
+    w._picked(g, (200, 300, 380, 340))
+    assert w.session.docs[row].stamp_pos == "200,300" and "markiert" in w.cb_paid_pos.currentText()
+    # Dialog fuer abgelegte PDFs
+    dlg = StampDialog(w, "2026.12.24", "oben links", "ZurigoX")
+    assert dlg.result_values() == ("2026.12.24", "oben links")
+    dlg.chk_remove.setChecked(True)
+    assert dlg.result_values()[0] == ""
+    dlg = StampDialog(w, "", "50,60", "")
+    assert dlg.result_values()[1] == "50,60"
+    w.session.set_checked(row, True)
+    w.session.file(indices=[row], archive=False)
+    assert "gesetzt" in w.stamp_filed(row, "2027.01.02", "oben rechts")
+    w.close()

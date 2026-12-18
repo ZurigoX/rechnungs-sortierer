@@ -30,7 +30,8 @@ VERSION = __version__.split()[0]
 
 COLUMNS = ["✓", "Datei / Seiten", "Empfänger", "Typ", "Lieferant", "Datum", "Leistung", "Betrag", "Ziel", "Status"]
 VALUE_COL = {2: "Empfaenger", 3: "Typ", 4: "Lieferant", 5: "Datum", 6: "Leistung", 7: "Betrag"}
-LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung", "Steuer": "Steuerunterlage"}
+LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung", "Steuer": "Steuerunterlage",
+          "Stempelort": "Ort des Bezahlt-Stempels"}
 COLUMN_KEYS = {COLUMNS[c]: k for c, k in VALUE_COL.items()}
 # Kurze Erklaerung je Feld (Mouseover auf Beschriftung und Feld)
 HELP = {
@@ -338,31 +339,37 @@ class RowLoader(QThread):
 
 class NewFilesThread(QThread):
     """Neue Dateien im Eingang suchen (Netzlaufwerk: nicht im Hauptfenster). done(fertige, noch geschrieben)."""
-    done = Signal(list, bool)
+    done = Signal(list, bool, object)            # fertige neue, noch geschrieben, ganze Liste (None: Fehler)
 
     def __init__(self, session: Session, folder: Path, known: set):
         super().__init__()
         self.session, self.folder, self.known = session, folder, known
+        self.seconds = 0.0
 
     def run(self) -> None:
         import time
-        ready, busy = [], False
+        from app import fscache
+        ready, busy, listing = [], False, None
+        t0 = time.monotonic()
         try:
-            if self.folder.is_dir():
-                for p in self.session.collect(self.folder):
-                    if p in self.known:
-                        continue
-                    try:
-                        st = p.stat()
-                    except OSError:
-                        continue
-                    if st.st_size > 0 and time.time() - st.st_mtime > 2:
-                        ready.append(p)
-                    else:
-                        busy = True                      # Scanner schreibt noch
+            listing = self.session.collect(self.folder)
+            if not listing and not self.folder.is_dir():
+                listing = None                           # Eingang nicht erreichbar: nichts daraus schliessen
+            for p in listing:
+                if p in self.known:
+                    continue
+                try:
+                    st = fscache.stat(p)                # aus der Ordnerliste - kein weiterer Serverzugriff
+                except OSError:
+                    continue
+                if st.st_size > 0 and time.time() - st.st_mtime > 2:
+                    ready.append(p)
+                else:
+                    busy = True                          # Scanner schreibt noch
         except OSError:
-            pass
-        self.done.emit(ready, busy)
+            listing = None
+        self.seconds = time.monotonic() - t0
+        self.done.emit(ready, busy, listing)
 
 
 class FoldersThread(QThread):
@@ -402,7 +409,18 @@ class StartupThread(QThread):
                 pass
             pending = self.session.restore_state()
             if pending is not None:                  # Dateien der Liste schon jetzt lokal holen (Vorschau)
-                for pdf in dict.fromkeys(p.pdf for d in self.session.docs if not d.filed for p in d.parts):
+                files = list(dict.fromkeys(p.pdf for d in self.session.docs if not d.filed for p in d.parts))
+
+                def fetch(pdf):
+                    try:
+                        self.session.local.get(pdf)
+                    except Exception:
+                        pass
+                # Kopieren mehrere gleichzeitig: beim Netzlaufwerk bremst vor allem die Wartezeit je Datei
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    list(ex.map(fetch, files))
+                for pdf in files:                    # Vorschau-PDF (Office ueber Word: nacheinander)
                     try:
                         self.session.local_path(pdf)
                     except Exception:
@@ -682,9 +700,10 @@ class MainWindow(QMainWindow):
         # Bezahlt-Stempel
         self.ed_paid = QLineEdit()
         self.ed_paid.setPlaceholderText("jjjj.mm.tt – leer = kein Stempel")
-        self.ed_paid.setToolTip("Datum der Zahlung. Beim Ablegen kommt oben rechts auf Seite 1 ein roter Stempel "
-                                "«Bezahlt: 2026.12.24».\nAuch 24.12.2026 wird verstanden. Bereits abgelegte PDFs: "
-                                "Rechtsklick in der Liste › Bezahlt-Stempel.")
+        self.ed_paid.setToolTip("Datum der Zahlung. Beim Ablegen kommt auf Seite 1 ein roter Stempel "
+                                "«Bezahlt: 2026.12.24» mit dem Benutzernamen darunter\n(an eine freie Stelle, siehe "
+                                "«Ort»). Auch 24.12.2026 oder 25. Dezember 2026 wird verstanden.\nBereits abgelegte "
+                                "PDFs: Rechtsklick in der Liste › Bezahlt-Stempel.")
         self.ed_paid.editingFinished.connect(self._paid_edited)
         self.btn_paid_today = QToolButton()
         self.btn_paid_today.setText("Heute")
@@ -694,13 +713,56 @@ class MainWindow(QMainWindow):
         self.btn_paid_clear.setText("✕")
         self.btn_paid_clear.setToolTip("Kein Bezahlt-Stempel")
         self.btn_paid_clear.clicked.connect(lambda: self._set_paid(""))
+        self.btn_paid_cal = QToolButton()
+        self.btn_paid_cal.setText("📅")
+        self.btn_paid_cal.setToolTip("Datum im Kalender wählen")
+        self.btn_paid_cal.clicked.connect(self._paid_calendar)
+        self.btn_paid_pick = QToolButton()
+        self.btn_paid_pick.setText("PDF")
+        self.btn_paid_pick.setCheckable(True)
+        self.btn_paid_pick.setToolTip("Zahlungsdatum im PDF markieren: Knopf drücken, dann Bereich in der Vorschau "
+                                      "aufziehen\n(auch «bezahlt am 25. Dezember 2026» wird verstanden)")
+        self.btn_paid_pick.clicked.connect(lambda on: self.start_pick("Bezahlt") if on else self.stop_pick())
+        self.pick_buttons["Bezahlt"] = self.btn_paid_pick
+        self.btn_paid_hint = QToolButton()               # Vorschlag aus dem Text ('bezahlt am ...')
+        self.btn_paid_hint.setAutoRaise(True)
+        self.btn_paid_hint.setVisible(False)
+        self.btn_paid_hint.clicked.connect(lambda: self._set_paid(self.btn_paid_hint.property("datum") or ""))
         paid_w = QWidget()
         pl = QHBoxLayout(paid_w)
         pl.setContentsMargins(0, 0, 0, 0)
-        pl.addWidget(self.ed_paid, 1)
-        pl.addWidget(self.btn_paid_today)
         pl.addWidget(self.btn_paid_clear)
+        pl.addWidget(self.ed_paid, 1)
+        pl.addWidget(self.btn_paid_cal)
+        pl.addWidget(self.btn_paid_today)
+        pl.addWidget(self.btn_paid_pick)
         form.addRow("Bezahlt", paid_w)
+        # Ort des Stempels
+        from app.pdf.stamp import POSITIONS
+        self.cb_paid_pos = QComboBox()
+        self.cb_paid_pos.addItem("wie eingestellt", "")
+        for ptxt in POSITIONS:
+            self.cb_paid_pos.addItem(ptxt, ptxt)
+        self.cb_paid_pos.setToolTip("Wo der Stempel auf Seite 1 hinkommt. «automatisch» sucht eine Stelle, unter der "
+                                    "nichts steht\n(auch bei Scans und Bildern). Ohne freie Stelle: Hinweis im Log, "
+                                    "dann hier eine Ecke wählen oder in der Vorschau markieren.")
+        self.cb_paid_pos.activated.connect(lambda _=0: self._set_paid_pos(self.cb_paid_pos.currentData() or ""))
+        self.btn_paid_pos_pick = QToolButton()
+        self.btn_paid_pos_pick.setText("PDF")
+        self.btn_paid_pos_pick.setCheckable(True)
+        self.btn_paid_pos_pick.setToolTip("Stelle für den Stempel in der Vorschau markieren (Seite 1 des Dokuments; "
+                                          "linke obere Ecke des Bereichs)")
+        self.btn_paid_pos_pick.clicked.connect(lambda on: self.start_pick("Stempelort") if on else self.stop_pick())
+        self.pick_buttons["Stempelort"] = self.btn_paid_pos_pick
+        pos_w = QWidget()
+        ql = QHBoxLayout(pos_w)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.addWidget(self.btn_paid_hint)
+        ql.addStretch(1)
+        ql.addWidget(QLabel("Ort:"))
+        ql.addWidget(self.cb_paid_pos)
+        ql.addWidget(self.btn_paid_pos_pick)
+        form.addRow("", pos_w)
         self.lbl_target = QLabel()
         self.lbl_target.setWordWrap(True)
         self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -897,28 +959,92 @@ class MainWindow(QMainWindow):
         if d.values.get("Bezahlt", "") == date:
             return
         self.session.set_value(row, "Bezahlt", date)
+        self._show_paid_hint(self.session.docs[row])
         self.say(f"Bezahlt-Stempel {date}: {d.label}" if date else f"Kein Bezahlt-Stempel: {d.label}")
         self._show_target(self.session.docs[row])
         self._update_undo()
 
-    def stamp_filed(self, row: int | None = None) -> str:
-        """Rechtsklick: Bezahlt-Stempel auf ein schon abgelegtes PDF setzen oder entfernen."""
-        from app.pdf.stamp import normalize_date
+    def _paid_calendar(self) -> None:
+        """Kalender unter dem Knopf; ein Klick auf einen Tag uebernimmt ihn."""
+        import datetime
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QCalendarWidget, QMenu, QWidgetAction
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        menu = QMenu(self)
+        cal = QCalendarWidget(menu)
+        cal.setGridVisible(True)
+        cal.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        cur = self.session.docs[row].values.get("Bezahlt", "")
+        try:
+            y, m, d = (int(x) for x in cur.split("."))
+            cal.setSelectedDate(QDate(y, m, d))
+        except ValueError:
+            cal.setSelectedDate(QDate.currentDate())
+        cal.setMaximumDate(QDate.currentDate().addYears(1))
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(cal)
+        menu.addAction(act)
+        self._paid_cal = cal                              # Tests
+        cal.clicked.connect(lambda qd: (self._set_paid(f"{qd.year():04d}.{qd.month():02d}.{qd.day():02d}"),
+                                        menu.close()))
+        menu.popup(self.btn_paid_cal.mapToGlobal(self.btn_paid_cal.rect().bottomLeft()))
+
+    def _set_paid_pos(self, pos: str) -> None:
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        self.session.set_stamp_pos(row, pos)
+        self._show_paid_pos(self.session.docs[row])
+        self._show_target(self.session.docs[row])
+        self._update_undo()
+
+    def _show_paid_pos(self, d) -> None:
+        cb = self.cb_paid_pos
+        cb.blockSignals(True)
+        k = cb.findData(d.stamp_pos)
+        if k < 0:                                          # in der Vorschau markierte Stelle
+            label = f"markiert ({d.stamp_pos})"
+            k = cb.findText(label)
+            if k < 0:
+                for j in range(cb.count() - 1, -1, -1):
+                    if cb.itemText(j).startswith("markiert"):
+                        cb.removeItem(j)
+                cb.addItem(label, d.stamp_pos)
+                k = cb.count() - 1
+        cb.setCurrentIndex(k)
+        cb.blockSignals(False)
+
+    def _show_paid_hint(self, d) -> None:
+        """Vorschlag 'Bezahlt am ...' aus dem Text anzeigen (nur wenn das Feld leer ist)."""
+        from app.pdf.stamp import find_paid_date
+        from app.session import row_ready
+        hint = ""
+        if not d.filed and not d.values.get("Bezahlt") and row_ready(d):
+            try:
+                hint = find_paid_date(d.row.get("text", ""))
+            except Exception:
+                hint = ""
+        self.btn_paid_hint.setProperty("datum", hint)
+        self.btn_paid_hint.setText(f"Im PDF: bezahlt {hint} – übernehmen" if hint else "")
+        self.btn_paid_hint.setVisible(bool(hint))
+
+    def stamp_filed(self, row: int | None = None, date: str | None = None, position: str | None = None) -> str:
+        """Rechtsklick: Bezahlt-Stempel auf ein schon abgelegtes PDF setzen oder entfernen.
+        date/position gegeben (Tests): ohne Dialog."""
         row = self._row_or_current(row)
         if row < 0:
             return ""
         d = self.session.docs[row]
-        import datetime
-        cur = d.values.get("Bezahlt") or datetime.date.today().strftime("%Y.%m.%d")
-        text, ok = QInputDialog.getText(self, "Bezahlt-Stempel", "Bezahlt am (leer = Stempel entfernen):",
-                                        text=cur)
-        if not ok:
-            return ""
-        date = normalize_date(text) if text.strip() else ""
-        if text.strip() and not date:
-            self.say(f"⚠ Kein gültiges Datum: «{text}»")
-            return ""
-        msg = self.session.stamp_filed(row, date)
+        if date is None:
+            from app.gui.stamp_dialog import StampDialog
+            dlg = StampDialog(self, d.values.get("Bezahlt", ""), self.session.stamp_position(d),
+                              self.session.stamp_user())
+            if not dlg.exec():
+                return ""
+            date, position = dlg.result_values()
+        msg = self.session.stamp_filed(row, date, position)
         self.say(msg)
         self._docs.close()                               # Vorschau neu laden
         self.rebuild_preview()
@@ -971,11 +1097,29 @@ class MainWindow(QMainWindow):
         from app.pdf.tables import group_lines
         pdf, no = self.session.docs[row].pages[page]
         x0, y0, x1, y1 = rect
+        if key == "Stempelort":                     # Stelle fuer den Bezahlt-Stempel (nur Seite 1)
+            self.stop_pick()
+            if page != 0:
+                self.say("Der Stempel kommt auf Seite 1 des Dokuments – bitte dort markieren.")
+                return
+            self._set_paid_pos(f"{x0:.0f},{y0:.0f}")
+            self.say(f"Bezahlt-Stempel kommt an die markierte Stelle (links oben bei {x0:.0f},{y0:.0f} pt).")
+            return
         words = [w for w in self.positions.words_for(pdf, no)
                  if (w.x0 + w.x1) / 2 >= x0 and (w.x0 + w.x1) / 2 <= x1 and w.yc >= y0 and w.yc <= y1]
         text = " ".join(" ".join(w.text for w in ln) for ln in group_lines(words))
         if key == "Steuer":                         # Marker fuer Steuerunterlagen aus dem PDF
             self._pick_tax_marker(row, text)
+            return
+        if key == "Bezahlt":                        # Zahlungsdatum aus dem PDF (auch ausgeschrieben)
+            from app.pdf.stamp import normalize_date
+            self.stop_pick()
+            val = normalize_date(text)
+            if not val:
+                self.say(f"⚠ Im markierten Bereich kein Datum gefunden: «{text or '(kein Text)'}»")
+                return
+            self._set_paid(val)
+            self.say(f"Bezahlt aus dem PDF übernommen: {val}  (markiert: {text})")
             return
         if not text and key == "Lieferant":         # Logo ohne Text: Schriftzug lesen, sonst die KI fragen
             self.session.docs[row].picks[key] = (pdf, no, tuple(rect))
@@ -1107,7 +1251,18 @@ class MainWindow(QMainWindow):
     def _preloaded(self, kind: str, pdf, no: int) -> None:
         row = self.current()
         if kind == "woerter" and row >= 0 and (pdf, no) in self.session.docs[row].pages:
-            self._refresh_summary()
+            self._summary_soon()
+
+    def _summary_soon(self) -> None:
+        """Zusammenfassung der Positionen neu - gebuendelt: das Vorladen meldet jede Seite einzeln, und jede
+        Neuberechnung geht ueber ALLE Seiten (bei 18 Seiten sonst 18 x 18 Seiten im Hauptfenster)."""
+        if not hasattr(self, "_summary_timer"):
+            from PySide6.QtCore import QTimer
+            self._summary_timer = QTimer(self)
+            self._summary_timer.setSingleShot(True)
+            self._summary_timer.setInterval(400)
+            self._summary_timer.timeout.connect(self._refresh_summary)
+        self._summary_timer.start()
 
     # ------------------------------------------------------------ Positionen des Dokuments
     def _pos_visible(self) -> bool:
@@ -1407,6 +1562,7 @@ class MainWindow(QMainWindow):
         if name == self.session.profile.name:
             return
         self.begin(f"Profil wechseln: {name}")
+        self.preloader.schedule([])              # Vorladen des alten Profils nicht mehr fortsetzen
         self._stop_thread()
         self.save_state()                        # Liste des bisherigen Profils bleibt gespeichert
         self.session = Session(profile=name, use_ocr=self.use_ocr, ablage=self.ablage)
@@ -1766,12 +1922,24 @@ class MainWindow(QMainWindow):
             self._net_poll = QTimer(self)
             self._net_poll.timeout.connect(lambda: self.check_new())
         self._net_poll.stop()
+        self.poll.start(20000)
         if not d:
             return
         if self.session.local._is_remote(Path(d)):
+            self.poll.stop()                         # Netzlaufwerk: nur der langsamere Takt (nicht 20 s UND 60 s)
             self._net_poll.start(60_000)
         elif d.is_dir():
             self.watcher.addPath(str(d))
+
+    def _adapt_poll(self, seconds: float) -> None:
+        """Netzlaufwerk: dauert das Lesen des Eingangs lange, seltener nachsehen (mindestens 60 s, sonst das
+        Fuenffache der letzten Dauer, hoechstens 10 Minuten)."""
+        t = getattr(self, "_net_poll", None)
+        if t is None or not t.isActive():
+            return
+        ms = int(min(600, max(60.0, seconds * 5)) * 1000)
+        if abs(t.interval() - ms) > 1000:
+            t.setInterval(ms)
 
     def _check_soon(self) -> None:
         self._recheck.start(2500)                   # Datei wird evtl. noch geschrieben
@@ -1816,10 +1984,17 @@ class MainWindow(QMainWindow):
             if force:
                 self.say("Erkennen läuft noch - neue Dateien werden danach dazugenommen.")
             return
+        startup = getattr(self, "_startup", None)
+        if startup is not None and startup.isRunning():
+            return                   # Start/Profilwechsel liest den Eingang gerade selbst (nicht doppelt lesen)
         running = getattr(self, "_newfiles", None)
-        if running is not None and running.isRunning():
+        if running is not None and running.isRunning() and running.session is self.session:
             if not wait:
-                self._newfiles_again = True                  # danach noch einmal suchen
+                # danach noch einmal suchen - auf dem Netzlaufwerk nur auf ausdruecklichen Wunsch (sonst liest der
+                # Takt den langsamen Ordner sofort ein zweites Mal)
+                d0 = self.session.input_dir
+                if force or not (d0 and self.session.local._is_remote(Path(d0))):
+                    self._newfiles_again = True
                 return
             running.wait()
             QApplication.processEvents()
@@ -1840,10 +2015,15 @@ class MainWindow(QMainWindow):
             job.wait()
             QApplication.processEvents()
 
-    def _new_files_found(self, files: list, busy: bool) -> None:
+    def _new_files_found(self, files: list, busy: bool, listing: object = None) -> None:
         job = self.sender()
         if job is None or job.session is not self.session:
             return                                       # anderes Profil
+        if listing is not None:
+            gone = self.session.note_listing(listing)   # abgelegte Originale, die nicht mehr im Eingang liegen
+            if gone:
+                debuglog.log("Abgelegte Dateien vergessen", dateien=[p.name for p in gone])
+        self._adapt_poll(getattr(job, "seconds", 0.0))
         known = set(self.session.known_files())          # inzwischen schon erkannt/eingereiht?
         if self.thread and self.thread.isRunning() and self.thread.pdfs:
             known |= set(self.thread.pdfs)               # nur der laufende Durchgang (nicht fehlgeschlagene)
@@ -2069,8 +2249,11 @@ class MainWindow(QMainWindow):
         self.chk_tax.setEnabled(not d.filed)
         self.btn_tax_pick.setEnabled(not d.filed)
         self.ed_paid.setText(d.values.get("Bezahlt", ""))
-        for w in (self.ed_paid, self.btn_paid_today, self.btn_paid_clear):
+        for w in (self.ed_paid, self.btn_paid_today, self.btn_paid_clear, self.btn_paid_cal, self.btn_paid_pick,
+                  self.cb_paid_pos, self.btn_paid_pos_pick):
             w.setEnabled(not d.filed)
+        self._show_paid_pos(d)
+        self._show_paid_hint(d)
         self._apply_tips(row)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
@@ -2159,7 +2342,10 @@ class MainWindow(QMainWindow):
                    if t.new_folders else "")
             self.lbl_target.setText(f"{self.session.target_text(d)}{new}")
         if d.values.get("Bezahlt") and not d.filed:
-            self.lbl_target.setText(self.lbl_target.text() + f"<br>+ Stempel «Bezahlt: {d.values['Bezahlt']}»")
+            user = self.session.stamp_user()
+            pos = self.session.stamp_position(d)
+            self.lbl_target.setText(self.lbl_target.text() + f"<br>+ Stempel «Bezahlt: {d.values['Bezahlt']}»"
+                                    + (f" / {user}" if user else "") + f" ({pos})")
         if d.values.get("Steuer") == "ja":
             if d.filed and d.tax_path:
                 tax = f"Steuerordner: {d.tax_path}"
@@ -2860,6 +3046,7 @@ class MainWindow(QMainWindow):
 
     def lists_saved(self, ask: bool = True) -> None:
         """Nach geaenderten Listen/Regeln: neu laden, Auswahl aktualisieren, Neu-Erkennen anbieten."""
+        self.__dict__.pop("_explain_cache", None)
         self.session.reload_lists()
         self._refresh_choices()
         self.model.refresh()
@@ -2915,12 +3102,25 @@ class MainWindow(QMainWindow):
 
     @_timed_method("Erklärung berechnen")
     def explain_items(self, row: int):
+        """Erklaerung der Werte (gemerkt, solange Dokument, Werte und Listen gleich bleiben - wird bei jeder
+        Auswahl fuer die Tooltips gebraucht und dauert bei langen Dokumenten ueber 0.5 s)."""
         from app.explain import explain
         d = self.session.docs[row]
-        return explain(d.row, d.values, d.detected, self.session.doctypes, self.session.categories)
+        key = (id(d), id(d.row), getattr(d.row, "loaded", True), tuple(sorted(d.values.items())), tuple(sorted(d.detected.items())),
+               id(self.session.doctypes), id(self.session.categories))
+        cache = self.__dict__.setdefault("_explain_cache", {})
+        hit = cache.get(id(d))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        items = explain(d.row, d.values, d.detected, self.session.doctypes, self.session.categories)
+        if len(cache) > 200:
+            cache.clear()
+        cache[id(d)] = (key, items)
+        return items
 
     def explain_current(self) -> None:
         from app.gui.explain_dialog import ExplainDialog
+        self.__dict__.pop("_explain_cache", None)      # Dialog geoeffnet: immer frisch (Regeln evtl. geaendert)
         row = self.current()
         if row < 0:
             return

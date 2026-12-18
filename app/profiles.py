@@ -61,6 +61,12 @@ class Profile:
     metadaten_xml: bool | None = None                   # XML neben PDF; None = allgemeine Einstellung
     steuer_ordner: str = ""                             # Steuerunterlagen zusaetzlich hierhin kopieren
     steuer_unterordner: str = "{Steuerjahr}"            # Unterordner im Steuerordner (Vorlage)
+    stempel_name: str = ""                              # Name im Bezahlt-Stempel (leer = allgemeine Einstellung)
+
+    def stamp_user(self, settings: Settings) -> str:
+        """Zweite Zeile im Bezahlt-Stempel: Profil, sonst allgemein, sonst Windows-Benutzer ('-' = keiner)."""
+        from app.pdf.stamp import user_name
+        return user_name(self.stempel_name or getattr(settings, "stempel_name", ""))
 
     def xml_on(self, settings: Settings) -> bool:
         """XML neben dem PDF speichern? Profil-Einstellung, sonst die allgemeine."""
@@ -95,7 +101,7 @@ def _from_json(name: str, raw: dict) -> Profile:
                    raw["metadaten_xml"] if isinstance(raw.get("metadaten_xml"), bool) else None,
                    str(raw.get("steuer_ordner") or ""),
                    str(raw["steuer_unterordner"]) if isinstance(raw.get("steuer_unterordner"), str)
-                   else "{Steuerjahr}")
+                   else "{Steuerjahr}", str(raw.get("stempel_name") or ""))
 
 
 def apply_profile_names(settings: Settings, profile: Profile) -> None:
