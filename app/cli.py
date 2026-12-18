@@ -345,6 +345,30 @@ def _fill_by_layout(r: dict, layout) -> None:
             r["fields"][fkey] = found_for(key, v, 0.55, f"Lage: {how}")
 
 
+def _cli_tax_copy(writer, r: dict, profile, settings: Settings, pdf: Path) -> str:
+    """Kommandozeile: Steuerunterlage zusaetzlich in den Steuerordner des Profils kopieren."""
+    from app.recognition.tax import target_dir
+    from app.storage.metadata import row_values
+    single = profile.empfaenger[0].name if len(profile.empfaenger) == 1 else ""
+    vals, _ = row_values(r, settings, single)
+    folder = target_dir(profile, vals, r["text"])
+    if folder is None:
+        print("  HINWEIS Steuerunterlage: kein Steuerordner im Profil - nur normal abgelegt")
+        return ""
+    res = writer.copy_tax(r["ablage"].path, folder, pdf, f"{r['seg'].page_from}-{r['seg'].page_to}")
+    print(f"  Steuerordner: {res.path or res.message}")
+    return str(res.path or "")
+
+
+def _tax_marker(text: str) -> str:
+    """Steuerunterlage? Gefundener Marker (app.recognition.tax) oder ''."""
+    try:
+        from app.recognition.tax import find_marker
+        return find_marker(text)
+    except Exception:
+        return ""
+
+
 def _learn_logo_if_agreed(sup, ki_folder: str, logos, page_no: int, settings: Settings) -> str:
     """Logo sofort lernen, wenn KI (Seitenbild) und Regeln unabhaengig denselben Lieferanten finden.
 
@@ -522,6 +546,7 @@ def analyze_segment(pages: list, seg, nr: int, settings: Settings, known: list[s
         "slips": [p.number for p in seg_pages if is_payment_slip(p.text)], "nr": nr,
         "positions": find_positions(main_text), "service": svc,
         "recipient": route.recipient if route else "", "route_note": route.note if route else "",
+        "steuer": _tax_marker(text),
     }
     # layout(seite im Dokument, 1-basiert) -> Woerter mit Lage; nur bei Bedarf geholt (Scans: Texterkennung)
     seg_layout = (lambda i: layout(seg.page_from + i - 1)) if layout else None
@@ -1064,6 +1089,8 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 r["ablage"] = writer.file(pdf, r["seg"].page_from, r["seg"].page_to, t.folder, t.filename,
                                           root=r["root"])
+                if r["ablage"].status == "abgelegt" and r.get("steuer"):
+                    r["steuerkopie"] = _cli_tax_copy(writer, r, profile, settings, pdf)
                 if r["ablage"].status == "Fehler":
                     n_err += 1
                 elif r["ablage"].status == "abgelegt" and profile.xml_on(settings):

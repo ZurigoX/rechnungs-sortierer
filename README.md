@@ -249,6 +249,24 @@ Rueckgaengig, korrigieren, erneut ablegen.
 aktive Profil und wird dort gespeichert (`"metadaten_xml": true` im Profil). Profile ohne eigene Einstellung
 verwenden die allgemeine.
 
+## Steuerunterlagen
+Haken **Steuerunterlage** in der Maske: das Dokument wird normal abgelegt und zusaetzlich in den
+**Steuerordner des Profils** kopiert (*Listen > Empfaenger und Profile*: Steuerordner, Unterordner-Vorlage,
+Standard `{Steuerjahr}`; weitere Platzhalter `{Jahr}`, `{Empfaenger}`, `{Lieferant}`, z. B.
+`{Steuerjahr}\{Empfaenger}`). Ohne Steuerordner im Profil wird nur normal abgelegt (Hinweis).
+
+- **Automatisch** gesetzt, wenn ein Marker im Text steht, z. B. «für das Ausfüllen Ihrer Steuererklärung»,
+  «Steuerausweis», «Zinsausweis», «Lohnausweis», «Spendenbestätigung». Kurze Marker (1-2 Woerter) zaehlen nur
+  als Ueberschrift (Kopf oder Zeilenanfang), nicht im Fliesstext.
+- **Marker aus dem PDF:** neben dem Haken auf *PDF* klicken und den Text in der Vorschau markieren; vor dem
+  Speichern laesst er sich kuerzen (z. B. Jahreszahl weg). Strg+Z nimmt Marker und Haken zurueck.
+- **Bearbeiten:** *Listen > Steuerunterlagen (Marker)…* - Marker und Gegen-Marker (dann keine Steuerunterlage);
+  gespeichert in `steuer_marker.json` im Datenordner.
+- **Steuerjahr:** im Dokument genanntes Jahr (Steuerausweis 2025, per 31.12.2025, Steuerperiode 2025), sonst
+  Jahr des Leistungsdatums, sonst des Dokumentdatums - bei Januar/Februar und Vorjahr im Text das Vorjahr.
+- Rueckgaengig nach dem Ablegen loescht auch die Kopie im Steuerordner. Die Maske zeigt unter *Ablage* das
+  zweite Ziel; *Warum?* nennt den gefundenen Marker. Kommandozeile (`--ablegen`) kopiert ebenso.
+
 ## Unbekannte Dokumente
 - Lieferant nicht erkannt: direkt in den Unbekannt-Ordner (des Empfaengers, sonst des Profils, sonst
   allgemein `--einstellen unbekannt=...`); ohne Einstellung `<Ablage>\Unbekannt`.
@@ -345,13 +363,14 @@ Dokumenten standen, aber in keinem richtigen; vorangekreuzt sind Stichwoerter de
 Wirksam nach *Speichern*. (Fuer einen einzelnen Lieferanten reicht oft *Korrekturen lernen*: das merkt
 eine wenn/dann-Regel nur fuer diesen Lieferanten.)
 
-### Korrekturen lernen - beim Ablegen automatisch
-Beim Ablegen werden geaenderte Felder gelernt wie mit dem Knopf *Korrekturen lernen* (Namen, IBAN, wenn/dann
-fuer Typ/Leistungsart/Leistung, Beschriftungen und Lage von Nummer/Datum/Betrag). Ausnahme: eine
-*Standard-Leistung* je Lieferant ('nichts erkannt' -> Leistung) lernt nur der Knopf - sonst wuerde z. B. eine
-einmalige Reparatur fuer alle kuenftigen Rechnungen des Handwerkers gelten. Abschaltbar: Menue *KI >
-Beim Ablegen Korrekturen lernen*. Der Knopf bleibt nuetzlich, um *sofort* zu lernen (ohne abzulegen) und
-danach die uebrigen Dokumente mit *Neu erkennen* gleich richtig zu bekommen.
+### Lernen beim Abhaken (Geprueft)
+Sobald ein Dokument abgehakt wird (✓ Geprueft, Strg+Enter oder Haken in der Liste), lernt die App:
+geaenderte Felder wie mit *Korrekturen lernen* (Namen, IBAN, wenn/dann fuer Typ/Leistungsart/Leistung -
+auch 'nichts erkannt -> Leistung' -, Beschriftungen und Lage von Nummer/Datum/Betrag), das Logo und ein
+KI-Beispiel. Die uebrigen Dokumente bekommen so mit *Neu erkennen* gleich die richtigen Werte. Strg+Z auf
+'Abhaken' nimmt auch das Gelernte zurueck. Beim Ablegen wird nur nachgelernt, wenn sich seither etwas
+geaendert hat. Abschaltbar: Menue *KI > Beim Abhaken (Geprueft) lernen*. Der Knopf *Korrekturen lernen*
+lernt sofort, ohne abzuhaken.
 
 ### Gelerntes zuruecksetzen
 *Listen > Gelerntes zuruecksetzen…*: Regeln/Beschriftungen/Lagen, IBAN, Logos, KI-Beispiele und

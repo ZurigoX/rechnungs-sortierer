@@ -50,6 +50,7 @@ def row_values(r: dict, settings, single_recipient: str = "") -> tuple[dict[str,
         "Typ": dt.name, "Leistungsart": cat.name if cat else "", "Leistung": svc.name if svc else "",
         "Nummer": fv("Dokumentnummer"), "Datum": fv("Datum"), "Leistungsdatum": fv("Leistungsdatum"),
         "Betrag": fv("Betrag"), "Waehrung": fv("Waehrung"),
+        "Steuer": "ja" if r.get("steuer") else "",          # Steuerunterlage (Haken in der Maske)
     }
     conf = {"Lieferant": sup.confidence if sup else 0.0, "Typ": dt.confidence,
             "Leistungsart": cat.confidence if cat else 1.0, "Leistung": svc.confidence if svc else 1.0}

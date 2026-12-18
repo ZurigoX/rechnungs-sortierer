@@ -80,7 +80,7 @@ class Settings:
     # Bildmodell: liest Seitenbilder und Logos (auch ohne Text im Dokument), z. B. qwen2.5vl:7b,
     # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
     ollama_vision_model: str = ""
-    lernen_beim_ablegen: bool = True  # Korrekturen beim Ablegen automatisch lernen (wie Knopf 'Korrekturen lernen')
+    lernen_beim_pruefen: bool = True  # beim Abhaken (Geprueft) lernen: Korrekturen, Logo, KI-Beispiel
     ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
@@ -134,6 +134,8 @@ class Settings:
             for k, v in raw.items():
                 if k in known:
                     setattr(s, k, v)
+            if "lernen_beim_ablegen" in raw and "lernen_beim_pruefen" not in raw:    # frueherer Name
+                s.lernen_beim_pruefen = bool(raw["lernen_beim_ablegen"])
         # alte Standardvorlagen ({Inhalt} = Leistungsart als Rueckfall) auf {Leistung} umstellen
         for attr, old_defaults in _OLD_NAME_DEFAULTS.items():
             if getattr(s, attr) in old_defaults:

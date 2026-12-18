@@ -29,7 +29,7 @@ VERSION = __version__.split()[0]
 
 COLUMNS = ["✓", "Datei / Seiten", "Empfänger", "Typ", "Lieferant", "Datum", "Leistung", "Betrag", "Ziel", "Status"]
 VALUE_COL = {2: "Empfaenger", 3: "Typ", 4: "Lieferant", 5: "Datum", 6: "Leistung", 7: "Betrag"}
-LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung"}
+LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung", "Steuer": "Steuerunterlage"}
 COLUMN_KEYS = {COLUMNS[c]: k for c, k in VALUE_COL.items()}
 # Kurze Erklaerung je Feld (Mouseover auf Beschriftung und Feld)
 HELP = {
@@ -359,7 +359,9 @@ class MainWindow(QMainWindow):
                                 ("Dokumenttypen…", "typen", "Typen mit ihren Stichwörtern und Ordnernamen"),
                                 ("Leistungsarten und Leistungen…", "leistungsarten",
                                  "Leistungsarten mit Stichwörtern und genaueren Leistungen"),
-                                ("Gelernte Regeln…", "regeln", "Was aus 'Korrekturen lernen' gemerkt wurde")):
+                                ("Gelernte Regeln…", "regeln", "Was aus 'Korrekturen lernen' gemerkt wurde"),
+                                ("Steuerunterlagen (Marker)…", "steuerunterlagen",
+                                 "Texte, an denen Steuerunterlagen erkannt werden")):
             a = m_lists.addAction(label, lambda t=tab: self.open_lists(t))
             a.setToolTip(tip)
         m_lists.addAction("Gelerntes zurücksetzen…", self.reset_learned).setToolTip(
@@ -500,6 +502,25 @@ class MainWindow(QMainWindow):
             lbl.setToolTip(HELP.get(key, ""))
             w.setToolTip(HELP.get(key, ""))
             form.addRow(lbl, row_w)
+        # Steuerunterlage: Haken + Marker aus dem PDF uebernehmen
+        self.chk_tax = QCheckBox("Steuerunterlage")
+        self.chk_tax.setToolTip("Wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert.\n"
+                                "Automatisch gesetzt, wenn ein Marker im Text steht (Listen › Steuerunterlagen).")
+        self.chk_tax.toggled.connect(self._tax_toggled)
+        self.btn_tax_pick = QToolButton()
+        self.btn_tax_pick.setText("PDF")
+        self.btn_tax_pick.setCheckable(True)
+        self.btn_tax_pick.setToolTip("Marker aus dem PDF übernehmen: Knopf drücken, dann den Text in der Vorschau "
+                                     "markieren\n(z. B. «für das Ausfüllen Ihrer Steuererklärung»). Künftig "
+                                     "werden Dokumente mit diesem Text automatisch markiert.")
+        self.btn_tax_pick.clicked.connect(lambda on: self.start_pick("Steuer") if on else self.stop_pick())
+        self.pick_buttons["Steuer"] = self.btn_tax_pick
+        tax_w = QWidget()
+        tl = QHBoxLayout(tax_w)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(self.chk_tax, 1)
+        tl.addWidget(self.btn_tax_pick)
+        form.addRow("Steuer", tax_w)
         self.lbl_target = QLabel()
         self.lbl_target.setWordWrap(True)
         self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -513,10 +534,8 @@ class MainWindow(QMainWindow):
         self.btn_again.setToolTip("Dokument neu erkennen - mit allem, was bisher gelernt wurde")
         self.btn_learn = QPushButton("Korrekturen lernen")
         self.btn_learn.setToolTip(
-            "Geänderte Felder sofort merken – ohne abzulegen. Danach erkennt 'Neu erkennen' die übrigen\n"
-            "Dokumente dieses Lieferanten gleich richtig.\n\nBeim Ablegen wird ohnehin automatisch gelernt "
-            "(Menü KI). Nur dieser Knopf lernt eine\nStandard-Leistung für den Lieferanten "
-            "(z. B. immer 'GA', wenn nichts erkannt wird).")
+            "Geänderte Felder sofort merken – ohne abzuhaken. Beim Abhaken (Geprüft) wird ohnehin\n"
+            "automatisch gelernt (Menü KI).")
         self.btn_why = QPushButton("Warum? – Erkennung erklären  (Strg+I)")
         self.btn_why.setToolTip("Welche Regel hat zu welchem Wert geführt – und wo man sie ändert")
         self.btn_ki = QPushButton("KI fragen  (Strg+K)")
@@ -647,6 +666,7 @@ class MainWindow(QMainWindow):
         self.btn_split.clicked.connect(self.split_here)
         self.btn_again.clicked.connect(self.reanalyze)
         self.model.checkedChanged.connect(self._update_title)
+        self.model.checkedChanged.connect(self._say_learned)
         self.tabs.currentChanged.connect(lambda _: self._tab_changed())
         self.btn_no_table.clicked.connect(self.no_table_here)
         self.btn_copy_all.clicked.connect(self.copy_all_positions)
@@ -677,6 +697,21 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("PgUp"), self, activated=lambda: self.view.goto(self.view.current - 1))
 
     # ------------------------------------------------------------ Wert aus dem PDF markieren
+    def _tax_toggled(self, on: bool) -> None:
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        self.session.set_value(row, "Steuer", "ja" if on else "")
+        d = self.session.docs[row]
+        self.say(f"Steuerunterlage {'ja' if on else 'nein'}: {d.label}")
+        self._say_learned()
+        self.model.refresh()
+        self._syncing = True
+        self.table.selectRow(row)
+        self._syncing = False
+        self._show_target(d)
+        self._update_undo()
+
     def start_pick(self, key: str) -> None:
         if self.current() < 0:
             self.pick_buttons[key].setChecked(False)
@@ -712,6 +747,9 @@ class MainWindow(QMainWindow):
         words = [w for w in self.positions.words_for(pdf, no)
                  if (w.x0 + w.x1) / 2 >= x0 and (w.x0 + w.x1) / 2 <= x1 and w.yc >= y0 and w.yc <= y1]
         text = " ".join(" ".join(w.text for w in ln) for ln in group_lines(words))
+        if key == "Steuer":                         # Marker fuer Steuerunterlagen aus dem PDF
+            self._pick_tax_marker(row, text)
+            return
         if not text and key == "Lieferant":         # Logo ohne Text: Schriftzug lesen, sonst die KI fragen
             self.session.docs[row].picks[key] = (pdf, no, tuple(rect))
             self._pick_logo(row, pdf, no, rect)
@@ -732,6 +770,32 @@ class MainWindow(QMainWindow):
         self._edited(key)
         self.say(f"{LABELS.get(key, key)} aus dem PDF übernommen: {value}"
                  + (f"  (markiert: {text})" if text != value else ""))
+
+    def _pick_tax_marker(self, row: int, text: str) -> str:
+        """Markierten Text als Steuer-Marker uebernehmen (vorher kuerzen/anpassen moeglich)."""
+        self.stop_pick()
+        if not text:
+            self.say("Im markierten Bereich wurde kein Text gefunden (bei Scans: Texterkennung nötig).")
+            return ""
+        marker = self._ask_tax_marker(text)
+        if not marker:
+            return ""
+        m = self.session.add_tax_marker(row, marker)
+        if not m:
+            self.say("Marker zu kurz (mindestens 4 Zeichen).")
+            return ""
+        self.say(f"Steuer-Marker gemerkt: «{m}» – Dokumente mit diesem Text werden künftig als Steuerunterlage "
+                 "markiert (Strg+Z = zurück).")
+        self.show_doc(row)
+        self.model.refresh()
+        self._update_undo()
+        return m
+
+    def _ask_tax_marker(self, text: str) -> str:
+        val, ok = QInputDialog.getText(self, "Marker für Steuerunterlagen",
+                                       "Dieser Text kennzeichnet Steuerunterlagen (kürzen, was nicht immer gleich "
+                                       "ist, z. B. Jahreszahlen):", text=" ".join(text.split())[:120])
+        return val.strip() if ok else ""
 
     # ------------------------------------------------------------ Vorladen
     def _pick_logo(self, row: int, pdf, no: int, rect) -> None:
@@ -1614,6 +1678,14 @@ class MainWindow(QMainWindow):
             if why.get(key):
                 tip = f"Warum: {why[key]}  (Strg+I: Details und Regel ändern)" + ("\n" + tip if tip else "")
             w.setToolTip(HELP.get(key, "") + ("\n\n" + tip if tip else ""))
+        self.chk_tax.blockSignals(True)
+        self.chk_tax.setChecked(d.values.get("Steuer") == "ja")
+        self.chk_tax.blockSignals(False)
+        self.chk_tax.setEnabled(not d.filed)
+        self.btn_tax_pick.setEnabled(not d.filed)
+        marker = d.row.get("steuer") if isinstance(d.row, dict) else ""
+        self.chk_tax.setToolTip(("Erkannt am Marker: «" + marker + "»\n\n" if marker else "")
+                                + "Wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert.")
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
             b.setEnabled(not d.filed)
@@ -1659,6 +1731,15 @@ class MainWindow(QMainWindow):
             new = (" <span style='color:#b36b00'>(neuer Ordner: " + "\\".join(t.new_folders) + ")</span>"
                    if t.new_folders else "")
             self.lbl_target.setText(f"{self.session.target_text(d)}{new}")
+        if d.values.get("Steuer") == "ja":
+            if d.filed and d.tax_path:
+                tax = f"Steuerordner: {d.tax_path}"
+            else:
+                folder = self.session.tax_dir(d)
+                tax = (f"+ Steuerordner: {folder}\\{d.target.filename if d.target else ''}" if folder else
+                       "<span style='color:#b36b00'>+ Steuerordner fehlt im Profil (Listen › Empfänger und "
+                       "Profile)</span>")
+            self.lbl_target.setText(self.lbl_target.text() + "<br>" + tax)
         info = []
         if d.unsure():
             info.append("Gelb = bitte prüfen.")
@@ -1797,6 +1878,7 @@ class MainWindow(QMainWindow):
             return
         self.session.set_checked(row, True)
         self.say(f"Geprüft: {self.session.docs[row].label}")
+        self._say_learned()
         self.model.refresh()
         self._update_title()
         nxt = next((i for i in range(row + 1, len(self.session.docs)) if not self.session.docs[i].filed), row)
@@ -2073,10 +2155,10 @@ class MainWindow(QMainWindow):
         self.act_ki_examples.setCheckable(True)
         self.act_ki_examples.setToolTip("Abgelegte und gelernte Dokumente werden als Beispiele an die KI gegeben.\n"
                                         "So lernt sie aus deinen Korrekturen – ohne Training, sofort.")
-        self.act_learn_filing = m.addAction("Beim Ablegen Korrekturen lernen", self.toggle_learn_on_filing)
+        self.act_learn_filing = m.addAction("Beim Abhaken (Geprüft) lernen", self.toggle_learn_on_filing)
         self.act_learn_filing.setCheckable(True)
-        self.act_learn_filing.setToolTip("Geänderte Felder beim Ablegen merken wie mit 'Korrekturen lernen' "
-                                         "(ohne Standard-Leistung je Lieferant)")
+        self.act_learn_filing.setToolTip("Geprüfte Dokumente sofort lernen: Korrekturen wie mit 'Korrekturen "
+                                         "lernen', Logo und KI-Beispiel")
         m.addAction("Beispiele löschen…", self.clear_ki_examples)
         m.addAction("Trainingsdaten exportieren…", self.export_ki_training).setToolTip(
             "Alle Beispiele als JSONL (Chat-Format) – zum echten Nachtrainieren (Feinabstimmung, z. B. Unsloth)")
@@ -2091,7 +2173,7 @@ class MainWindow(QMainWindow):
         self.act_ki_examples.setChecked(bool(st.ki_beispiele))
         self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
         if hasattr(self, "act_learn_filing"):
-            self.act_learn_filing.setChecked(bool(getattr(st, "lernen_beim_ablegen", True)))
+            self.act_learn_filing.setChecked(bool(getattr(st, "lernen_beim_pruefen", True)))
         if hasattr(self, "act_ki_logos"):
             self.act_ki_logos.setChecked(bool(getattr(st, "ki_logos_lernen", True)))
             self.act_ki_logos.setText("Logos lernen, wenn KI-Bild und Regeln einig sind")
@@ -2135,10 +2217,10 @@ class MainWindow(QMainWindow):
         self._update_ki_menu()
 
     def toggle_learn_on_filing(self) -> None:
-        on = not getattr(self.session.settings, "lernen_beim_ablegen", True)
-        self._save_setting(lernen_beim_ablegen=on)
+        on = not getattr(self.session.settings, "lernen_beim_pruefen", True)
+        self._save_setting(lernen_beim_pruefen=on)
         self._update_ki_menu()
-        self.say("Korrekturen werden beim Ablegen " + ("gelernt." if on else "nicht mehr automatisch gelernt."))
+        self.say("Geprüfte Dokumente werden " + ("sofort gelernt." if on else "nicht mehr automatisch gelernt."))
 
     def toggle_ki_logos(self) -> None:
         on = not getattr(self.session.settings, "ki_logos_lernen", True)
@@ -2296,6 +2378,11 @@ class MainWindow(QMainWindow):
         if self.session.learned:
             self._refresh_choices()
         self.session.learned.clear()
+        if self.session.auto_learned:
+            self.say("Gelernt: " + "; ".join(self.session.auto_learned[:4])
+                     + (f" (+{len(self.session.auto_learned) - 4} weitere)" if len(self.session.auto_learned) > 4
+                        else ""))
+            self.session.auto_learned.clear()
 
     def open_lists(self, tab: str = "lieferanten", name: str = "") -> bool:
         from app.gui.lists_dialog import ListsDialog
@@ -2464,11 +2551,7 @@ class MainWindow(QMainWindow):
         for line in self.session.learned:
             self.say("Gelernt: " + line)
         self.session.learned.clear()
-        if self.session.auto_learned:
-            self.say("Beim Ablegen gelernt: " + "; ".join(self.session.auto_learned[:4])
-                     + (f" (+{len(self.session.auto_learned) - 4} weitere)" if len(self.session.auto_learned) > 4
-                        else ""))
-            self.session.auto_learned.clear()
+        self._say_learned()
         self._fill_choices()
         self.model.refresh()
         self._update_title()

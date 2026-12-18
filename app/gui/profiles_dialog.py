@@ -99,11 +99,23 @@ class ProfilesDialog(QDialog):
         fp.addRow("Eingangsordner", _folder_row(self, self.ed_in, "Eingangsordner"))
         fp.addRow("Archiv", _folder_row(self, self.ed_arch, "Archiv für verarbeitete Originale"))
         fp.addRow("Unbekannte Dokumente", _folder_row(self, self.ed_unk, "Ordner für unbekannte Dokumente"))
+        self.ed_tax = QLineEdit()
+        self.ed_tax.setPlaceholderText("(leer = Steuerunterlagen nur normal ablegen)")
+        self.ed_tax.setToolTip("Steuerunterlagen werden normal abgelegt und zusätzlich hierhin kopiert.")
+        self.ed_tax_sub = QLineEdit()
+        self.ed_tax_sub.setPlaceholderText("{Steuerjahr}")
+        self.ed_tax_sub.setToolTip("Unterordner im Steuerordner. Platzhalter: {Steuerjahr}, {Jahr}, {Empfaenger}, "
+                                   "{Lieferant}; mit \\ mehrere Ebenen, z. B. {Steuerjahr}\\{Empfaenger}.\n"
+                                   "Steuerjahr: im Dokument genanntes Jahr (Steuerausweis 2025, per 31.12.2025), "
+                                   "sonst Jahr des Leistungs- bzw. Dokumentdatums.\nLeer = direkt in den "
+                                   "Steuerordner.")
+        fp.addRow("Steuerordner", _folder_row(self, self.ed_tax, "Ordner für Steuerunterlagen"))
+        fp.addRow("Steuer-Unterordner", self.ed_tax_sub)
         self.chk_xml = QCheckBox("XML neben PDF speichern")
         self.chk_xml.setToolTip("Beim Ablegen die Angaben als .xml neben das PDF schreiben – nur in diesem Profil.\n"
                                 "Gleich wie der Schalter in der Werkzeugleiste, wenn dieses Profil aktiv ist.")
         fp.addRow("", self.chk_xml)
-        for e in (self.ed_in, self.ed_arch, self.ed_unk):
+        for e in (self.ed_in, self.ed_arch, self.ed_unk, self.ed_tax, self.ed_tax_sub):
             e.editingFinished.connect(self._commit_profile)
         self.chk_xml.toggled.connect(lambda _on: self._commit_profile())
 
@@ -394,6 +406,8 @@ class ProfilesDialog(QDialog):
         self.ed_arch.setText(p.archiv if p else "")
         self.ed_unk.setText(p.unbekannt if p else "")
         self.chk_xml.setChecked(bool(p.xml_on(self.settings)) if p else False)
+        self.ed_tax.setText(p.steuer_ordner if p else "")
+        self.ed_tax_sub.setText(p.steuer_unterordner if p else "{Steuerjahr}")
         self.lst_rec.clear()
         for r in (p.empfaenger if p else []):
             self.lst_rec.addItem(r.name or "(ohne Name)")
@@ -429,6 +443,7 @@ class ProfilesDialog(QDialog):
             return
         p = self.profiles[self._prof]
         p.eingang, p.archiv, p.unbekannt = (e.text().strip() for e in (self.ed_in, self.ed_arch, self.ed_unk))
+        p.steuer_ordner, p.steuer_unterordner = self.ed_tax.text().strip(), self.ed_tax_sub.text().strip()
         if self.chk_xml.isChecked() != p.xml_on(self.settings):
             p.metadaten_xml = self.chk_xml.isChecked()
 
@@ -572,7 +587,7 @@ class ProfilesDialog(QDialog):
                 errors.append(f"Profil '{p.name}': Empfänger-Namen doppelt.")
             if recs and not any(r.ablage for r in recs):
                 errors.append(f"Profil '{p.name}': mindestens ein Empfänger braucht eine Ablage.")
-            for d in [p.eingang, p.archiv, p.unbekannt] + [x for r in recs for x in (r.ablage, r.unbekannt)]:
+            for d in [p.eingang, p.archiv, p.unbekannt, p.steuer_ordner] + [x for r in recs for x in (r.ablage, r.unbekannt)]:
                 if d and not Path(d).is_dir() and Path(d) not in missing:
                     missing.append(Path(d))
         return errors, missing

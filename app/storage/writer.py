@@ -58,7 +58,9 @@ class Writer:
         self.settings, self.words_for, self.ocr = settings, words_for, ocr
         self.release = None                        # (datei) -> eigene offene Dateien freigeben (Vorschau)
         self.searchable: dict = {"schriften": 0, "seiten": 0}
-        self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        # mit Mikrosekunden: zwei Ablagen in derselben Sekunde bekommen je ein eigenes Protokoll
+        # (sonst nimmt 'Rueckgaengig' beide zusammen zurueck)
+        self.stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self.protocol = protocols_dir() / f"ablage_{self.stamp}.csv"
         self._done = self._already_filed()
         self._source_sha: dict[Path, str] = {}
@@ -231,6 +233,28 @@ class Writer:
             return
         for k in self.searchable:
             self.searchable[k] += r.get(k, 0)
+
+    def copy_tax(self, filed: Path, target_dir: Path, source: Path, pages: str) -> WriteResult:
+        """Abgelegtes Dokument zusaetzlich in den Steuerordner kopieren (protokolliert: Rueckgaengig loescht es).
+
+        Liegt dort schon dieselbe Datei (gleicher Inhalt), wird nichts kopiert."""
+        try:
+            src_sha = self._sha_of(source)
+            fsha = _sha(filed)
+            same = target_dir / filed.name
+            if same.exists() and _sha(same) == fsha:
+                return WriteResult("bereits abgelegt", same, "liegt schon im Steuerordner")
+            chain = [target_dir, *target_dir.parents]
+            created = [d for d in reversed(chain) if not d.exists()]
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for d in created:
+                self._log("ordner angelegt", source, src_sha, pages, d, "")
+            target = _free_name(target_dir / filed.name)
+            shutil.copy2(str(filed), str(target))
+        except Exception as e:
+            return WriteResult("Fehler", None, f"Steuerordner: {type(e).__name__}: {e}")
+        self._log("steuerkopie", source, src_sha, pages, target, _sha(target))
+        return WriteResult("abgelegt", target)
 
     def write_metadata(self, pdf: Path, source: Path, pages: str, **kw) -> Path | None:
         """XML mit den Angaben neben das abgelegte PDF schreiben und protokollieren (Rueckgaengig loescht sie)."""
@@ -406,7 +430,7 @@ def undo(protocol: Path, ask=None) -> list[str]:
     for row in rows:
         if row["Aktion"] == "ordner angelegt":
             folders.append(Path(row["Ziel"]))
-        elif row["Aktion"] in ("abgelegt", "metadaten") and pending(row):
+        elif row["Aktion"] in ("abgelegt", "metadaten", "steuerkopie") and pending(row):
             t = Path(row["Ziel"])
             if not t.exists():
                 msgs.append(f"fehlt bereits: {t}")

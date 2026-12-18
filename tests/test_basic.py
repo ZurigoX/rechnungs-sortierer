@@ -996,10 +996,11 @@ def test_writer_files_skips_duplicates_and_undo(tmp_path):
     assert Writer(root).file(src, 2, 3, ["Firma", "Rechnungen"], "x.pdf").status == "abgelegt"
 
 
-def test_cli_ablegen_end_to_end(tmp_path, capsys):
+def test_cli_ablegen_end_to_end(tmp_path, capsys, monkeypatch):
     import csv as _csv
     import shutil
     from app.cli import main
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))    # eigene Protokolle (nicht die anderer Tests)
     root = tmp_path / "ablage"
     (root / "SBB" / "Rechnungen").mkdir(parents=True)
     src = tmp_path / "eingang"
@@ -2508,11 +2509,13 @@ def test_session_split_robust_and_undo_all_actions(tmp_path, monkeypatch):
     s2.set_checked(1, True)
     s2.move(2, 0)
     s2.merge_with_previous(1)
+    g = data_dir() / "gelernt.json"
+    before = g.read_text(encoding="utf-8") if g.exists() else None     # Abhaken hat schon gelernt
     s2.learn_doc(0)
-    assert (data_dir() / "gelernt.json").exists()
+    assert g.exists()
     assert s2.undo_label() == "Korrekturen lernen"
     s2.undo()
-    assert not (data_dir() / "gelernt.json").exists()          # Gelerntes wieder weg
+    assert (g.read_text(encoding="utf-8") if g.exists() else None) == before    # Stand davor
     s2.undo()                                                  # Zusammenfuehren
     assert len(s2.docs) == 3
     s2.undo()                                                  # Verschieben
@@ -4965,34 +4968,50 @@ def test_learn_logos_from_archive(tmp_path, monkeypatch):
 
 
 # ---------- Lernen beim Ablegen, alle Felder von der KI, KI fragen mit Uebernehmen ----------
-def test_learn_corrections_on_filing(tmp_path, monkeypatch):
-    from app.recognition.learned import learn, load_learned
+def test_learn_when_checked(tmp_path, monkeypatch):
+    from app.recognition.learned import load_learned
     from app.session import Session
     abl, src = _session_setup(tmp_path, monkeypatch)
     s = Session(profile="P", use_ocr=False)
     s.analyze(s.collect(src))
     s.set_value(1, "Leistung", "Halbtax Jahresabo")             # erkannt war 'Halbtax-Abo'
-    s.set_checked(1, True)
-    s.file(archive=False)
+    s.set_checked(1, True)                                      # Geprueft: sofort gelernt (ohne Ablegen)
     rules = load_learned()["SBB"]["Leistung"]
     assert {"wenn": "Halbtax-Abo", "dann": "Halbtax Jahresabo"} in rules
     assert any("Halbtax Jahresabo" in m for m in s.auto_learned)
-    # Standard-Leistung (vorher nichts erkannt) nur mit dem Knopf, nicht automatisch
-    p = tmp_path / "g.json"
-    learn({"Lieferant": "X", "Leistung": "GA"}, {"Lieferant": "X", "Leistung": ""}, {}, "", path=p, auto=True)
-    assert "Leistung" not in load_learned(p).get("X", {})
-    learn({"Lieferant": "X", "Leistung": "GA"}, {"Lieferant": "X", "Leistung": ""}, {}, "", path=p)
-    assert load_learned(p)["X"]["Leistung"] == [{"wenn": "", "dann": "GA"}]
-    # abgeschaltet
-    st = Settings.load()
-    st.lernen_beim_ablegen = False
-    st.save()
+    s.auto_learned.clear()
+    s.file(archive=False)                                       # Ablegen: nicht nochmals
+    assert not s.auto_learned
+    # Rueckgaengig 'Abhaken' nimmt auch das Gelernte zurueck
     s2 = Session(profile="P", use_ocr=False)
     s2.analyze(s2.collect(src))
     s2.set_value(0, "Nummer", "ZZZ-1")
     s2.set_checked(0, True)
-    s2.file(archive=False)
-    assert not s2.auto_learned and "Nummer" not in load_learned().get("SBB", {})
+    assert "Nummer" in load_learned()["SBB"] or any("Nummer" in m for m in s2.auto_learned)
+    s2.undo()
+    assert not s2.docs[0].checked
+    # auch ohne erkannte Leistung wird gelernt (keine Ausnahme mehr)
+    from app.recognition.learned import learn
+    p = tmp_path / "g.json"
+    learn({"Lieferant": "X", "Leistung": "GA"}, {"Lieferant": "X", "Leistung": ""}, {}, "", path=p)
+    assert load_learned(p)["X"]["Leistung"] == [{"wenn": "", "dann": "GA"}]
+    # abgeschaltet: beim Abhaken nichts, beim Ablegen nur Logo/Beispiel
+    st = Settings.load()
+    st.lernen_beim_pruefen = False
+    st.save()
+    s3 = Session(profile="P", use_ocr=False)
+    s3.analyze(s3.collect(src))
+    s3.set_value(2, "Leistung", "Spezial")
+    s3.set_checked(2, True)
+    s3.file(archive=False)
+    assert not s3.auto_learned and not any(r.get("dann") == "Spezial" for r in load_learned()["SBB"]["Leistung"])
+    # frueherer Name der Einstellung wird uebernommen
+    import json
+    raw = json.loads(Settings.path().read_text(encoding="utf-8"))
+    raw.pop("lernen_beim_pruefen")
+    raw["lernen_beim_ablegen"] = False
+    Settings.path().write_text(json.dumps(raw), encoding="utf-8")
+    assert Settings.load().lernen_beim_pruefen is False
 
 
 def test_ki_all_fields_parsed():
@@ -5154,3 +5173,138 @@ def test_log_messages_before_and_after_actions(tmp_path, monkeypatch):
     w.say("Zeile 1\nZeile 2")
     assert "\n          Zeile 2" in log()
     w.close()
+
+
+# ---------- Steuerunterlagen ----------
+def test_tax_markers_and_year(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app.recognition import tax
+    t = "Diese Bescheinigung dient\nfür das Ausfüllen Ihrer\nSteuer-\nerklärung 2025."
+    assert tax.find_marker(t) == "für das ausfüllen ihrer steuererklärung"      # Umbruch, Trennstrich
+    assert tax.find_marker("Rechnung Zahnreinigung") == ""
+    assert tax.add_marker("  Beilage  zur\nPensionskassen-Erklärung ") == "beilage zur pensionskassen-erklärung"
+    assert tax.find_marker("... beilage zur pensionskassen-erklärung ...")
+    data = tax.load()
+    data["gegen"] = ["muster - nicht verwenden"]
+    tax.save(data)
+    assert tax.find_marker("Steuerausweis MUSTER - nicht verwenden") == ""
+    assert tax.tax_year("Steuerausweis 2025 per 31.12.2025", "2026.01.15") == "2025"
+    assert tax.tax_year("Zinsausweis", "2026.01.20") == "2026"
+    assert tax.tax_year("Spenden im Jahr 2025 – Bestätigung", "2026.02.03") == "2025"      # Jan/Feb + Vorjahr
+    assert tax.tax_year("Rechnung", "2026.05.03", "2026.01.01-2026.03.31") == "2026"
+    assert tax.subfolder("{Steuerjahr}\\{Empfaenger}", {"Datum": "2026.01.10", "Empfaenger": "Anna"},
+                         "Steuerperiode 2025") == ["2025", "Anna"]
+    assert tax.subfolder("", {}, "") == []
+
+
+def _tax_setup(tmp_path, monkeypatch, steuer=True):
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    make_pdf(src / "zins.pdf", ["UBS Switzerland AG\nZinsausweis 2025\nHerr Markus Zürcher\nBaumgartenweg 1\n"
+                                "5300 Turgi\nDatum: 15.01.2026\nDiese Unterlagen benötigen Sie für das Ausfüllen "
+                                "Ihrer Steuererklärung.\nZinsertrag CHF 12.40\n"])
+    (abl / "UBS").mkdir()
+    if steuer:
+        st = Settings.load()
+        st.profile["P"]["steuer_ordner"] = str(tmp_path / "Steuern")
+        st.save()
+    return abl, src
+
+
+def test_tax_document_filed_and_copied(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _tax_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    z = next(i for i, d in enumerate(s.docs) if d.label.startswith("zins"))
+    assert s.docs[z].values["Steuer"] == "ja" and s.docs[z].row["steuer"]
+    assert all(d.values["Steuer"] == "" for i, d in enumerate(s.docs) if i != z)
+    assert s.tax_dir(s.docs[z]) == tmp_path / "Steuern" / "2025"
+    s.set_checked(z, True)
+    s.file(archive=False)
+    d = s.docs[z]
+    assert d.status == "abgelegt" and d.path.exists()
+    assert d.tax_path == tmp_path / "Steuern" / "2025" / d.path.name and d.tax_path.exists()
+    assert d.tax_path.read_bytes() == d.path.read_bytes() and "Steuerordner" in d.message
+    s.undo()                                                     # Ablegen rueckgaengig: Kopie und Ordner weg
+    assert not (tmp_path / "Steuern" / "2025" / d.path.name).exists()
+    assert not (tmp_path / "Steuern" / "2025").exists()
+    # von Hand: Haken weg -> nur normal ablegen; Haken bleibt beim Neu-Erkennen
+    s.set_value(z, "Steuer", "")
+    assert "Steuer" in s.docs[z].changed()
+    s.reanalyze_untouched()
+    assert s.docs[z].values["Steuer"] == ""
+
+
+def test_tax_without_folder_and_cli(tmp_path, monkeypatch, capsys):
+    from app.cli import main
+    from app.session import Session
+    abl, src = _tax_setup(tmp_path, monkeypatch, steuer=False)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    z = next(i for i, d in enumerate(s.docs) if d.label.startswith("zins"))
+    s.set_checked(z, True)
+    s.file(archive=False)
+    assert s.docs[z].status == "abgelegt" and "kein Steuerordner" in s.docs[z].message
+    # Kommandozeile
+    st = Settings.load()
+    st.profile["P"]["steuer_ordner"] = str(tmp_path / "Steuern")
+    st.profile["P"]["steuer_unterordner"] = "{Steuerjahr}\\{Lieferant}"
+    st.save()
+    make_pdf(src / "zins2.pdf", ["UBS Switzerland AG\nZinsausweis 2024\nHerr Markus Zürcher\n"
+                                 "Datum: 10.01.2025\nfür Ihre Steuererklärung\n"])
+    main([str(src), "--profil", "P", "--no-ocr", "--kurz", "--ablegen", "--kein-archiv"])
+    assert list((tmp_path / "Steuern" / "2024" / "UBS").glob("*.pdf"))
+    assert "Steuerordner:" in capsys.readouterr().out
+
+
+def test_gui_tax_checkbox_pick_marker_and_profile(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.gui.profiles_dialog import ProfilesDialog
+    from app.profiles import load_profiles
+    from app.recognition import tax
+    abl, src = _tax_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    z = next(i for i, d in enumerate(w.session.docs) if d.label.startswith("zins"))
+    w.table.selectRow(z)
+    w.show_doc(z)
+    assert w.chk_tax.isChecked() and "Steuern" in w.lbl_target.text() and "Marker" in w.chk_tax.toolTip()
+    w.chk_tax.setChecked(False)
+    assert w.session.docs[z].values["Steuer"] == "" and "Steuerunterlage nein" in w.log.toPlainText()
+    w.undo()
+    assert w.session.docs[z].values["Steuer"] == "ja"
+    # Marker aus dem PDF: SBB-Dokument markieren
+    w.table.selectRow(1)
+    w.show_doc(1)
+    assert not w.chk_tax.isChecked()
+    monkeypatch.setattr(w, "_ask_tax_marker", lambda text: "Halbtax 1 Jahr")
+    w.start_pick("Steuer")
+    assert w.pick_key == "Steuer"
+    gp = next(i for i, (r, p) in enumerate(w._gp) if r == 1)
+    w._picked(gp, (0, 0, 600, 842))
+    assert "halbtax 1 jahr" in tax.load()["marker"] and w.session.docs[1].values["Steuer"] == "ja"
+    assert w.chk_tax.isChecked() and "Steuer-Marker gemerkt" in w.log.toPlainText()
+    w.undo()                                                     # Marker und Haken zurueck
+    assert "halbtax 1 jahr" not in tax.load()["marker"] and w.session.docs[1].values["Steuer"] == ""
+    w.close()
+    # Profil-Dialog: Steuerordner und Unterordner
+    dlg = ProfilesDialog()
+    dlg.lst_prof.setCurrentRow(sorted(dlg.profiles, key=str.casefold).index("P"))
+    assert dlg.ed_tax.text() == str(tmp_path / "Steuern") and dlg.ed_tax_sub.text() == "{Steuerjahr}"
+    dlg.ed_tax_sub.setText("{Steuerjahr}\\{Empfaenger}")
+    dlg.ed_tax_sub.editingFinished.emit()
+    dlg.save()
+    assert load_profiles(Settings.load())["P"].steuer_unterordner == "{Steuerjahr}\\{Empfaenger}"
+
+
+def test_tax_short_markers_only_as_heading(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app.recognition import tax
+    filler = "Allgemeine Informationen zu Ihrem Vertrag und den Bedingungen. " * 12
+    assert tax.find_marker("Lohnausweis 2025\nArbeitgeber AG\n" + filler) == "lohnausweis"
+    assert tax.find_marker(filler + "\nLohnausweis\nweitere Angaben") == "lohnausweis"          # Zeilenanfang
+    assert tax.find_marker(filler + " Bitte senden Sie die letzten 2 Lohnausweise des Arbeitgebers.") == ""
+    assert tax.find_marker(filler + " Im Folgejahr erhalten Sie die Steuerbescheinigung.") == ""
+    assert tax.find_marker(filler + " Diese Angaben brauchen Sie für das Ausfüllen Ihrer Steuererklärung.")

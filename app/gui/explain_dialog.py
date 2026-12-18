@@ -12,7 +12,8 @@ LABELS = {"Empfaenger": "Empfänger", "Waehrung": "Währung"}
 TARGET_TEXT = {"lieferant": "Lieferant bearbeiten (weitere Namen) …", "typ": "Stichwörter des Typs bearbeiten …",
                "leistungsart": "Stichwörter der Leistungsart bearbeiten …",
                "leistung": "Leistungen der Leistungsart bearbeiten …", "gelernt": "Gelernte Regel ansehen/ändern …",
-               "beschriftung": "Beschriftung für diesen Lieferanten festlegen …", "profil": "Empfänger bearbeiten …"}
+               "beschriftung": "Beschriftung für diesen Lieferanten festlegen …", "profil": "Empfänger bearbeiten …",
+               "steuer": "Marker für Steuerunterlagen bearbeiten …"}
 
 
 class ExplainDialog(QDialog):
@@ -135,7 +136,7 @@ class ExplainDialog(QDialog):
             self.openProfiles.emit()
         else:
             tab = {"lieferant": "lieferanten", "typ": "typen", "leistungsart": "leistungsarten",
-                   "leistung": "leistungsarten", "gelernt": "regeln"}[kind]
+                   "leistung": "leistungsarten", "gelernt": "regeln", "steuer": "steuerunterlagen"}[kind]
             self.openList.emit(tab, name)
 
     def set_label(self, label: str | None = None) -> bool:

@@ -19,7 +19,7 @@ from app import lists
 KEYWORD_HELP = ("Je Zeile ein Stichwort. Gross/klein egal. Stichwörter gelten am Wortanfang "
                 "('strom' trifft 'Stromrechnung'); mit * davor auch mitten im Wort ('*strom' trifft 'Ökostrom'). "
                 "Kurze Wörter (bis 4 Zeichen) nur als ganzes Wort.")
-TABS = ("lieferanten", "typen", "leistungsarten", "regeln")
+TABS = ("lieferanten", "typen", "leistungsarten", "regeln", "steuerunterlagen")
 
 
 def _lines(edit: QPlainTextEdit) -> list[str]:
@@ -67,6 +67,7 @@ class ListsDialog(QDialog):
         self.tabs.addTab(self._build_types(), "Dokumenttypen")
         self.tabs.addTab(self._build_cats(), "Leistungsarten")
         self.tabs.addTab(self._build_rules(), "Gelernte Regeln")
+        self.tabs.addTab(self._build_tax(), "Steuerunterlagen")
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setText("Speichern")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Abbrechen")
@@ -623,6 +624,34 @@ class ListsDialog(QDialog):
         self._fill_rules()
 
     # ============================================================ Oeffnen / Speichern
+    def _build_tax(self) -> QWidget:
+        from app.recognition import tax
+        data = tax.load()
+        self.tax_markers = QPlainTextEdit("\n".join(data["marker"]))
+        self.tax_markers.setToolTip("Je Zeile ein Text. Steht er im Dokument (Gross/klein und Zeilenumbrüche egal), "
+                                    "ist es eine Steuerunterlage.")
+        self.tax_against = QPlainTextEdit("\n".join(data["gegen"]))
+        self.tax_against.setMaximumHeight(90)
+        self.tax_against.setToolTip("Steht einer dieser Texte im Dokument, ist es keine Steuerunterlage.")
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        info = QLabel("Steuerunterlagen werden normal abgelegt und zusätzlich in den <b>Steuerordner des Profils</b> "
+                      "kopiert (Listen › Empfänger und Profile). Marker lassen sich auch direkt aus dem PDF "
+                      "übernehmen: beim Haken «Steuerunterlage» auf «PDF» klicken und den Text markieren.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        lay.addWidget(QLabel("<b>Marker</b> – je Zeile ein Text, z. B. «für das Ausfüllen Ihrer Steuererklärung». "
+                             "Kurze Marker (1–2 Wörter wie «Lohnausweis») zählen nur als Überschrift, "
+                             "nicht im Fliesstext."))
+        lay.addWidget(self.tax_markers, 1)
+        lay.addWidget(QLabel("<b>Gegen-Marker</b> – dann keine Steuerunterlage"))
+        lay.addWidget(self.tax_against)
+        return w
+
+    def tax_data(self) -> dict:
+        lines = lambda e: [x.strip() for x in e.toPlainText().splitlines() if x.strip()]   # noqa: E731
+        return {"marker": lines(self.tax_markers), "gegen": lines(self.tax_against)}
+
     def open_at(self, tab: str, name: str = "") -> None:
         """Reiter waehlen und Eintrag markieren (aus 'Erkennung erklaeren')."""
         self.tabs.setCurrentIndex(TABS.index(tab))
@@ -636,6 +665,16 @@ class ListsDialog(QDialog):
             self._fill_cats(name)
         elif tab == "regeln":
             self.rule_filter.setText(name)
+        elif tab == "steuerunterlagen" and name:
+            from app.recognition.tax import norm
+            doc = self.tax_markers.document()
+            for k in range(doc.blockCount()):
+                if norm(doc.findBlockByNumber(k).text()) == norm(name):
+                    from PySide6.QtGui import QTextCursor
+                    cur = QTextCursor(doc.findBlockByNumber(k))
+                    cur.select(QTextCursor.SelectionType.LineUnderCursor)
+                    self.tax_markers.setTextCursor(cur)
+                    break
 
     def save(self) -> None:
         for kind, old, new in self.ops:                # Namen in anderen Dateien nachziehen
@@ -668,6 +707,8 @@ class ListsDialog(QDialog):
         lists.save_doctypes(self.types)
         lists.save_categories(self.cats)
         lists.save_learned_rules(self.rules)
+        from app.recognition import tax
+        tax.save(self.tax_data())
 
     def accept(self) -> None:
         empty = [n for n, t in self.types.items() if not t.get("stark") and not t.get("schwach")]

@@ -77,6 +77,8 @@ class Doc:
     tables: dict = field(default_factory=dict)   # {(pdf, seite): Table} - in der Oberflaeche bearbeitet
     picks: dict = field(default_factory=dict)    # {Feld: (pdf, seite, Bereich)} - im PDF markiert (zum Lernen)
     uid: int = field(default_factory=lambda: next(_UID))   # bleibt bei Kopien fuer Rueckgaengig gleich
+    learned_sig: str = ""          # Stand der Werte beim letzten Lernen (nicht doppelt lernen)
+    tax_path: Path | None = None   # Kopie im Steuerordner (Steuerunterlage)
 
     @property
     def filed(self) -> bool:
@@ -92,7 +94,7 @@ class Doc:
         return " + ".join(p.label for p in self.parts)
 
     def changed(self) -> list[str]:
-        return [k for k in FIELDS if self.values.get(k, "") != self.detected.get(k, "")]
+        return [k for k in FIELDS + ["Steuer"] if self.values.get(k, "") != self.detected.get(k, "")]
 
     def unsure(self) -> list[str]:
         """Felder, die geprueft werden sollten."""
@@ -702,7 +704,7 @@ class Session:
 
     # ------------------------------------------------------------ Rueckgaengig (alle Aktionen)
     UNDO_FILES = ("gelernt.json", "lieferanten.json", "tabellen_vorlagen.json", "dokumenttypen.json",
-                  "kategorien.json")
+                  "kategorien.json", "steuer_marker.json")
     UNDO_MAX = 100
 
     @staticmethod
@@ -770,6 +772,29 @@ class Session:
             return
         self.checkpoint("Abhaken" if on else "Haken entfernen")
         d.checked = on
+        if on and getattr(self.settings, "lernen_beim_pruefen", True):
+            self.learn_confirmed(d)
+
+    def learn_confirmed(self, d: Doc, corrections: bool = True) -> list[str]:
+        """Bestaetigtes Dokument (abgehakt bzw. abgelegt) lernen: Logo, KI-Beispiel und - wenn geaendert -
+        die Korrekturen wie mit 'Korrekturen lernen'. Unveraenderte Werte werden nicht doppelt gelernt.
+        Meldungen landen in self.auto_learned (Oberflaeche: Logfenster)."""
+        import json as _json
+        sig = _json.dumps(d.values, sort_keys=True, ensure_ascii=False)
+        if d.learned_sig == sig:
+            return []
+        msgs: list[str] = []
+        try:
+            if self.learn_logo(d):
+                msgs.append(f"{d.values.get('Lieferant')}: Logo gemerkt")
+            self.learn_example(d)
+            if corrections and d.changed():
+                msgs += self._learn_corrections(d, quiet=True)
+        except Exception:
+            pass
+        d.learned_sig = sig
+        self.auto_learned += msgs
+        return msgs
 
     def set_value(self, i: int, key: str, value: str) -> None:
         d = self.docs[i]
@@ -1032,13 +1057,10 @@ class Session:
                                     d.target.folder, d.target.filename, root=d.root)
             d.status, d.path, d.message = res.status, res.path, res.message
             if res.status == "abgelegt":
-                try:
-                    self.learn_logo(d)                 # bestaetigter Lieferant: Logo merken
-                    self.learn_example(d)              # und als Beispiel fuer die KI
-                    if getattr(self.settings, "lernen_beim_ablegen", True) and d.changed():
-                        self.auto_learned += self._learn_corrections(d, auto=True)
-                except Exception:
-                    pass
+                # bestaetigt: lernen, falls nicht schon beim Abhaken (mit diesen Werten) geschehen
+                self.learn_confirmed(d, corrections=getattr(self.settings, "lernen_beim_pruefen", True))
+                if d.values.get("Steuer") == "ja":
+                    d.message = self._file_tax_copy(writer, d)
                 if self.profile.xml_on(self.settings):
                     d.xml = writer.write_metadata(
                         res.path, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
@@ -1060,6 +1082,39 @@ class Session:
         self.replan()
         return msgs
 
+    def tax_dir(self, d: Doc) -> Path | None:
+        """Zielordner der Steuerkopie (None: keine Steuerunterlage oder kein Steuerordner im Profil)."""
+        from app.recognition.tax import target_dir
+        if d.values.get("Steuer") != "ja":
+            return None
+        return target_dir(self.profile, d.values, d.row.get("text", ""))
+
+    def _file_tax_copy(self, writer: Writer, d: Doc) -> str:
+        """Steuerunterlage zusaetzlich in den Steuerordner kopieren. Liefert eine Meldung."""
+        folder = self.tax_dir(d)
+        if folder is None:
+            return "Steuerunterlage: kein Steuerordner im Profil – nur normal abgelegt"
+        res = writer.copy_tax(Path(d.path), folder, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}")
+        if res.path:
+            d.tax_path = res.path
+        if res.status == "Fehler":
+            return res.message
+        return f"Steuerordner: {res.path}" + (" (war schon da)" if res.status != "abgelegt" else "")
+
+    def add_tax_marker(self, i: int, text: str) -> str:
+        """Text aus dem PDF als Steuer-Marker merken und das Dokument als Steuerunterlage markieren."""
+        from app.recognition.tax import add_marker
+        d = self.docs[i]
+        if d.filed:
+            return ""
+        self.checkpoint("Steuer-Marker übernehmen")            # Rueckgaengig: Marker und Haken
+        m = add_marker(text)
+        if m:
+            d.values["Steuer"] = "ja"
+        else:
+            self.undo_stack.pop()
+        return m
+
     def learn_doc(self, i: int) -> list[str]:
         """Korrekturen dieses Dokuments merken (gelernt.json, lieferanten.json).
 
@@ -1079,11 +1134,11 @@ class Session:
         self.aliases = supplier_aliases(self.supplier_settings)
         return msgs
 
-    def _learn_corrections(self, d: Doc, auto: bool = False) -> list[str]:
+    def _learn_corrections(self, d: Doc, quiet: bool = False) -> list[str]:
         """Regeln, Beschriftungen, Lagen, Namen und IBAN aus den Korrekturen (gelernt.json, lieferanten.json)."""
         from app.recognition.learned import learn
-        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d), auto=auto)
-        if auto:
+        msgs = learn(d.values, d.detected, d.row, d.row.get("text", ""), zones=self.zones_for(d))
+        if quiet:
             msgs = [m for m in msgs if not m.startswith(("Keine Änderungen", "Nichts gelernt"))]
             self.supplier_settings = load_supplier_settings()
             self.aliases = supplier_aliases(self.supplier_settings)

@@ -156,6 +156,15 @@ def explain(row: dict, values: dict, detected: dict, doctypes: dict, categories:
                   else f"steht bei «{hint}»" if hint else "Muster im Text")
         out.append(Explanation(key, values.get(key, ""), f.confidence, reason, [],
                                ("beschriftung", key) if key != "Waehrung" else None, is_learned, key in changed))
+    # Steuerunterlage
+    marker = row.get("steuer") or ""
+    if values.get("Steuer") == "ja" or marker:
+        out.append(Explanation(
+            "Steuer", "ja" if values.get("Steuer") == "ja" else "nein", None,
+            f"Marker im Text: «{marker}»" if marker else "von Hand gesetzt",
+            ["Steuerunterlagen werden normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert.",
+             "Marker: Listen › Steuerunterlagen, oder beim Haken 'Steuerunterlage' auf 'PDF' klicken und den "
+             "Text im Dokument markieren."], ("steuer", marker), changed="Steuer" in changed))
     return out
 
 
