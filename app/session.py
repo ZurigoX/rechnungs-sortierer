@@ -97,7 +97,7 @@ class Doc:
         return " + ".join(p.label for p in self.parts)
 
     def changed(self) -> list[str]:
-        return [k for k in FIELDS + ["Steuer"] if self.values.get(k, "") != self.detected.get(k, "")]
+        return [k for k in FIELDS + ["Steuer", "Bezahlt"] if self.values.get(k, "") != self.detected.get(k, "")]
 
     def unsure(self) -> list[str]:
         """Felder, die geprueft werden sollten."""
@@ -216,6 +216,7 @@ class Session:
         self.local.cleanup()
         self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
         self.collect_note = ""                      # warum (nichts) erkannt wird - fuer die Meldung
+        self._stamps: dict = {}                      # Datei -> (Groesse, Zeit), beim Lesen erfasst (Speichern)
         self.auto_learned: list[str] = []           # beim Ablegen automatisch Gelerntes (Meldungen)
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
@@ -224,6 +225,17 @@ class Session:
     def recipients(self) -> list[str]:
         names = [r.name for r in self.profile.empfaenger if r.name]
         return names + ["?"] if len(names) > 1 or not names else names
+
+    def known_folders_cached(self) -> list[str] | None:
+        """Lieferanten fuer die Auswahl, ohne das Laufwerk zu lesen (None = Ablagen noch nicht gelesen)."""
+        out: set[str] = set()
+        for r in self.profile.empfaenger:
+            if r.ablage:
+                names = self.router.known_cached(Path(r.ablage))
+                if names is None:
+                    return None
+                out.update(names)
+        return sorted(out | set(self.router.registered()), key=str.casefold)
 
     def known_folders(self) -> list[str]:
         """Lieferanten fuer die Auswahl: Ordner der Ablagen + eingetragene (lieferanten.json)."""
@@ -502,6 +514,9 @@ class Session:
         with debuglog.timed('Seiten lesen', datei=Path(pdf).name):
             from app.pdf import pagecache
             pages = pagecache.load_pages(pdf, self.settings, self.use_ocr)
+            stamp = pagecache.file_stamp(pdf)                 # fuer das Speichern der Liste merken
+            if stamp:
+                self._stamps[Path(pdf)] = stamp
             if pages is not None:
                 if progress:
                     progress(len(pages), len(pages))
@@ -604,7 +619,8 @@ class Session:
             from app.pdf.tables import Table
             files = {}
             for pdf in self.known_files():
-                stamp = file_stamp(pdf)
+                # gemerkte Angaben (beim Lesen/Laden erfasst) - nicht jede Datei auf dem Netzlaufwerk abfragen
+                stamp = self._stamps.get(pdf) or file_stamp(pdf)
                 if stamp:
                     files[str(pdf)] = list(stamp)
             docs = []
@@ -656,6 +672,8 @@ class Session:
                 return None
             files = {Path(k): tuple(v) for k, v in (data.get("dateien") or {}).items()}
             unchanged = {f for f, stamp in files.items() if file_stamp(f) == stamp}
+            for f in unchanged:
+                self._stamps[Path(f)] = tuple(files[f])
             docs = []
             for raw in data.get("dokumente") or []:
                 try:
@@ -1093,8 +1111,18 @@ class Session:
             if str(d.root) in missing:
                 d.status, d.message = "Fehler", f"Ablage gibt es nicht: {d.root}"
                 continue
-            res = writer.file_parts([(p.pdf, p.page_from, p.page_to) for p in d.parts],
-                                    d.target.folder, d.target.filename, root=d.root)
+            paid = d.values.get("Bezahlt", "")
+            if paid:                                      # Bezahlt-Stempel beim Schreiben (gleiche Datei)
+                from app.pdf import stamp
+                writer.postprocess = lambda doc, paid=paid: stamp.apply(doc, paid)
+            try:
+                res = writer.file_parts([(p.pdf, p.page_from, p.page_to) for p in d.parts],
+                                        d.target.folder, d.target.filename, root=d.root)
+            finally:
+                writer.postprocess = None
+            if paid and res.status == "abgelegt" and d.target.ext != ".pdf":
+                res.message = (res.message + "; " if res.message else "") + \
+                    "Bezahlt-Stempel nur bei PDF möglich (Original abgelegt)"
             d.status, d.path, d.message = res.status, res.path, res.message
             if res.status == "abgelegt":
                 # bestaetigt: lernen, falls nicht schon beim Abhaken (mit diesen Werten) geschehen
@@ -1140,6 +1168,21 @@ class Session:
         if res.status == "Fehler":
             return res.message
         return f"Steuerordner: {res.path}" + (" (war schon da)" if res.status != "abgelegt" else "")
+
+    def stamp_filed(self, i: int, date: str) -> str:
+        """Bezahlt-Stempel auf ein bereits abgelegtes PDF setzen ('' = entfernen). Liefert eine Meldung."""
+        from app.pdf import stamp
+        d = self.docs[i]
+        if not d.filed or not d.path or Path(d.path).suffix.lower() != ".pdf" or not Path(d.path).exists():
+            return "Stempel nur auf abgelegte PDF-Dateien"
+        try:
+            stamp.stamp_file(d.path, date)
+            if d.tax_path and Path(d.tax_path).exists():      # Kopie im Steuerordner gleich mit
+                stamp.stamp_file(d.tax_path, date)
+        except Exception as e:
+            return f"Stempel nicht möglich: {type(e).__name__}: {e}"
+        d.values["Bezahlt"] = date
+        return (f"Bezahlt-Stempel {date} gesetzt: {d.path}" if date else f"Bezahlt-Stempel entfernt: {d.path}")
 
     def add_tax_marker(self, i: int, text: str) -> str:
         """Text aus dem PDF als Steuer-Marker merken und das Dokument als Steuerunterlage markieren."""

@@ -365,6 +365,23 @@ class NewFilesThread(QThread):
         self.done.emit(ready, busy)
 
 
+class FoldersThread(QThread):
+    """Lieferanten-Ordner der Ablagen im Hintergrund lesen (Netzlaufwerk)."""
+    done = Signal()
+
+    def __init__(self, session: Session):
+        super().__init__()
+        self.session = session
+
+    def run(self) -> None:
+        try:
+            with debuglog.timed("Lieferanten-Ordner lesen"):
+                self.session.known_folders()
+        except Exception:
+            pass
+        self.done.emit()
+
+
 class StartupThread(QThread):
     """Start/Profilwechsel im Hintergrund: gibt es den Eingang? Gespeicherte Liste laden (prueft jede Datei auf
     dem Netzlaufwerk). done('fehlt' | 'liste' | 'neu', neue Dateien)."""
@@ -379,6 +396,10 @@ class StartupThread(QThread):
             if not self.folder.is_dir():
                 self.done.emit("fehlt", None)
                 return
+            try:
+                self.session.known_folders()         # Lieferanten-Ordner fuer die Auswahl (Netzlaufwerk)
+            except Exception:
+                pass
             pending = self.session.restore_state()
             if pending is not None:                  # Dateien der Liste schon jetzt lokal holen (Vorschau)
                 for pdf in dict.fromkeys(p.pdf for d in self.session.docs if not d.filed for p in d.parts):
@@ -658,6 +679,28 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.chk_tax, 1)
         tl.addWidget(self.btn_tax_pick)
         form.addRow("Steuer", tax_w)
+        # Bezahlt-Stempel
+        self.ed_paid = QLineEdit()
+        self.ed_paid.setPlaceholderText("jjjj.mm.tt – leer = kein Stempel")
+        self.ed_paid.setToolTip("Datum der Zahlung. Beim Ablegen kommt oben rechts auf Seite 1 ein roter Stempel "
+                                "«Bezahlt: 2026.12.24».\nAuch 24.12.2026 wird verstanden. Bereits abgelegte PDFs: "
+                                "Rechtsklick in der Liste › Bezahlt-Stempel.")
+        self.ed_paid.editingFinished.connect(self._paid_edited)
+        self.btn_paid_today = QToolButton()
+        self.btn_paid_today.setText("Heute")
+        self.btn_paid_today.clicked.connect(lambda: self._set_paid(__import__("datetime").date.today()
+                                                                   .strftime("%Y.%m.%d")))
+        self.btn_paid_clear = QToolButton()
+        self.btn_paid_clear.setText("✕")
+        self.btn_paid_clear.setToolTip("Kein Bezahlt-Stempel")
+        self.btn_paid_clear.clicked.connect(lambda: self._set_paid(""))
+        paid_w = QWidget()
+        pl = QHBoxLayout(paid_w)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.ed_paid, 1)
+        pl.addWidget(self.btn_paid_today)
+        pl.addWidget(self.btn_paid_clear)
+        form.addRow("Bezahlt", paid_w)
         self.lbl_target = QLabel()
         self.lbl_target.setWordWrap(True)
         self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -834,6 +877,53 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("PgUp"), self, activated=lambda: self.view.goto(self.view.current - 1))
 
     # ------------------------------------------------------------ Wert aus dem PDF markieren
+    def _paid_edited(self) -> None:
+        from app.pdf.stamp import normalize_date
+        text = self.ed_paid.text().strip()
+        val = normalize_date(text) if text else ""
+        if text and not val:
+            self.say(f"⚠ Kein gültiges Datum: «{text}» (z. B. 2026.12.24 oder 24.12.2026)")
+            row = self.current()
+            self.ed_paid.setText(self.session.docs[row].values.get("Bezahlt", "") if row >= 0 else "")
+            return
+        self._set_paid(val)
+
+    def _set_paid(self, date: str) -> None:
+        row = self.current()
+        if row < 0 or self.session.docs[row].filed:
+            return
+        d = self.session.docs[row]
+        self.ed_paid.setText(date)
+        if d.values.get("Bezahlt", "") == date:
+            return
+        self.session.set_value(row, "Bezahlt", date)
+        self.say(f"Bezahlt-Stempel {date}: {d.label}" if date else f"Kein Bezahlt-Stempel: {d.label}")
+        self._show_target(self.session.docs[row])
+        self._update_undo()
+
+    def stamp_filed(self, row: int | None = None) -> str:
+        """Rechtsklick: Bezahlt-Stempel auf ein schon abgelegtes PDF setzen oder entfernen."""
+        from app.pdf.stamp import normalize_date
+        row = self._row_or_current(row)
+        if row < 0:
+            return ""
+        d = self.session.docs[row]
+        import datetime
+        cur = d.values.get("Bezahlt") or datetime.date.today().strftime("%Y.%m.%d")
+        text, ok = QInputDialog.getText(self, "Bezahlt-Stempel", "Bezahlt am (leer = Stempel entfernen):",
+                                        text=cur)
+        if not ok:
+            return ""
+        date = normalize_date(text) if text.strip() else ""
+        if text.strip() and not date:
+            self.say(f"⚠ Kein gültiges Datum: «{text}»")
+            return ""
+        msg = self.session.stamp_filed(row, date)
+        self.say(msg)
+        self._docs.close()                               # Vorschau neu laden
+        self.rebuild_preview()
+        return msg
+
     def _tax_toggled(self, on: bool) -> None:
         row = self.current()
         if row < 0 or self.session.docs[row].filed:
@@ -1276,12 +1366,40 @@ class MainWindow(QMainWindow):
             self._watch_input()
 
     def _fill_choices(self) -> None:
+        """Auswahllisten fuellen. Lieferanten-Ordner der Ablage: nur aus dem Zwischenspeicher - sind sie noch
+        nicht gelesen (Netzlaufwerk), werden sie im Hintergrund gelesen und danach ergaenzt."""
         s = self.session
-        for key, items in (("Empfaenger", s.recipients()), ("Lieferant", s.known_folders()),
+        suppliers = s.known_folders_cached()
+        if suppliers is None:
+            suppliers = sorted(s.router.registered(), key=str.casefold)
+            self._load_folders_bg()
+        row = self.current()
+        cur = self.session.docs[row].values if 0 <= row < len(self.session.docs) else {}
+        for key, items in (("Empfaenger", s.recipients()), ("Lieferant", suppliers),
                            ("Typ", s.doctype_names()), ("Leistungsart", [""] + s.category_names())):
             cb: QComboBox = self.inputs[key]
+            cb.blockSignals(True)
             cb.clear()
             cb.addItems(items)
+            if cur.get(key):                         # angezeigten Wert behalten
+                if cb.findText(cur[key]) < 0:
+                    cb.addItem(cur[key])
+                cb.setCurrentText(cur[key])
+            cb.blockSignals(False)
+
+    def _load_folders_bg(self) -> None:
+        job = getattr(self, "_folders_job", None)
+        if job is not None and job.isRunning() and job.session is self.session:
+            return
+        job = FoldersThread(self.session)
+        self._folders_job = job
+        self._old_threads.append(job)
+        job.done.connect(self._folders_loaded)
+        job.start()
+
+    def _folders_loaded(self) -> None:
+        if self.sender() is getattr(self, "_folders_job", None) and self.sender().session is self.session:
+            self._fill_choices()
 
     @_timed_method("Profil wechseln")
     def _profile_changed(self) -> None:
@@ -1619,6 +1737,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.lbl_progress.hide()
         d = self.session.input_dir
+        self._fill_choices()                         # Lieferanten-Ordner sind jetzt gelesen
         if kind == "fehlt":
             self.say(f"⚠ Eingang nicht erreichbar: {d} (Netzlaufwerk verbunden? Ordner umbenannt?)")
         elif kind == "liste":
@@ -1949,6 +2068,9 @@ class MainWindow(QMainWindow):
         self.chk_tax.blockSignals(False)
         self.chk_tax.setEnabled(not d.filed)
         self.btn_tax_pick.setEnabled(not d.filed)
+        self.ed_paid.setText(d.values.get("Bezahlt", ""))
+        for w in (self.ed_paid, self.btn_paid_today, self.btn_paid_clear):
+            w.setEnabled(not d.filed)
         self._apply_tips(row)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
@@ -2036,6 +2158,8 @@ class MainWindow(QMainWindow):
             new = (" <span style='color:#b36b00'>(neuer Ordner: " + "\\".join(t.new_folders) + ")</span>"
                    if t.new_folders else "")
             self.lbl_target.setText(f"{self.session.target_text(d)}{new}")
+        if d.values.get("Bezahlt") and not d.filed:
+            self.lbl_target.setText(self.lbl_target.text() + f"<br>+ Stempel «Bezahlt: {d.values['Bezahlt']}»")
         if d.values.get("Steuer") == "ja":
             if d.filed and d.tax_path:
                 tax = f"Steuerordner: {d.tax_path}"
@@ -2281,6 +2405,9 @@ class MainWindow(QMainWindow):
         m.addAction("Geprüft – abhaken", self.check_and_next)
         m.addSeparator()
         files = self.session.doc_files(row)
+        dd = self.session.docs[row]
+        if dd.filed and dd.path and str(dd.path).lower().endswith(".pdf"):
+            m.addAction("Bezahlt-Stempel…", lambda: self.stamp_filed(row))
         for a in (m.addAction("Datei öffnen  (Doppelklick)", lambda: self.open_doc_file(row)),
                   m.addAction("Im Ordner zeigen", lambda: self.show_doc_in_folder(row)),
                   m.addAction("Pfad kopieren  (Strg+Umschalt+C)", lambda: self.copy_doc_path(row))):

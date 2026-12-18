@@ -5591,3 +5591,203 @@ def test_network_input_polled_not_watched(tmp_path, monkeypatch):
     w._watch_input()
     assert w.watcher.directories() and not w._net_poll.isActive()
     w.close()
+
+
+# ---------- Profilwechsel ohne Netzzugriff im Hauptfenster ----------
+def test_supplier_folders_one_listing(tmp_path):
+    from app.storage.folders import list_supplier_folders
+    for n in ("SBB", "Swisscom", "_Archiv", ".x", "$RECYCLE"):
+        (tmp_path / n).mkdir()
+    (tmp_path / "datei.pdf").write_bytes(b"x")
+    assert list_supplier_folders(tmp_path) == ["SBB", "Swisscom"]
+    assert list_supplier_folders(tmp_path / "fehlt") == []
+
+
+def test_profile_switch_reads_folders_in_background(tmp_path, monkeypatch):
+    app = _qt()
+    import threading
+    import time
+    import app.cli as cli_mod
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "Zahnarzt Muster").mkdir()
+    st = Settings.load()
+    st.profile["Q"] = {"empfaenger": [{"name": "Anna", "ablage": str(abl)}]}
+    st.save()
+    w = MainWindow(profile="P", use_ocr=False)
+    gate, where = threading.Event(), []
+    real = cli_mod.list_supplier_folders
+
+    def slow(root):
+        where.append(threading.current_thread() is threading.main_thread())
+        gate.wait(5)
+        return real(root)
+    monkeypatch.setattr(cli_mod, "list_supplier_folders", slow)
+    t0 = time.time()
+    w.cb_profile.setCurrentText("Q")
+    w.cb_profile.activated.emit(w.cb_profile.currentIndex())
+    assert time.time() - t0 < 1.5 and w.session.profile.name == "Q"            # Fenster blockiert nicht
+    gate.set()
+    end = time.time() + 10
+    items = lambda: [w.inputs["Lieferant"].itemText(i) for i in range(w.inputs["Lieferant"].count())]   # noqa
+    while time.time() < end and "Zahnarzt Muster" not in items():
+        app.processEvents()
+        time.sleep(0.05)
+    assert "Zahnarzt Muster" in items() and where and not any(where)            # nur im Hintergrund gelesen
+    w.close()
+
+
+def test_save_state_uses_remembered_stamps(tmp_path, monkeypatch):
+    import app.pdf.pagecache as pc
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    calls = []
+    real = pc.file_stamp
+    monkeypatch.setattr(pc, "file_stamp", lambda p: calls.append(p) or real(p))
+    assert s.save_state() and not calls                                         # keine Abfrage je Datei
+
+
+def test_profile_dialog_missing_dir_timeout(tmp_path, monkeypatch):
+    import threading
+    import time
+    from pathlib import Path
+    from app.gui.profiles_dialog import _missing_dir
+    assert _missing_dir(tmp_path / "fehlt") is True and _missing_dir(tmp_path) is False
+    gate = threading.Event()
+    monkeypatch.setattr(Path, "is_dir", lambda self: gate.wait(3) or False)     # Netzlaufwerk antwortet nicht
+    t0 = time.time()
+    assert _missing_dir(tmp_path / "x", timeout=0.2) is False and time.time() - t0 < 1
+    gate.set()
+
+
+# ---------- Unterordner je Lieferant ----------
+def test_supplier_subfolder_template(tmp_path, monkeypatch):
+    import json
+    from app.session import Session
+    from app.storage.folders import suppliers_path
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "SBB" / "Rechnungen").mkdir(parents=True, exist_ok=True)
+    raw = json.loads(suppliers_path().read_text(encoding="utf-8")) if suppliers_path().exists() else {}
+    raw["SBB"] = {"unterordner": "{Zusatz|Leistung}"}
+    suppliers_path().write_text(json.dumps(raw), encoding="utf-8")
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    i = next(k for k, d in enumerate(s.docs) if d.values["Lieferant"] == "SBB")
+    assert s.docs[i].target.folder == ["SBB", "Halbtax-Abo"]                   # statt SBB\Rechnungen
+    s.set_value(i, "Zusatz", "2. Klasse / Jahr")
+    assert s.docs[i].target.folder == ["SBB", "2. Klasse - Jahr"]              # Zusatz geht vor; '/' ersetzt
+    s.set_value(i, "Zusatz", "")
+    s.set_value(i, "Leistung", "")
+    assert s.docs[i].target.folder == ["SBB"]                                  # leer: direkt in den Lieferanten
+    raw["SBB"] = {"unterordner": "{Typ}\\{Leistung}"}
+    suppliers_path().write_text(json.dumps(raw), encoding="utf-8")
+    s2 = Session(profile="P", use_ocr=False)
+    s2.analyze(s2.collect(src))
+    j = next(k for k, d in enumerate(s2.docs) if d.values["Lieferant"] == "SBB")
+    assert s2.docs[j].target.folder == ["SBB", "Rechnungen", "Halbtax-Abo"]   # bestehender Typ-Ordner genutzt
+
+
+def test_lists_dialog_supplier_subfolder(tmp_path, monkeypatch):
+    app = _qt()
+    import json
+    from app.gui.lists_dialog import ListsDialog
+    from app.storage.folders import suppliers_path
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "SBB").mkdir(exist_ok=True)
+    dlg = ListsDialog([abl])
+    dlg.open_at("lieferanten", "SBB")
+    k = dlg.sup_folder.findData("{Leistungsart}\\{Leistung}")
+    dlg.sup_folder.setCurrentIndex(k)
+    assert not dlg.sup_sub.isEnabled()
+    dlg.accept()
+    assert json.loads(suppliers_path().read_text(encoding="utf-8"))["SBB"]["unterordner"] == "{Leistungsart}\\{Leistung}"
+    dlg = ListsDialog([abl])
+    dlg.open_at("lieferanten", "SBB")
+    dlg.sup_folder.setEditText("{Jahr}\\{Zusatz}")                            # selbst eingetippt
+    dlg._commit_supplier()
+    dlg.sup_folder.setCurrentIndex(0)                                          # wieder Standard
+    dlg.accept()
+    assert "unterordner" not in json.loads(suppliers_path().read_text(encoding="utf-8"))["SBB"]
+
+
+# ---------- Bezahlt-Stempel ----------
+def test_paid_stamp_apply_read_remove(tmp_path):
+    import pymupdf
+    from app.pdf import stamp
+    assert stamp.normalize_date("24.12.2026") == "2026.12.24" == stamp.normalize_date("2026-12-24")
+    assert stamp.normalize_date("1.2.26") == "2026.02.01" and stamp.normalize_date("31.02.2026") == ""
+    f = tmp_path / "r.pdf"
+    make_pdf(f, ["Rechnung\n" + "Text " * 40])
+    doc = pymupdf.open(str(f))
+    words = [pymupdf.Rect(w[:4]) for w in doc[0].get_text("words")]
+    assert stamp.apply(doc, "2026.12.24") and stamp.read(doc) == "2026.12.24"
+    page = doc[0]                                                              # Seite festhalten (PyMuPDF)
+    rect = pymupdf.Rect(page.first_annot.rect)
+    assert not any(rect.intersects(w) for w in words)                          # kein Text verdeckt
+    assert stamp.apply(doc, "2027.01.05")
+    page = doc[0]
+    assert len(list(page.annots())) == 1                                       # ersetzt, nicht doppelt
+    stamp.apply(doc, "")
+    page = doc[0]
+    assert stamp.read(doc) == "" and page.first_annot is None
+    doc.close()
+    stamp.stamp_file(f, "2026.12.24")
+    with pymupdf.open(str(f)) as d2:
+        p2 = d2[0]
+        assert stamp.read(d2) == "2026.12.24" and "Bezahlt: 2026.12.24" in p2.first_annot.info["content"]
+
+
+def test_paid_stamp_when_filing_and_undo(tmp_path, monkeypatch):
+    import pymupdf
+    from app.pdf import stamp
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    s.set_value(1, "Bezahlt", "2026.12.24")
+    assert "Bezahlt" in s.docs[1].changed()
+    s.set_checked(1, True)
+    s.file(archive=False)
+    d = s.docs[1]
+    with pymupdf.open(str(d.path)) as doc:
+        assert stamp.read(doc) == "2026.12.24"
+    path = d.path
+    s.undo()                                                                    # Ablegen rueckgaengig
+    assert not path.exists()                                                    # Stempel stoert Rueckgaengig nicht
+    # abgelegt, danach stempeln
+    s.set_value(1, "Bezahlt", "")
+    s.set_checked(1, True)
+    s.file(archive=False)
+    assert "gesetzt" in s.stamp_filed(1, "2027.01.10")
+    with pymupdf.open(str(s.docs[1].path)) as doc:
+        assert stamp.read(doc) == "2027.01.10"
+    assert "entfernt" in s.stamp_filed(1, "")
+    assert "nur auf abgelegte" in s.stamp_filed(0, "2027.01.10")
+
+
+def test_gui_paid_field_and_context(tmp_path, monkeypatch):
+    app = _qt()
+    import datetime
+    from PySide6.QtWidgets import QInputDialog
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    w.ed_paid.setText("24.12.2026")
+    w._paid_edited()
+    assert w.session.docs[1].values["Bezahlt"] == "2026.12.24" and "Bezahlt: 2026.12.24" in w.lbl_target.text()
+    w.ed_paid.setText("morgen")
+    w._paid_edited()
+    assert w.session.docs[1].values["Bezahlt"] == "2026.12.24" and "Kein gültiges Datum" in w.log.toPlainText()
+    w.btn_paid_today.click()
+    assert w.session.docs[1].values["Bezahlt"] == datetime.date.today().strftime("%Y.%m.%d")
+    w.btn_paid_clear.click()
+    assert w.session.docs[1].values["Bezahlt"] == ""
+    w.undo()
+    assert w.session.docs[1].values["Bezahlt"]
+    w.close()

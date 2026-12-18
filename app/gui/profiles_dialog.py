@@ -27,6 +27,17 @@ SAMPLE = build_values(supplier="Swisscom", doctype="Rechnung", number="166463088
                       amount="56.45", currency="CHF", recipient="Markus Zürcher")
 
 
+def _missing_dir(path: Path, timeout: float = 3.0) -> bool:
+    """Fehlt der Ordner? Mit Zeitlimit: antwortet ein Netzlaufwerk nicht, gilt er als vorhanden
+    (sonst haengt der Dialog beim Schliessen)."""
+    import threading
+    res: dict = {}
+    t = threading.Thread(target=lambda: res.setdefault("ok", path.is_dir()), daemon=True)
+    t.start()
+    t.join(timeout)
+    return t.is_alive() is False and res.get("ok") is False
+
+
 def _folder_row(parent: QWidget, edit: QLineEdit, title: str) -> QWidget:
     w = QWidget(parent)
     lay = QHBoxLayout(w)
@@ -593,7 +604,7 @@ class ProfilesDialog(QDialog):
             if recs and not any(r.ablage for r in recs):
                 errors.append(f"Profil '{p.name}': mindestens ein Empfänger braucht eine Ablage.")
             for d in [p.eingang, p.archiv, p.unbekannt, p.steuer_ordner] + [x for r in recs for x in (r.ablage, r.unbekannt)]:
-                if d and not Path(d).is_dir() and Path(d) not in missing:
+                if d and Path(d) not in missing and _missing_dir(Path(d)):
                     missing.append(Path(d))
         return errors, missing
 

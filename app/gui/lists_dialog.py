@@ -96,18 +96,29 @@ class ListsDialog(QDialog):
         self.sup_sub = QComboBox()
         self.sup_sub.addItems(["Automatisch (wie in der Ablage)", "Ja – Unterordner je Dokumenttyp",
                                "Nein – alles direkt in den Lieferanten-Ordner"])
+        self.sup_folder = QComboBox()
+        self.sup_folder.setEditable(True)
+        for label, tpl in SUBFOLDER_CHOICES:
+            self.sup_folder.addItem(label, tpl)
+        self.sup_folder.setToolTip(
+            "Was die Unterordner unter dem Lieferanten-Ordner bestimmt (ersetzt die Typ-Unterordner).\n"
+            "Platzhalter: {Typ} {Leistungsart} {Leistung} {Zusatz} {Jahr} {Empfaenger}; mehrere Ebenen mit \\.\n"
+            "{Zusatz|Leistung}: Zusatz, wenn leer die Leistung. Leere Teile entfallen (dann direkt in den "
+            "Lieferanten-Ordner).\nBeispiel Arzt: {Zusatz|Leistung} → Arzt\\Zahnreinigung\\…")
         self.sup_info = QLabel()
         self.sup_info.setWordWrap(True)
         self.sup_info.setStyleSheet("color:#555")
         form = QFormLayout()
         form.addRow("Weitere Namen", self.sup_aliases)
         form.addRow("Typ-Unterordner", self.sup_sub)
+        form.addRow("Unterordner nach", self.sup_folder)
         form.addRow("", self.sup_info)
         self.sup_form = QWidget()
         self.sup_form.setLayout(form)
         self.sup_list.currentItemChanged.connect(lambda *_: self._show_supplier())
         self.sup_aliases.textChanged.connect(self._commit_supplier)
         self.sup_sub.activated.connect(lambda _: self._commit_supplier())
+        self.sup_folder.currentTextChanged.connect(lambda _: self._commit_supplier())
         self.btn_sup_new.clicked.connect(lambda: self.new_supplier())
         self.btn_sup_ren.clicked.connect(lambda: self.rename_supplier())
         self.btn_sup_del.clicked.connect(lambda: self.delete_supplier())
@@ -153,6 +164,13 @@ class ListsDialog(QDialog):
         self._loading = True
         self.sup_aliases.setPlainText("\n".join(s["aliase"]) if s else "")
         self.sup_sub.setCurrentIndex({None: 0, True: 1, False: 2}.get(s["typ_unterordner"] if s else None, 0))
+        tpl = (s or {}).get("unterordner", "")
+        k = self.sup_folder.findData(tpl)
+        if k >= 0:
+            self.sup_folder.setCurrentIndex(k)
+        else:
+            self.sup_folder.setEditText(tpl)
+        self.sup_sub.setEnabled(not tpl)                  # eigene Vorlage ersetzt die Typ-Unterordner
         n_rules = sum(1 for r in self.rules if r["lieferant"] == n)
         self.sup_info.setText(
             (("Ordner in der Ablage vorhanden." if s["ordner"] else "Noch kein Ordner in der Ablage.")
@@ -165,6 +183,8 @@ class ListsDialog(QDialog):
         s = self.suppliers[self._cur["lieferanten"]]
         s["aliase"] = _lines(self.sup_aliases)
         s["typ_unterordner"] = {0: None, 1: True, 2: False}[self.sup_sub.currentIndex()]
+        s["unterordner"] = subfolder_template(self.sup_folder)
+        self.sup_sub.setEnabled(not s["unterordner"])
         s["geaendert"] = True
 
     def _ask(self, title: str, label: str, text: str = "") -> str | None:
@@ -702,6 +722,10 @@ class ListsDialog(QDialog):
                     spec.pop("typ_unterordner", None)
                 else:
                     spec["typ_unterordner"] = s["typ_unterordner"]
+                if s.get("unterordner"):
+                    spec["unterordner"] = s["unterordner"]
+                else:
+                    spec.pop("unterordner", None)
                 raw[n] = spec
         lists._write(lists.suppliers_path(), raw)
         lists.save_doctypes(self.types)
@@ -718,6 +742,27 @@ class ListsDialog(QDialog):
             return
         self.save()
         super().accept()
+
+
+SUBFOLDER_CHOICES = [
+    ("Standard (Typ-Unterordner wie oben)", ""),
+    ("Leistungsart", "{Leistungsart}"),
+    ("Leistung", "{Leistung}"),
+    ("Zusatz", "{Zusatz}"),
+    ("Zusatz, sonst Leistung", "{Zusatz|Leistung}"),
+    ("Typ \\ Leistung", "{Typ}\\{Leistung}"),
+    ("Leistungsart \\ Leistung", "{Leistungsart}\\{Leistung}"),
+    ("Jahr", "{Jahr}"),
+]
+
+
+def subfolder_template(box: QComboBox) -> str:
+    """Vorlage aus der Auswahl: vordefiniert (Daten) oder selbst eingetippt ('{Jahr}\\{Leistung}')."""
+    text = box.currentText().strip()
+    for label, tpl in SUBFOLDER_CHOICES:
+        if text == label:
+            return tpl
+    return text if "{" in text else ""
 
 
 class NegativesDialog(QDialog):

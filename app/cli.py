@@ -272,6 +272,10 @@ class Router:
             self._planners[key] = NamePlanner(root, key[1], self.type_folders, self.supplier_settings)
         return self._planners[key]
 
+    def known_cached(self, root: Path | None) -> list[str] | None:
+        """Wie known(), aber nur aus dem Zwischenspeicher (None = noch nicht gelesen; kein Laufwerkszugriff)."""
+        return self._known.get(str(root or ""))
+
     def known(self, root: Path | None) -> list[str]:
         k = str(root or "")
         if k not in self._known:

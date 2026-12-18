@@ -79,6 +79,7 @@ def all_suppliers(roots: list[Path]) -> list[dict]:
         rules = learned.get(n, {}) if isinstance(learned.get(n), dict) else {}
         n_rules = sum(len(v) if isinstance(v, list) else 1 for v in rules.values())
         out.append({"name": n, "aliase": list(spec.get("aliase", [])), "typ_unterordner": spec.get("typ_unterordner"),
+                    "unterordner": str(spec.get("unterordner") or ""),
                     "ordner": n.casefold() in folders, "regeln": n_rules})
     return out
 

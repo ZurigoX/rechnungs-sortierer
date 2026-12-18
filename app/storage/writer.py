@@ -57,6 +57,7 @@ class Writer:
         # words_for(quelle, seite) -> schon erkannte Woerter (Sitzung) oder None (dann hier erkennen, wenn ocr)
         self.settings, self.words_for, self.ocr = settings, words_for, ocr
         self.release = None                        # (datei) -> eigene offene Dateien freigeben (Vorschau)
+        self.postprocess = None                    # fn(pymupdf.Document) vor dem Speichern (Bezahlt-Stempel)
         self.searchable: dict = {"schriften": 0, "seiten": 0}
         # mit Mikrosekunden: zwei Ablagen in derselben Sekunde bekommen je ein eigenes Protokoll
         # (sonst nimmt 'Rueckgaengig' beide zusammen zurueck)
@@ -128,6 +129,8 @@ class Writer:
                 out = pymupdf.open()
                 out.insert_pdf(src, from_page=page_from - 1, to_page=page_to - 1)
                 self._make_searchable(out, [(Path(source), n) for n in range(page_from, page_to + 1)])
+                if self.postprocess:
+                    self.postprocess(out)          # vor dem Speichern: Pruefsumme im Protokoll stimmt
                 out.save(str(target), garbage=3, deflate=True)
                 out.close()
             finally:
@@ -172,6 +175,8 @@ class Writer:
                 with pymupdf.open(str(self.read_path(Path(src)))) as doc:
                     out.insert_pdf(doc, from_page=a - 1, to_page=b - 1)
             self._make_searchable(out, [(Path(src), n) for src, a, b in parts for n in range(a, b + 1)])
+            if self.postprocess:
+                self.postprocess(out)
             out.save(str(target), garbage=3, deflate=True)
             out.close()
         except Exception as e:

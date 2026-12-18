@@ -9,11 +9,16 @@ def list_supplier_folders(target_dir: str | Path | None) -> list[str]:
     """Namen der Ordner direkt unter der Ablage-Wurzel."""
     if not target_dir:
         return []
+    import os
     root = Path(target_dir)
-    if not root.is_dir():
+    # os.scandir: die Angabe 'Ordner?' kommt unter Windows mit der Liste - EIN Zugriff auf das Netzlaufwerk
+    # statt einer Rueckfrage beim Server je Eintrag (bei hunderten Lieferanten sonst viele Sekunden)
+    try:
+        with os.scandir(root) as it:
+            names = [e.name for e in it if not e.name.startswith((".", "$", "_")) and e.is_dir()]
+    except OSError:
         return []
-    return sorted(d.name for d in root.iterdir()
-                  if d.is_dir() and not d.name.startswith((".", "$", "_")))
+    return sorted(names)
 
 
 def suppliers_path() -> Path:

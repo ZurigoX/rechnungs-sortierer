@@ -280,9 +280,28 @@ unterstuetzte Dateiarten, leer).
   Holen der Dateien fuer die Vorschau) und die Erklaerungen ('Warum') wiederhergestellter Dokumente laufen im
   Hintergrund. Auf einem Netzlaufwerk wird der Eingang alle 60 s geprueft statt ueberwacht. Dateiangaben
   werden kurz zwischengespeichert, Pfade ohne Serverzugriff vereinheitlicht.
+- **Profilwechsel und Speichern:** Lieferanten-Ordner werden in einem einzigen Zugriff und im Hintergrund
+  gelesen (Auswahlliste wird danach ergaenzt); beim Speichern der Liste werden die beim Lesen erfassten
+  Dateiangaben verwendet. Der Profil-Dialog prueft Ordner mit Zeitlimit (3 s).
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.
+
+## Bezahlt-Stempel
+Feld **Bezahlt** in der Maske (Datum, *Heute*, ✕; auch `24.12.2026` wird verstanden): beim Ablegen kommt oben
+rechts auf Seite 1 ein roter Stempel «Bezahlt: 2026.12.24» (steht dort Text: oben links bzw. unten). Der
+Stempel ist eine PDF-Anmerkung: in jedem PDF-Programm sichtbar und gedruckt, wieder entfernbar; die Seite
+selbst bleibt unveraendert. Er wird vor dem Speichern gesetzt - *Rueckgaengig* nach dem Ablegen funktioniert
+normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…* (leer = entfernen; die Kopie
+im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen Stempel.
+
+## Unterordner je Lieferant
+*Listen > Lieferanten > Unterordner nach*: was die Ordner unter dem Lieferanten-Ordner bestimmt - Leistungsart,
+Leistung, Zusatz, «Zusatz, sonst Leistung», Typ\Leistung, Leistungsart\Leistung, Jahr oder selbst
+eingetippt (Platzhalter `{Typ}` `{Leistungsart}` `{Leistung}` `{Zusatz}` `{Jahr}` `{Empfaenger}`, Ebenen mit
+`\`, `{Zusatz|Leistung}` = Zusatz, wenn leer Leistung). Ersetzt die Typ-Unterordner dieses Lieferanten; leere
+Teile entfallen (dann direkt in den Lieferanten-Ordner); bestehende Ordner werden wiederverwendet.
+Gespeichert in lieferanten.json als `"unterordner": "{Zusatz|Leistung}"`.
 
 ## Steuerunterlagen
 Haken **Steuerunterlage** in der Maske: das Dokument wird normal abgelegt und zusaetzlich in den

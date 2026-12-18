@@ -91,6 +91,8 @@ class Target:
     type_part: int | None = None           # Index des Typ-Unterordners in folder
     supplier: str = ""                     # fuer lieferanten.json
     ext: str = ".pdf"                      # Endung: andere Dateitypen werden als Original abgelegt
+    values: dict | None = None             # Werte (fuer Unterordner je Lieferant)
+    supplier_part: int | None = None       # Index des Lieferanten-Ordners in folder
 
     @property
     def filename(self) -> str:
@@ -151,9 +153,16 @@ def make_target(values: dict[str, str], settings, type_spec: dict | None = None,
             else:
                 kurz = name
     fallback = values.get("Datum") or "Dokument"
+    sup_idx = None
+    tpl_parts = [t for t in re.split(r"[\\/]+", spec.get("ablage_vorlage") or settings.ablage_vorlage)
+                 if render(t, values)]
+    for i, t in enumerate(tpl_parts):
+        if "{Lieferant}" in t:
+            sup_idx = i
+            break
     return Target(folder, lang or fallback, kurz or lang or fallback,
                   "lang" if settings.dateiname == "lang" else "kurz", type_part=type_idx,
-                  supplier=values.get("Lieferant", ""))
+                  supplier=values.get("Lieferant", ""), values=dict(values), supplier_part=sup_idx)
 
 
 def _folder_key(name: str) -> str:
@@ -247,8 +256,11 @@ FS = FsCache()
 
 
 def _listdir(path: Path) -> list[str]:
+    """Unterordner (os.scandir: ein Zugriff auf das Netzlaufwerk statt einer Rueckfrage je Eintrag)."""
+    import os
     try:
-        return [d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")]
+        with os.scandir(path) as it:
+            return [e.name for e in it if not e.name.startswith(".") and e.is_dir()]
     except OSError:
         return []
 
@@ -293,11 +305,26 @@ class NamePlanner:
         subs = self._subdirs(cur)
         return any(match_type_folder(tf, subs) for tf in self.type_folders)
 
+    def own_subfolders(self, target: Target) -> bool:
+        """Unterordner je Lieferant (lieferanten.json 'unterordner', z. B. '{Leistung}' oder
+        '{Typ}\\{Leistungsart}'): ersetzt die Ordner unter dem Lieferanten-Ordner. Leere Teile entfallen.
+        Liefert True, wenn eine Vorlage galt."""
+        tpl = (self.suppliers.get(_folder_key(target.supplier), {}) or {}).get("unterordner")
+        if not tpl or target.values is None or target.supplier_part is None:
+            return False
+        sub, tidx = render_folder(str(tpl), target.values)
+        sub = [clean_part(x) for x in sub]                # z. B. '/' aus einer Leistung
+        keep = target.folder[:target.supplier_part + 1]
+        target.folder = keep + sub
+        target.type_part = (len(keep) + tidx) if tidx is not None else None
+        return True
+
     def resolve_folders(self, target: Target) -> Target:
         """Ordnerteile auf bestehende Ordner abbilden; fehlende als neu markieren."""
+        own = self.own_subfolders(target)
         type_idx = None
         if target.type_part is not None and target.type_part < len(target.folder):
-            if not self._keep_type_folder(target):
+            if not own and not self._keep_type_folder(target):   # eigene Vorlage: {Typ} ausdruecklich gewollt
                 del target.folder[target.type_part]
             else:
                 type_idx = target.type_part
