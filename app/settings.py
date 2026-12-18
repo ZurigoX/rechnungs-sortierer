@@ -105,9 +105,11 @@ class Settings:
     metadaten_xml: bool = False  # Angaben als .xml neben dem abgelegten PDF speichern
     stempel_name: str = ""     # zweite Zeile im Bezahlt-Stempel: leer = Windows-Benutzer, "-" = kein Name
     stempel_ort: str = "automatisch"   # automatisch | oben rechts | oben links | unten rechts | unten links
+    abgelegte_ausblenden: bool = True   # Oberflaeche: abgelegte Dokumente nach dem Ablegen aus der Liste nehmen
     kopie_verlauf: list = field(default_factory=list)   # zweiter Ort: die letzten 20 Ordner (neueste zuerst)
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300
+    ocr_drehen: bool = True    # quer/kopfueber eingescannte Seiten erkennen (Tesseract OSD) und aufrecht ablegen
     # Ablage und Dateinamen. Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung}
     # {Leistungsart} {Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}
     # {Leistung} = genauere Leistung (z. B. 'Internet + Festnetz'); {Inhalt} = Leistung, sonst Leistungsart

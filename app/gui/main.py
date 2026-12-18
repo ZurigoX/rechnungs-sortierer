@@ -508,6 +508,13 @@ class MainWindow(QMainWindow):
                                 "Gilt für das aktive Profil (wird im Profil gespeichert).")
         self.chk_xml.setChecked(self.session.xml_on)
         tb.addWidget(self.chk_xml)
+        self.chk_hide_filed = QCheckBox("Abgelegte ausblenden")
+        self.chk_hide_filed.setToolTip("Nach dem Ablegen die abgelegten Dokumente aus der Liste nehmen.\n"
+                                       "Rückgängig holt sie zurück; nachträglich stempeln: Rechtsklick › "
+                                       "«Abgelegtes PDF stempeln…».")
+        self.chk_hide_filed.setChecked(bool(getattr(self.session.settings, "abgelegte_ausblenden", True)))
+        self.chk_hide_filed.toggled.connect(self._hide_filed_toggled)
+        tb.addWidget(self.chk_hide_filed)
         self.lbl_input = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_input)     # Pfad unten: Werkzeugleiste bleibt schmal
         # Menue
@@ -784,11 +791,22 @@ class MainWindow(QMainWindow):
         form.addRow("", pos_w)
         self.lbl_target = QLabel()
         self.lbl_target.setWordWrap(True)
-        self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lbl_target.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.lbl_target.setToolTip("📂 öffnet den Zielordner (gibt es ihn noch nicht: den nächsten vorhandenen "
+                                   "darüber)")
+        self.lbl_target.linkActivated.connect(self._target_link)
+        self._target_dirs: list = []
+        self.btn_open_targets = QToolButton()
+        self.btn_open_targets.setText("📂 Zielordner öffnen")
+        self.btn_open_targets.setToolTip("Alle Zielordner dieses Dokuments öffnen (Ablage, Steuerordner, zweiter Ort)")
+        self.btn_open_targets.setEnabled(False)
+        self.btn_open_targets.clicked.connect(lambda: self.open_target_dirs())
         self.lbl_info = QLabel()
         self.lbl_info.setWordWrap(True)
         self.lbl_info.setStyleSheet("color: #555")
         form.addRow("Ablage", self.lbl_target)
+        form.addRow("", self.btn_open_targets)
         form.addRow("", self.lbl_info)
         self.btn_ok = QPushButton("✓ Geprüft – nächstes  (Strg+Enter)")
         self.btn_again = QPushButton("Neu erkennen")
@@ -1509,6 +1527,69 @@ class MainWindow(QMainWindow):
         self._update_title()
         if row == self.current():
             self.show_doc(row)
+
+    def _hide_filed_toggled(self, on: bool) -> None:
+        st = Settings.load()
+        st.abgelegte_ausblenden = on
+        st.save()
+        self.session.settings.abgelegte_ausblenden = on
+        if on:
+            self._drop_filed()
+
+    def _drop_filed(self, cur=None, row: int | None = None) -> None:
+        """Abgelegte Dokumente aus der Liste nehmen; Auswahl bleibt beim gewaehlten bzw. in der Naehe."""
+        if row is None:
+            row = self.current()
+        if cur is None and 0 <= row < len(self.session.docs):
+            cur = self.session.docs[row]
+        n = self.session.drop_filed()
+        if not n:
+            return
+        self.model.refresh()
+        self._start = []
+        self.rebuild_preview()
+        docs = self.session.docs
+        if docs:
+            new = docs.index(cur) if cur in docs else min(max(row, 0), len(docs) - 1)
+            self.table.selectRow(new)
+            self.show_doc(new)
+        else:
+            self.show_doc(-1)
+        self._update_title()
+        self.say(f"{n} abgelegte(s) Dokument(e) aus der Liste genommen.")
+
+    def stamp_any_pdf(self, path: str | None = None, date: str | None = None,
+                      position: str | None = None) -> str:
+        """Bezahlt-Stempel auf eine beliebige (abgelegte) PDF-Datei - auch wenn sie nicht mehr in der Liste ist."""
+        from app.pdf import stamp
+        if path is None:
+            from PySide6.QtWidgets import QFileDialog
+            start = str(self.session.profile.empfaenger[0].ablage) if self.session.profile.empfaenger else ""
+            path, _ = QFileDialog.getOpenFileName(self, "Abgelegtes PDF stempeln", start, "PDF (*.pdf)")
+            if not path:
+                return ""
+        if date is None:
+            from app.gui.stamp_dialog import StampDialog
+            try:
+                import pymupdf
+                with pymupdf.open(path) as doc:
+                    cur = stamp.read(doc)
+            except Exception:
+                cur = ""
+            dlg = StampDialog(self, cur, self.session.settings.stempel_ort or "automatisch",
+                              self.session.stamp_user())
+            if not dlg.exec():
+                return ""
+            date, position = dlg.result_values()
+        try:
+            where = stamp.stamp_file(path, date, self.session.stamp_user(), position or "automatisch")
+        except Exception as e:
+            msg = f"Stempel nicht möglich: {type(e).__name__}: {e}"
+        else:
+            msg = (f"Bezahlt-Stempel {date} gesetzt ({where.where}): {path}" if date
+                   else f"Bezahlt-Stempel entfernt: {path}") + (f"\n⚠ {where.note}" if where.note else "")
+        self.say(msg)
+        return msg
 
     def _xml_toggled(self, on: bool) -> None:
         if on == self.session.xml_on:
@@ -2467,33 +2548,52 @@ class MainWindow(QMainWindow):
         return "\n".join(tip)
 
     def _show_target(self, d: Doc) -> None:
+        """Ziel(e) rechts anzeigen - jeder Zielordner mit 📂 zum Oeffnen (Ablage, Steuerordner, zweiter Ort)."""
+        from html import escape
         t = d.target
+        self._target_dirs = []                           # [(Bezeichnung, Ordner, Datei oder None)]
+        lines = []
+
+        def link(label: str, folder, file=None) -> str:
+            if folder is None:
+                return ""
+            self._target_dirs.append((label, Path(folder), Path(file) if file else None))
+            return f" <a href='ordner:{len(self._target_dirs) - 1}'>📂</a>"
+
         if d.filed:
-            self.lbl_target.setText(f"{d.status}: {d.path or ''}")
+            p = Path(d.path) if d.path else None
+            lines.append(f"{escape(d.status)}: {escape(str(p or ''))}" + link("Ablage", p.parent if p else None, p))
         elif t:
-            new = (" <span style='color:#b36b00'>(neuer Ordner: " + "\\".join(t.new_folders) + ")</span>"
+            new = (" <span style='color:#b36b00'>(neuer Ordner: " + escape("\\".join(t.new_folders)) + ")</span>"
                    if t.new_folders else "")
-            self.lbl_target.setText(f"{self.session.target_text(d)}{new}")
+            full = Path(self.session.target_text(d))
+            lines.append(escape(str(full)) + new + (link("Ablage", full.parent) if d.root else ""))
         if d.values.get("Bezahlt") and not d.filed:
             user = self.session.stamp_user()
             pos = self.session.stamp_position(d)
-            self.lbl_target.setText(self.lbl_target.text() + f"<br>+ Stempel «Bezahlt: {d.values['Bezahlt']}»"
-                                    + (f" / {user}" if user else "") + f" ({pos})")
+            lines.append(f"+ Stempel «Bezahlt: {escape(d.values['Bezahlt'])}»" + (f" / {escape(user)}" if user else "")
+                         + f" ({escape(pos)})")
         if d.values.get("Steuer") == "ja":
             if d.filed and d.tax_path:
-                tax = f"Steuerordner: {d.tax_path}"
+                lines.append(f"Steuerordner: {escape(str(d.tax_path))}"
+                             + link("Steuerordner", Path(d.tax_path).parent, d.tax_path))
             else:
                 folder = self.session.tax_dir(d)
-                tax = (f"+ Steuerordner: {folder}\\{d.target.filename if d.target else ''}" if folder else
-                       "<span style='color:#b36b00'>+ Steuerordner fehlt im Profil (Listen › Empfänger und "
-                       "Profile)</span>")
-            self.lbl_target.setText(self.lbl_target.text() + "<br>" + tax)
+                lines.append(f"+ Steuerordner: {escape(str(folder))}\\{escape(d.target.filename if d.target else '')}"
+                             + link("Steuerordner", folder) if folder else
+                             "<span style='color:#b36b00'>+ Steuerordner fehlt im Profil (Listen › Empfänger und "
+                             "Profile)</span>")
         if d.copy_dir or d.copy_path:
             if d.filed and d.copy_path:
-                extra = f"Zweiter Ort: {d.copy_path}"
+                lines.append(f"Zweiter Ort: {escape(str(d.copy_path))}"
+                             + link("Zweiter Ort", Path(d.copy_path).parent, d.copy_path))
             else:
-                extra = f"+ Zweiter Ort: {d.copy_dir}\\{d.target.filename if d.target else ''}"
-            self.lbl_target.setText(self.lbl_target.text() + "<br>" + extra)
+                lines.append(f"+ Zweiter Ort: {escape(d.copy_dir)}\\{escape(d.target.filename if d.target else '')}"
+                             + link("Zweiter Ort", d.copy_dir))
+        self.lbl_target.setText("<br>".join(lines))
+        self.btn_open_targets.setEnabled(bool(self._target_dirs))
+        self.btn_open_targets.setText("📂 Zielordner öffnen" if len(self._target_dirs) < 2 else
+                                      f"📂 Alle {len(self._target_dirs)} Zielordner öffnen")
         info = []
         if d.unsure():
             info.append("Gelb = bitte prüfen.")
@@ -2737,6 +2837,9 @@ class MainWindow(QMainWindow):
                   m.addAction("Im Ordner zeigen", lambda: self.show_doc_in_folder(row)),
                   m.addAction("Pfad kopieren  (Strg+Umschalt+C)", lambda: self.copy_doc_path(row))):
             a.setEnabled(bool(files))
+        m.addAction("Zielordner dieses Dokuments öffnen", lambda: self.open_target_dirs())
+        m.addAction("Zielordner aller Dokumente öffnen", lambda: self.open_all_target_dirs())
+        m.addAction("Abgelegtes PDF stempeln…", lambda: self.stamp_any_pdf())
         m.addSeparator()
         a = m.addAction("Dokument löschen…  (Entf)", lambda: self.delete_doc(row))
         a.setEnabled(not (self.thread and self.thread.isRunning()))
@@ -2773,6 +2876,68 @@ class MainWindow(QMainWindow):
             return
         for f in files[:5]:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    # ------------------------------------------------------------ Zielordner oeffnen
+    def _target_link(self, href: str) -> None:
+        if href.startswith("ordner:"):
+            try:
+                self.open_target_dirs([int(href.split(":", 1)[1])])
+            except ValueError:
+                pass
+
+    def open_target_dirs(self, which: list[int] | None = None) -> list[Path]:
+        """Zielordner des angezeigten Dokuments oeffnen (alle oder die gewaehlten). Gibt es einen Ordner noch
+        nicht (entsteht beim Ablegen), wird der naechste vorhandene darueber geoeffnet. Liefert die Ordner."""
+        items = [self._target_dirs[i] for i in (which if which is not None else range(len(self._target_dirs)))
+                 if 0 <= i < len(self._target_dirs)]
+        opened: list[Path] = []
+        for label, folder, file in items:
+            target = folder
+            while not target.exists() and target.parent != target:
+                target = target.parent
+            if not target.exists():
+                self.say(f"⚠ {label}: Ordner nicht erreichbar: {folder}")
+                continue
+            if target in opened:
+                continue
+            self._open_folder(target, file if file and file.exists() and target == folder else None)
+            opened.append(target)
+            self.say(f"{label}: {target}" + ("" if target == folder else f"  (noch nicht vorhanden: {folder})"))
+        return opened
+
+    def open_all_target_dirs(self) -> list[Path]:
+        """Zielordner aller offenen Dokumente der Liste (je Ordner einmal)."""
+        dirs: dict[Path, None] = {}
+        cur = self.current()
+        keep = list(self._target_dirs)
+        for row, d in enumerate(self.session.docs):
+            self._show_target(d)
+            for _label, folder, _f in self._target_dirs:
+                dirs.setdefault(folder, None)
+        if 0 <= cur < len(self.session.docs):
+            self._show_target(self.session.docs[cur])
+        else:
+            self._target_dirs = keep
+        if len(dirs) > 8 and QMessageBox.question(
+                self, "Zielordner öffnen", f"{len(dirs)} Ordner öffnen?") != QMessageBox.StandardButton.Yes:
+            return []
+        saved = self._target_dirs
+        self._target_dirs = [("Zielordner", f, None) for f in dirs]
+        try:
+            return self.open_target_dirs()
+        finally:
+            self._target_dirs = saved
+
+    def _open_folder(self, folder: Path, select: Path | None = None) -> None:
+        """Explorer mit dem Ordner (Windows: abgelegte Datei markiert)."""
+        import subprocess
+        import sys as _sys
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if _sys.platform == "win32" and select is not None:
+            subprocess.Popen(["explorer", "/select,", str(select)])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def show_doc_in_folder(self, row: int | None = None) -> None:
         """Explorer mit markierter Datei (Windows), sonst den Ordner oeffnen."""
@@ -3320,6 +3485,8 @@ class MainWindow(QMainWindow):
             self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
             return
         self.begin(f"Ablegen: {n} Dokument(e)")
+        sel = self.current()
+        sel_doc = self.session.docs[sel] if 0 <= sel < len(self.session.docs) else None
         before = {d.uid for d in self.session.docs if d.status == "Fehler"}
         self.session.release_hooks = [self._docs.close]   # Vorschau gibt Dateien frei (Archivieren)
         msgs = self.session.file()
@@ -3338,6 +3505,11 @@ class MainWindow(QMainWindow):
         row = self.current()
         if row >= 0:
             self.show_doc(row)
+        if getattr(self.session.settings, "abgelegte_ausblenden", True):
+            if sel_doc is not None and sel_doc.filed:           # gewaehltes abgelegt: das naechste offene
+                later = [d for d in self.session.docs[sel + 1:] if not d.filed]
+                sel_doc = later[0] if later else None
+            self._drop_filed(sel_doc, sel)
 
     def _show_file_errors(self, failed: list) -> None:
         """Nicht abgelegte Dokumente: betroffener Ordner, Grund und wo man es korrigiert."""

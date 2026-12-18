@@ -58,6 +58,7 @@ class Writer:
         self.settings, self.words_for, self.ocr = settings, words_for, ocr
         self.release = None                        # (datei) -> eigene offene Dateien freigeben (Vorschau)
         self.postprocess = None                    # fn(pymupdf.Document) vor dem Speichern (Bezahlt-Stempel)
+        self.pages_path = None                     # fn(Quelle) -> PDF mit den Seiten (gedreht); sonst read_path
         self.searchable: dict = {"schriften": 0, "seiten": 0}
         # mit Mikrosekunden: zwei Ablagen in derselben Sekunde bekommen je ein eigenes Protokoll
         # (sonst nimmt 'Rueckgaengig' beide zusammen zurueck)
@@ -88,6 +89,10 @@ class Writer:
         if source not in self._source_sha:
             self._source_sha[source] = file_sha256(self.read_path(source))
         return self._source_sha[source]
+
+    def page_path(self, source: Path) -> Path:
+        """Datei, aus der die Seiten kommen (quer gescannte Seiten: gedrehte Kopie)."""
+        return Path(self.pages_path(Path(source))) if self.pages_path else self.read_path(source)
 
     def read_path(self, source: Path) -> Path:
         """Zum Lesen: lokale Kopie (Netzlaufwerk), sonst das Original. Protokolliert wird das Original."""
@@ -124,7 +129,7 @@ class Writer:
             for d in created:
                 self._log("ordner angelegt", source, src_sha, pages, d, "")
             target = _free_name(target_dir / filename)
-            src = pymupdf.open(str(self.read_path(source)))
+            src = pymupdf.open(str(self.page_path(source)))
             try:
                 out = pymupdf.open()
                 out.insert_pdf(src, from_page=page_from - 1, to_page=page_to - 1)
@@ -172,7 +177,7 @@ class Writer:
             target = _free_name(target_dir / filename)
             out = pymupdf.open()
             for src, a, b in parts:
-                with pymupdf.open(str(self.read_path(Path(src)))) as doc:
+                with pymupdf.open(str(self.page_path(Path(src)))) as doc:
                     out.insert_pdf(doc, from_page=a - 1, to_page=b - 1)
             self._make_searchable(out, [(Path(src), n) for src, a, b in parts for n in range(a, b + 1)])
             if self.postprocess:

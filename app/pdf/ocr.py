@@ -91,3 +91,26 @@ def ocr_image(image, settings: Settings, language: str | None = None) -> str:
         )
     except pytesseract.TesseractNotFoundError as e:
         raise OcrUnavailable(f"Tesseract nicht startbar: {settings.tesseract_cmd}") from e
+
+
+def detect_rotation(image, settings: Settings, min_conf: float = 1.0) -> int:
+    """Wie muss das Seitenbild gedreht werden, damit der Text aufrecht steht? (0, 90, 180, 270 Grad im
+    Uhrzeigersinn; 0 auch, wenn Tesseract es nicht sicher sagt oder die Orientierungserkennung fehlt).
+
+    Tesseract 'OSD' (osd.traineddata, beim Windows-Installer dabei; ca. 0.2 s je Seite)."""
+    try:
+        import pytesseract
+    except ImportError:  # pragma: no cover
+        return 0
+    if not settings.tesseract_cmd:
+        return 0
+    pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+    cfg = "--psm 0 -c min_characters_to_try=5"
+    if (settings.tessdata_dir / "osd.traineddata").exists():
+        cfg += f' --tessdata-dir "{settings.tessdata_dir}"'
+    try:
+        osd = pytesseract.image_to_osd(image, config=cfg, output_type=pytesseract.Output.DICT)
+        rot, conf = int(osd.get("rotate", 0)) % 360, float(osd.get("orientation_conf", 0))
+    except Exception:                       # zu wenig Text, OSD-Daten fehlen, ...
+        return 0
+    return rot if rot in (90, 180, 270) and conf >= min_conf else 0

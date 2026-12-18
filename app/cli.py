@@ -65,6 +65,17 @@ def _file_cells(pdf: Path) -> dict:
     return {"Datei": pdf.name, "Pfad": path, "Link": f'=HYPERLINK("{path}")'}
 
 
+ROTATIONS: dict[Path, dict[int, int]] = {}         # beim Lesen erkannte Drehung je Datei (Seite -> Grad)
+
+
+def _rotated_source(source: Path) -> Path:
+    rots = ROTATIONS.get(Path(source))
+    if not rots:
+        return Path(source)
+    from app.pdf.rotate import rotated_copy
+    return rotated_copy(source, rots)
+
+
 def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
     """Alle verarbeitbaren Dateien eines Ordners (PDF, Mail, Office, Text, Bild; sortiert).
 
@@ -575,6 +586,9 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
     doctypes = doctypes if doctypes is not None else load_doctypes()
     aliases = aliases if aliases is not None else supplier_aliases(load_supplier_settings())
     pages = read_pdf(pdf, settings, use_ocr=use_ocr)
+    rots = {p.number: p.rotate for p in pages if getattr(p, "rotate", 0)}
+    if rots:
+        ROTATIONS[Path(pdf)] = rots                 # quer gescannte Seiten: beim Ablegen aufrecht
     rows = []
     from app.formats import keeps_original
     from app.pdf.splitter import Segment
@@ -1121,6 +1135,7 @@ def main(argv: list[str] | None = None) -> int:
         if inside:
             print(f"Hinweis: {len(inside)} Datei(en) liegen schon in der Ablage und werden uebersprungen.")
         writer = Writer(first_root, settings=settings, ocr=not args.no_ocr)
+        writer.pages_path = _rotated_source
         if not args.kein_archiv:
             archive_root = args.archiv or (Path(profile.archiv) if profile.archiv else None) \
                 or ((args.pfad if args.pfad.is_dir() else args.pfad.parent) / "_Archiv")

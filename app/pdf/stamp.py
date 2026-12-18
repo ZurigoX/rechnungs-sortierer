@@ -178,18 +178,19 @@ def _obstacles(page, extra=()) -> list:
     """Text (auch unsichtbarer OCR-Text), Bilder und Zeichnungen - ausser Flaechen fast so gross wie die Seite
     (Hintergrund, eingescannte Seite: dort entscheidet das Pixelbild bzw. die OCR-Woerter)."""
     area = abs(page.rect)
+    rot = page.rotation_matrix                  # Angaben des PDFs sind ungedreht; hier zaehlt die Ansicht
     out = []
     try:
-        out += [pymupdf.Rect(w[:4]) for w in page.get_text("words")]
+        out += [pymupdf.Rect(w[:4]) * rot for w in page.get_text("words")]
     except Exception:
         pass
     try:
-        out += [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+        out += [pymupdf.Rect(i["bbox"]) * rot for i in page.get_image_info()]
     except Exception:
         pass
     try:
         for d in page.get_drawings():
-            rc = pymupdf.Rect(d["rect"])
+            rc = pymupdf.Rect(d["rect"]) * rot
             rc.x0, rc.y0, rc.x1, rc.y1 = rc.x0 - 1, rc.y0 - 1, rc.x1 + 1, rc.y1 + 1   # Linien haben keine Flaeche
             out.append(rc)
     except Exception:
@@ -288,8 +289,10 @@ def apply(doc, date: str, user: str = "", position: str = "automatisch", extra=(
     w, h = size_for(text)
     where = place(page, w, h, position, extra)
     # Rahmen in der Textfarbe (rot); eine eigene Rahmenfarbe ginge nur mit Rich-Text
-    a = page.add_freetext_annot(where.rect, text, fontsize=FONT, fontname="helv", text_color=RED,
-                                fill_color=(1, 1, 1), border_width=2, align=1, opacity=0.95)
+    # gedrehte Seite (z. B. quer gescannt, aufrecht abgelegt): Lage umrechnen, Text mitdrehen
+    a = page.add_freetext_annot(where.rect * page.derotation_matrix, text, fontsize=FONT, fontname="helv",
+                                text_color=RED, fill_color=(1, 1, 1), border_width=2, align=1, opacity=0.95,
+                                rotate=page.rotation)
     a.set_info(title=AUTHOR, subject=SUBJECT, content=text)
     a.set_flags(pymupdf.PDF_ANNOT_IS_PRINT)
     a.update()

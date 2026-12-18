@@ -323,6 +323,24 @@ normal. **Schon abgelegte PDFs:** Rechtsklick in der Liste > *Bezahlt-Stempel…
 «Stempel entfernen»; die Kopie im Steuerordner wird mitgestempelt). Originale (Mail, Office) bekommen keinen
 Stempel.
 
+## Quer oder kopfueber eingescannte Seiten
+Bei Seiten, die per Texterkennung gelesen werden (Scans), erkennt Tesseract zuerst die Lage (OSD, ca. 0.2 s je
+Seite). Liegt die Seite quer oder auf dem Kopf, wird das Bild vor der Texterkennung aufrecht gedreht - der Text
+wird dadurch erst richtig gelesen. Vorschau, Markieren im PDF, Stempel und das abgelegte PDF sind aufrecht
+(verlustfrei: nur die Drehangabe der Seite wird gesetzt). Das Original im Eingang bleibt unveraendert; die
+gedrehte Arbeitskopie liegt im Datenordner unter `gedreht\`. Braucht `osd.traineddata` (beim Windows-Installer
+von Tesseract dabei). Ausschalten: `"ocr_drehen": false` in `settings.json`. Nicht erkannt werden Seiten mit
+eigener Textebene (vom Scanner schon per OCR gelesen) - die gelten als Text-PDF.
+
+## Nach dem Ablegen / Zielordner oeffnen
+- **Abgelegte ausblenden** (Haken in der Werkzeugleiste, Standard ein): nach dem Ablegen verschwinden die
+  abgelegten Dokumente aus der Liste; die Auswahl springt zum naechsten offenen. *Rueckgaengig* holt sie
+  zurueck. Nachtraeglich stempeln: Rechtsklick > *Abgelegtes PDF stempeln…* (Datei waehlen).
+- **Zielordner oeffnen:** rechts unter *Ablage* steht hinter jedem Ziel (Ablage, Steuerordner, zweiter Ort)
+  ein 📂 - einzeln oeffnen; der Knopf *Alle Zielordner oeffnen* oeffnet alle des Dokuments. Gibt es einen Ordner
+  noch nicht (entsteht beim Ablegen), oeffnet sich der naechste vorhandene darueber. Rechtsklick in der Liste:
+  *Zielordner aller Dokumente oeffnen* (je Ordner einmal; ab 9 Ordnern mit Rueckfrage).
+
 ## Zweiter Ort (Kopie)
 Feld **Zweiter Ort** in der Maske: beim Ablegen kommt zusaetzlich eine Kopie in diesen Ordner - unabhaengig
 vom Haken *Steuerunterlage* (beides zusammen geht: Ablage + Steuerordner + zweiter Ort). Zur Auswahl stehen

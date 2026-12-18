@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF
 
-from app.pdf.ocr import OcrUnavailable, ocr_image_data
+from app.pdf.ocr import OcrUnavailable, detect_rotation, ocr_image_data
 from app.settings import Settings
 
 
@@ -18,6 +18,7 @@ class PageContent:
     text: str
     method: str          # 'text' | 'ocr' | 'ocr_failed' | 'empty'
     words: list | None = field(default=None, compare=False, repr=False)   # Scan: Woerter mit Lage (PDF-Punkte)
+    rotate: int = 0      # Scan quer/kopfueber: so weit (Grad, Uhrzeigersinn) drehen, damit der Text aufrecht steht
 
 
 class PdfProblem(RuntimeError):
@@ -163,12 +164,16 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         from PIL import Image
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         try:
+            # Scan quer oder kopfueber? Dann das Bild aufrecht drehen; die Woerter gelten fuer die gedrehte Seite
+            rot = detect_rotation(img, settings) if getattr(settings, "ocr_drehen", True) else 0
+            if rot:
+                img = img.rotate(-rot, expand=True)      # PIL dreht gegen den Uhrzeigersinn
             ocr_text, px = ocr_image_data(img, settings)     # Text und Lage in einem Durchgang
             method = "ocr" if ocr_text.strip() else "empty"
             from app.pdf.tables import Word
             f = 72.0 / settings.ocr_dpi
             words = [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]
-            pages.append(PageContent(page.number + 1, ocr_text, method, words))
+            pages.append(PageContent(page.number + 1, ocr_text, method, words, rot))
         except OcrUnavailable:
             pages.append(PageContent(page.number + 1, text, "ocr_failed"))
     doc.close()

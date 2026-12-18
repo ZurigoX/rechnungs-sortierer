@@ -83,7 +83,7 @@ def load_pages(pdf: Path, settings, use_ocr: bool):
     if not data or "pages" not in data:
         return None
     try:
-        return [PageContent(int(n), t, m) for n, t, m in data["pages"]]
+        return [PageContent(int(r[0]), r[1], r[2], rotate=int(r[3]) if len(r) > 3 else 0) for r in data["pages"]]
     except (TypeError, ValueError):
         return None
 
@@ -94,7 +94,7 @@ def save_pages(pdf: Path, settings, use_ocr: bool, pages) -> None:
         return
     key = _key(pdf, settings, use_ocr)
     data = _read(key) or {}
-    data["pages"] = [[p.number, p.text, p.method] for p in pages]
+    data["pages"] = [[p.number, p.text, p.method] + ([p.rotate] if getattr(p, "rotate", 0) else []) for p in pages]
     data.setdefault("words", {})
     _write(key, data)
 

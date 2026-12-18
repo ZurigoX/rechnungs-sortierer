@@ -225,6 +225,8 @@ class Session:
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
         self._forgotten: set[Path] = set()          # abgelegt und aus dem Eingang verschwunden: wieder 'neu'
+        self._rot: dict[Path, dict[int, int]] = {}  # quer/kopfueber gescannt: Seite -> Drehung (Grad)
+        self.filed_docs: list[Doc] = []             # abgelegt und aus der Liste genommen (Oberflaeche)
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -332,9 +334,32 @@ class Session:
         st.save()
 
     def local_path(self, pdf: Path) -> Path:
-        """PDF zum Lesen und Anzeigen (lokale Kopie bei Netzlaufwerk; andere Dateitypen: Vorschau-PDF)."""
+        """PDF zum Lesen und Anzeigen (lokale Kopie bei Netzlaufwerk; andere Dateitypen: Vorschau-PDF;
+        quer/kopfueber gescannte Seiten aufrecht gedreht)."""
+        base = self._unrotated_path(pdf)
+        rots = self._rot.get(Path(pdf))
+        if rots:
+            from app.pdf.rotate import rotated_copy
+            try:
+                return rotated_copy(base, rots)
+            except Exception:
+                return base
+        return base
+
+    def _unrotated_path(self, pdf: Path) -> Path:
         from app.formats import preview_pdf
         return preview_pdf(self.local.get(pdf))
+
+    def rotations(self, pdf: Path) -> dict[int, int]:
+        """Seiten dieser Datei, die beim Lesen gedreht wurden {Seite: Grad}."""
+        return dict(self._rot.get(Path(pdf), {}))
+
+    def _note_rotations(self, pdf: Path, pages) -> None:
+        rots = {p.number: p.rotate for p in pages if getattr(p, "rotate", 0)}
+        if rots:
+            self._rot[Path(pdf)] = rots
+        else:
+            self._rot.pop(Path(pdf), None)
 
     def analyze_pdf(self, pdf: Path, progress=None, status=None) -> list[Doc]:
         """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an).
@@ -525,10 +550,13 @@ class Session:
             if stamp:
                 self._stamps[Path(pdf)] = stamp
             if pages is not None:
+                self._note_rotations(pdf, pages)
                 if progress:
                     progress(len(pages), len(pages))
                 return pages
-            pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
+            # immer die ungedrehte Datei lesen: die erkannte Drehung gilt gegenueber dem Original
+            pages = read_pdf(self._unrotated_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
+            self._note_rotations(pdf, pages)
             pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
             for p in pages:                                   # Scan: Lage der Woerter gleich mit (keine 2. Erkennung)
                 if p.words is not None:
@@ -546,7 +574,7 @@ class Session:
         Abgelegte Originale, die danach aus dem Eingang verschwunden sind (archiviert oder weggenommen), gehoeren
         nicht mehr dazu: legt man dieselbe Datei wieder in den Eingang, wird sie erneut erkannt."""
         out = set(self.pages) | set(self._restored_files)
-        for d in self.docs:
+        for d in self.docs + self.filed_docs:
             for p in d.parts:
                 if not d.filed or p.pdf not in self._forgotten:
                     out.add(p.pdf)
@@ -557,17 +585,25 @@ class Session:
         from app.formats import origin_of
         return {origin_of(p.pdf) for d in self.docs if not d.filed for p in d.parts}
 
+    def _pages_for_writer(self, source: Path) -> Path:
+        """Seiten zum Ablegen: gedrehte Kopie, wenn Seiten quer/kopfueber gescannt waren, sonst wie bisher."""
+        rots = self._rot.get(Path(source))
+        if not rots:
+            return self.local.get(source)
+        return self.local_path(source)
+
     def forget_file(self, pdf: Path) -> None:
         """Abgelegte Datei vergessen: kommt sie wieder in den Eingang, wird sie neu gelesen und erkannt."""
         from app import fscache
         from app.formats import origin_of
         pdf = Path(pdf)
-        related = {pdf} | {p.pdf for d in self.docs for p in d.parts if origin_of(p.pdf) == pdf}
+        related = {pdf} | {p.pdf for d in self.docs + self.filed_docs for p in d.parts if origin_of(p.pdf) == pdf}
         for f in related:
             self._forgotten.add(f)
             self.pages.pop(f, None)
             self._restored_files.discard(f)
             self._stamps.pop(f, None)
+            self._rot.pop(f, None)
             self.local.forget(f)                   # gleicher Pfad, evtl. anderer Inhalt: neu kopieren
             fscache.forget(f)
             for cache in (self._words, self._sizes):
@@ -587,7 +623,7 @@ class Session:
         base = fscache.norm(self.input_dir)
         open_ = self._open_files()
         cands = set(self.pages) | set(self._restored_files) | {
-            origin_of(p.pdf) for d in self.docs if d.filed for p in d.parts}
+            origin_of(p.pdf) for d in self.docs + self.filed_docs if d.filed for p in d.parts}
         gone = []
         for f in sorted(cands):
             if f in self._forgotten or f in open_ or "anhaenge" in f.parts:
@@ -697,7 +733,8 @@ class Session:
                                for t in ([v] if isinstance(v, Table) else (v or []))]
                     + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
                 })
-            data = {"version": self.STATE_VERSION, "profil": self.profile.name,
+            rot = {str(k): {str(n): g for n, g in v.items()} for k, v in self._rot.items() if str(k) in files}
+            data = {"version": self.STATE_VERSION, "profil": self.profile.name, "drehung": rot,
                     "eingang": str(self.input_dir) if self.input_dir else "",
                     "gespeichert": datetime.now().isoformat(timespec="seconds"), "dateien": files, "dokumente": docs}
             p = self.state_path()
@@ -745,6 +782,12 @@ class Session:
                          if (f in listed or fscache.norm(f.parent) != folder) and file_stamp(f) == stamp}
             for f in unchanged:
                 self._stamps[Path(f)] = tuple(files[f])
+            for k, v in (data.get("drehung") or {}).items():       # quer gescannte Seiten: gleich aufrecht zeigen
+                try:
+                    if Path(k) in unchanged:
+                        self._rot[Path(k)] = {int(n): int(g) for n, g in v.items()}
+                except (TypeError, ValueError, AttributeError):
+                    pass
             docs = []
             for raw in data.get("dokumente") or []:
                 try:
@@ -878,7 +921,7 @@ class Session:
             if e["protocol"] and Path(e["protocol"]).exists():
                 msgs += undo(Path(e["protocol"]), ask=ask)
             # was nicht zurueckgenommen werden konnte (z. B. Datei geoeffnet), bleibt abgelegt
-            still_filed = {d.uid: d for d in self.docs if d.filed and d.path and d.path.exists()}
+            still_filed = {d.uid: d for d in self.docs + self.filed_docs if d.filed and d.path and d.path.exists()}
             self.last_protocol = next((x["protocol"] for x in reversed(self.undo_stack)
                                        if x["kind"] == "ablage" and x["protocol"]), None)
         else:
@@ -895,6 +938,8 @@ class Session:
                     pass
             self.reload_lists()
         self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
+        back = {d.uid for d in self.docs}
+        self.filed_docs = [d for d in self.filed_docs if d.uid not in back]
         for d in self.docs:                             # Originale wieder im Eingang: gehoeren wieder dazu
             if not d.filed:
                 self._forgotten.difference_update(p.pdf for p in d.parts)
@@ -1183,6 +1228,7 @@ class Session:
         writer = Writer(local=self.local.get, settings=self.settings, ocr=self.use_ocr,
                         words_for=lambda pdf, no: self.words_for(pdf, no) if self.needs_ocr_words(pdf, no) else None)
         writer.release = self.release_files
+        writer.pages_path = self._pages_for_writer         # gedrehte Seiten aufrecht ablegen
         for i in todo:
             d = self.docs[i]
             if not d.root or not d.target:
@@ -1264,6 +1310,15 @@ class Session:
             return
         self.checkpoint("Ort des Bezahlt-Stempels")
         d.stamp_pos = position
+
+    def drop_filed(self) -> int:
+        """Abgelegte Dokumente aus der Liste nehmen (bleiben fuer Rueckgaengig und 'bekannte Dateien' gemerkt).
+        Liefert die Anzahl."""
+        filed = [d for d in self.docs if d.filed]
+        if filed:
+            self.filed_docs += filed
+            self.docs = [d for d in self.docs if not d.filed]
+        return len(filed)
 
     def _file_second_copy(self, writer: Writer, d: Doc) -> str:
         """Kopie am zweiten Ort (zusaetzlich zu Ablage und Steuerordner). Liefert eine Meldung."""
@@ -1457,11 +1512,11 @@ class Session:
             return []
         msgs = []
         from app.formats import is_attachment, origin_of
-        cands = list(self.pages) + [origin_of(p.pdf) for d in self.docs for p in d.parts]
+        cands = list(self.pages) + [origin_of(p.pdf) for d in self.docs + self.filed_docs for p in d.parts]
         for pdf in dict.fromkeys(cands):
             if is_attachment(pdf):                      # ausgepackter Anhang: die Mail wird archiviert
                 continue
-            docs = [d for d in self.docs if any(origin_of(p.pdf) == pdf for p in d.parts)]
+            docs = [d for d in self.docs + self.filed_docs if any(origin_of(p.pdf) == pdf for p in d.parts)]
             if not pdf.exists() or not docs or not all(d.filed for d in docs):
                 continue
             res = writer.archive(pdf, root)

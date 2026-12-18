@@ -1833,6 +1833,7 @@ def test_gui_flow(tmp_path, monkeypatch):
     w.check_and_next()
     assert s.docs[0].checked and w.current() == 1
     w.check_and_next()
+    w.session.settings.abgelegte_ausblenden = False                # hier: abgelegte in der Liste pruefen
     w.file_checked()
     assert s.docs[0].status == "abgelegt" and s.docs[1].status == "abgelegt"
     assert w.model.data(w.model.index(0, 9)) == "abgelegt"
@@ -1981,6 +1982,7 @@ def test_gui_pick_edit_list_xml_and_theme(tmp_path, monkeypatch):
     assert p.table.rows[1][1] == "Kleinmaterial (korrigiert)"
     assert s.docs[2].tables and next(iter(s.docs[2].tables.values())) == [p.table]
     s.docs[2].checked = True
+    w.session.settings.abgelegte_ausblenden = False
     w.file_checked()
     d = s.docs[2]
     assert d.status == "abgelegt" and d.xml and d.xml.exists() and d.xml.with_suffix(".pdf") == d.path
@@ -6205,7 +6207,9 @@ def test_gui_second_location_delete_and_close_prompt(tmp_path, monkeypatch):
     answers[:] = [QMessageBox.StandardButton.Cancel]
     assert w._ask_file_on_close() is False
     answers[:] = [QMessageBox.StandardButton.Yes]
-    assert w._ask_file_on_close() is True and w.session.docs[0].filed
+    first = w.session.docs[0]
+    assert w._ask_file_on_close() is True and first.filed
+    assert first not in w.session.docs and first in w.session.filed_docs    # abgelegt: aus der Liste
     w._closing_asked = True
     w.close()
 
@@ -6218,3 +6222,175 @@ def test_delete_key_only_in_list():
     assert w.sc_delete.context() == Qt.ShortcutContext.WidgetShortcut and w.sc_delete.parent() is w.table
     w._closing_asked = True
     w.close()
+
+
+def test_gui_filed_docs_leave_list_and_undo_brings_back(tmp_path, monkeypatch):
+    app = _qt()
+    import pymupdf
+    from PySide6.QtWidgets import QMessageBox
+    from app.pdf import stamp
+    from app.gui.main import MainWindow
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    assert w.chk_hide_filed.isChecked()
+    w.session.set_checked(1, True)
+    w.table.selectRow(2)
+    w.show_doc(2)
+    w.file_checked()
+    s = w.session
+    assert [d.label for d in s.docs] == ["scan 1.pdf S.1-2", "Scan 10.pdf S.1"] and len(s.filed_docs) == 1
+    assert s.docs[w.current()].label == "Scan 10.pdf S.1"                     # Auswahl bleibt
+    filed = s.filed_docs[0].path
+    assert src / "Scan 2.pdf" in s.known_files() or not (src / "Scan 2.pdf").exists()
+    # nachtraeglich stempeln, obwohl nicht mehr in der Liste
+    assert "gesetzt" in w.stamp_any_pdf(str(filed), "2026.12.24", "oben links")
+    with pymupdf.open(str(filed)) as doc:
+        assert stamp.read(doc) == "2026.12.24"
+    w.undo()                                     # Ablegen rueckgaengig: wieder da (gestempelte Datei bleibt, s. Log)
+    assert "Scan 2.pdf S.1" in [d.label for d in s.docs] and not s.filed_docs
+    # ausschalten: abgelegte bleiben sichtbar (Einstellung gespeichert)
+    w.chk_hide_filed.setChecked(False)
+    assert Settings.load().abgelegte_ausblenden is False
+    i = [d.label for d in s.docs].index("Scan 2.pdf S.1")
+    s.set_checked(i, True)
+    w.file_checked()
+    assert s.docs[i].filed and not s.filed_docs
+    w._closing_asked = True
+    w.close()
+
+
+def test_gui_open_target_folders(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    opened = []
+    w._open_folder = lambda folder, select=None: opened.append((folder, select))
+    w.table.selectRow(1)
+    w.show_doc(1)
+    second = tmp_path / "Zweit" / "neu"                       # gibt es noch nicht
+    w._set_copy_dir(str(second))
+    assert [lbl for lbl, _f, _x in w._target_dirs] == ["Ablage", "Zweiter Ort"]
+    assert "ordner:0" in w.lbl_target.text() and "ordner:1" in w.lbl_target.text()
+    assert "Alle 2" in w.btn_open_targets.text()
+    w._target_link("ordner:0")                                # einzeln
+    assert opened == [(abl / "SBB", None)]
+    opened.clear()
+    w.btn_open_targets.click()                                # alle zusammen
+    assert [f for f, _ in opened] == [abl / "SBB", tmp_path]  # zweiter Ort fehlt noch: naechster vorhandener
+    assert "noch nicht vorhanden" in w.log.toPlainText()
+    opened.clear()
+    assert w.open_all_target_dirs() == [abl / "SBB", tmp_path]  # ganze Liste, je Ordner einmal
+    # abgelegt: Ordner mit markierter Datei
+    w.session.settings.abgelegte_ausblenden = False
+    w.session.set_checked(1, True)
+    w.file_checked()
+    w.table.selectRow(1)
+    w.show_doc(1)
+    opened.clear()
+    w.open_target_dirs()
+    d = w.session.docs[1]
+    assert opened[0] == (d.path.parent, d.path) and opened[1] == (second, d.copy_path)
+    w._closing_asked = True
+    w.close()
+
+
+def _osd_ok() -> bool:
+    import shutil
+    import subprocess
+    exe = Settings().tesseract_cmd or shutil.which("tesseract")
+    if not exe:
+        return False
+    try:
+        return "osd" in subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return False
+
+
+def _rotated_scan(path, angle):
+    """Rechnung als Scan, um angle Grad gegen den Uhrzeigersinn gedreht (wie schief eingelegt)."""
+    import io
+    import pymupdf
+    from PIL import Image
+    src = pymupdf.open()
+    p = src.new_page()
+    y = 72
+    for ln in ["SBB AG", "Rechnung", "Herr Markus Zürcher", "Baumgartenweg 1", "5300 Turgi",
+               "Rechnungsnummer: 2026-001", "Rechnungsdatum: 01.12.2026", "Halbtax 1 Jahr 190.00",
+               "Total CHF 190.00", "Vielen Dank für Ihre Zahlung und freundliche Grüsse"]:
+        p.insert_text((60, y), ln, fontsize=12)
+        y += 20
+    im = Image.open(io.BytesIO(p.get_pixmap(dpi=150).tobytes("png"))).rotate(angle, expand=True)
+    out = pymupdf.open()
+    sp = out.new_page(width=im.width * 72 / 150, height=im.height * 72 / 150)
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    sp.insert_image(sp.rect, stream=b.getvalue())
+    out.save(str(path))
+
+
+@pytest.mark.skipif(not _osd_ok(), reason="Tesseract mit OSD (osd.traineddata) fehlt")
+def test_rotated_scans_are_read_shown_and_filed_upright(tmp_path, monkeypatch):
+    import pymupdf
+    from app.pdf import stamp
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in list(src.glob("*.pdf")):
+        f.unlink()
+    _rotated_scan(src / "quer.pdf", 90)
+    _rotated_scan(src / "kopf.pdf", 180)
+    s = Session(profile="P", use_ocr=True)
+    s.analyze(s.collect(src))
+    by = {d.parts[0].pdf.name: d for d in s.docs}
+    assert s.rotations(src / "quer.pdf") == {1: 90} and s.rotations(src / "kopf.pdf") == {1: 180}
+    for d in by.values():
+        assert d.values["Lieferant"] == "SBB" and d.values["Nummer"] == "2026-001"      # Text richtig gelesen
+    with pymupdf.open(str(s.local_path(src / "quer.pdf"))) as doc:                         # Vorschau aufrecht
+        page = doc[0]
+        assert page.rect.height > page.rect.width
+    assert pymupdf.open(str(src / "quer.pdf"))[0].rotation == 0                           # Original unveraendert
+    i = s.docs.index(by["quer.pdf"])
+    s.set_value(i, "Bezahlt", "2026.12.24")
+    s.set_checked(i, True)
+    s.file(indices=[i], archive=False)
+    with pymupdf.open(str(s.docs[i].path)) as doc:
+        page = doc[0]
+        assert page.rotation == 90 and page.rect.height > page.rect.width                 # aufrecht abgelegt
+        assert page.search_for("Halbtax")                                                  # durchsuchbar
+        a = page.first_annot
+        assert stamp.read(doc) == "2026.12.24"
+        assert (a.rect * page.rotation_matrix).y0 < 120                                    # oben in der Ansicht
+    # gespeicherte Liste: Drehung bleibt (Vorschau gleich aufrecht, ohne neu zu lesen)
+    s.save_state()
+    s2 = Session(profile="P", use_ocr=True)
+    s2.input_dir = src
+    s2.restore_state()
+    assert s2.rotations(src / "kopf.pdf") == {1: 180}
+    # ausschaltbar
+    st = Settings.load()
+    st.ocr_drehen = False
+    from app.pdf.reader import read_pdf
+    assert read_pdf(src / "kopf.pdf", st)[0].rotate == 0
+
+
+def test_rotated_copy_and_pagecache_keep_rotation(tmp_path, monkeypatch):
+    import pymupdf
+    from app.pdf import pagecache
+    from app.pdf.reader import PageContent
+    from app.pdf.rotate import rotated_copy
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    f = tmp_path / "a.pdf"
+    make_pdf(f, ["eins", "zwei"])
+    assert rotated_copy(f, {}) == f
+    c = rotated_copy(f, {2: 270})
+    assert c != f and rotated_copy(f, {2: 270}) == c
+    with pymupdf.open(str(c)) as doc:
+        assert [p.rotation for p in doc] == [0, 270]
+    st = Settings.load()
+    pagecache.save_pages(f, st, True, [PageContent(1, "x", "ocr"), PageContent(2, "y", "ocr", rotate=90)])
+    assert [p.rotate for p in pagecache.load_pages(f, st, True)] == [0, 90]
