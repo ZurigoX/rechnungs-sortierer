@@ -249,6 +249,17 @@ Rueckgaengig, korrigieren, erneut ablegen.
 aktive Profil und wird dort gespeichert (`"metadaten_xml": true` im Profil). Profile ohne eigene Einstellung
 verwenden die allgemeine.
 
+## Unbekannt-Ordner (Profil und Empfaenger)
+- **Unbekannt (Profil):** Dokumente, bei denen der *Empfaenger* nicht erkannt wird (mehrere Empfaenger im
+  Profil), und Dokumente mit unbekanntem *Lieferanten* von Empfaengern ohne eigenen Unbekannt-Ordner.
+- **Unbekannter Lieferant (je Empfaenger):** Dokumente *dieses* Empfaengers, deren Lieferant unbekannt ist.
+  Leer = Unbekannt-Ordner des Profils.
+
+Der Eingang darf innerhalb einer Ablage oder eines Unbekannt-Ordners liegen. Uebersprungen werden nur Dateien
+in Ablage-/Unbekannt-Ordnern, die *im* Eingang liegen (damit Abgelegtes beim rekursiven Erkennen nicht
+nochmals kommt). Findet die App nichts, sagt die Meldung warum (uebersprungen, nur Unterordner, nicht
+unterstuetzte Dateiarten, leer).
+
 ## Steuerunterlagen
 Haken **Steuerunterlage** in der Maske: das Dokument wird normal abgelegt und zusaetzlich in den
 **Steuerordner des Profils** kopiert (*Listen > Empfaenger und Profile*: Steuerordner, Unterordner-Vorlage,

@@ -84,6 +84,71 @@ def collect_pdfs(path: Path, recursive: bool = False) -> list[Path]:
     return sorted(out, key=lambda p: str(p).lower())
 
 
+def skip_filed(files: list[Path], base: Path, roots: list[Path]) -> tuple[list[Path], list[Path], list[Path]]:
+    """Dateien in Ablage-/Unbekannt-Ordnern ueberspringen - aber nur Ordner, die INNERHALB des Eingangs
+    liegen (rekursives Erkennen soll Abgelegtes nicht nochmals holen).
+
+    Liegt der Eingang selbst in einer Ablage oder einem Unbekannt-Ordner (z. B. Eingang
+    N:\\Kontakte\\Verteilen\\Gescannt, Ablage N:\\Kontakte), wird nichts uebersprungen - sonst waere der
+    Eingang immer leer. Liefert (behalten, uebersprungen, beteiligte Ordner).
+    """
+    try:
+        b = Path(base if base.is_dir() else base.parent).resolve()
+    except OSError:
+        return list(files), [], []
+    below = []
+    for rt in roots:
+        try:
+            r = Path(rt).resolve()
+        except OSError:
+            continue
+        if b in r.parents and r not in below:              # Ordner liegt im Eingang
+            below.append(r)
+    if not below:
+        return list(files), [], []
+    keep, skipped, hit = [], [], []
+    for f in files:
+        try:
+            parents = Path(f).resolve().parents
+        except OSError:
+            keep.append(f)
+            continue
+        r = next((r for r in below if r in parents), None)
+        if r is None:
+            keep.append(f)
+        else:
+            skipped.append(f)
+            if r not in hit:
+                hit.append(r)
+    return keep, skipped, hit
+
+
+def describe_empty(path: Path, skipped: list[Path], skipped_roots: list[Path]) -> str:
+    """Warum im Eingang nichts zu erkennen ist (fuer die Meldung)."""
+    from app.formats import is_supported
+    if not Path(path).is_dir():
+        return f"Eingang nicht gefunden: {path}"
+    msg = f"Keine verarbeitbaren Dateien in {path}"
+    if skipped:
+        return (msg + f" - {len(skipped)} Datei(en) uebersprungen, weil sie in einem Ablage-/Unbekannt-Ordner "
+                f"liegen: {', '.join(str(r) for r in skipped_roots)}")
+    try:
+        entries = list(Path(path).iterdir())
+    except OSError as e:
+        return msg + f" (Ordner nicht lesbar: {e})"
+    files = [f for f in entries if f.is_file()]
+    dirs = [f for f in entries if f.is_dir()]
+    if not files and dirs:
+        return msg + f" - nur Unterordner ({len(dirs)}); einen Unterordner als Eingang waehlen (Kommandozeile: --rekursiv)"
+    other: dict[str, int] = {}
+    for f in files:
+        if not is_supported(f):
+            other[f.suffix.lower() or "(ohne Endung)"] = other.get(f.suffix.lower() or "(ohne Endung)", 0) + 1
+    if other:
+        return msg + " - nicht unterstuetzt: " + ", ".join(f"{n}x {e}" for e, n in sorted(other.items()))
+    return msg + " (Ordner ist leer)"
+
+
 class KiState:
     """KI-Einstellung fuer einen Lauf: 'aus', 'auto' (nur wenn Regeln unsicher) oder 'immer'."""
 
@@ -1018,10 +1083,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FEHLER: Ablage von {r.name or 'Standard'} gibt es nicht: {r.ablage} "
                       "(Ordner bitte zuerst anlegen)")
             return 2
-        inside = [p for p in pdfs if any(rt in p.resolve().parents for rt in roots)]
+        pdfs, inside, _ = skip_filed(pdfs, args.pfad, roots)
         if inside:
-            print(f"Hinweis: {len(inside)} PDF(s) liegen schon in der Ablage und werden uebersprungen.")
-            pdfs = [p for p in pdfs if p not in inside]
+            print(f"Hinweis: {len(inside)} Datei(en) liegen schon in der Ablage und werden uebersprungen.")
         writer = Writer(first_root, settings=settings, ocr=not args.no_ocr)
         if not args.kein_archiv:
             archive_root = args.archiv or (Path(profile.archiv) if profile.archiv else None) \

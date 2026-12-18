@@ -1390,8 +1390,10 @@ class MainWindow(QMainWindow):
         self.rebuild_preview()
         pdfs = s.collect(s.input_dir)
         if not pdfs:
-            self.say(f"Keine PDFs in {s.input_dir}")
+            self.say(s.collect_note or f"Keine verarbeitbaren Dateien in {s.input_dir}")
             return True
+        if s.collect_note:
+            self.say(s.collect_note)
         self.lbl_input.setText(f"  Eingang: {s.input_dir}")
         self.say(f"Erkenne {len(pdfs)} Datei(en) aus {s.input_dir} (Reihenfolge nach Dateinamen)…")
         self.progress.setRange(0, 0)                   # bis die Seiten gezaehlt sind: laufender Balken
@@ -1451,7 +1453,7 @@ class MainWindow(QMainWindow):
         if d and d.is_dir() and self.session.collect(d):
             QTimer.singleShot(200, self.run)
         elif d and d.is_dir():
-            self.say(f"Keine PDFs im Eingang {d}.")
+            self.say(self.session.collect_note or f"Keine verarbeitbaren Dateien im Eingang {d}.")
         else:
             self.say("Kein Eingangsordner eingestellt - 'Ordner wählen…' und dann 'Erkennen', oder dauerhaft: "
                      "python -m app.cli --profil NAME --einstellen eingang=\"C:\\...\"")

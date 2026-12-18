@@ -98,7 +98,10 @@ class ProfilesDialog(QDialog):
         fp.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         fp.addRow("Eingangsordner", _folder_row(self, self.ed_in, "Eingangsordner"))
         fp.addRow("Archiv", _folder_row(self, self.ed_arch, "Archiv für verarbeitete Originale"))
-        fp.addRow("Unbekannte Dokumente", _folder_row(self, self.ed_unk, "Ordner für unbekannte Dokumente"))
+        self.ed_unk.setToolTip("Unbekannt-Ordner des Profils:\n"
+                               "• Dokumente, bei denen der EMPFÄNGER nicht erkannt wird (mehrere Empfänger im Profil)\n"
+                               "• Dokumente mit unbekanntem LIEFERANTEN von Empfängern ohne eigenen Unbekannt-Ordner")
+        fp.addRow("Unbekannt (Profil)", _folder_row(self, self.ed_unk, "Ordner für unbekannte Dokumente"))
         self.ed_tax = QLineEdit()
         self.ed_tax.setPlaceholderText("(leer = Steuerunterlagen nur normal ablegen)")
         self.ed_tax.setToolTip("Steuerunterlagen werden normal abgelegt und zusätzlich hierhin kopiert.")
@@ -132,7 +135,9 @@ class ProfilesDialog(QDialog):
         self.btn_rup.setMaximumWidth(36)
         self.btn_rdown.setMaximumWidth(36)
         self.ed_rname, self.ed_rabl, self.ed_runk = QLineEdit(), QLineEdit(), QLineEdit()
-        self.ed_runk.setPlaceholderText("(Unbekannt-Ordner des Profils)")
+        self.ed_runk.setPlaceholderText("(leer = Unbekannt-Ordner des Profils)")
+        self.ed_runk.setToolTip("Dokumente DIESES Empfängers, deren Lieferant unbekannt ist.\n"
+                                "Leer = Unbekannt-Ordner des Profils.")
         self.ed_names = QPlainTextEdit()
         self.ed_names.setPlaceholderText("je Zeile eine weitere Schreibweise, z. B.\nM. Zürcher\nZürcher Markus")
         self.ed_addr = QPlainTextEdit()
@@ -157,7 +162,7 @@ class ProfilesDialog(QDialog):
         fr.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         fr.addRow("Name", self.ed_rname)
         fr.addRow("Ablage", _folder_row(self, self.ed_rabl, "Ablage dieses Empfängers"))
-        fr.addRow("Unbekannte", _folder_row(self, self.ed_runk, "Unbekannt-Ordner dieses Empfängers"))
+        fr.addRow("Unbekannter Lieferant", _folder_row(self, self.ed_runk, "Unbekannt-Ordner dieses Empfängers"))
         fr.addRow("Weitere Namen", self.ed_names)
         fr.addRow("Adressen", self.ed_addr)
         fw = QWidget()

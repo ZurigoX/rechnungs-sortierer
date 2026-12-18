@@ -197,6 +197,7 @@ class Session:
         self.local = LocalCopies()                  # Netzlaufwerk: einmal lokal kopieren
         self.local.cleanup()
         self.undo_stack: list[dict] = []            # Rueckgaengig fuer alle Aktionen der Sitzung
+        self.collect_note = ""                      # warum (nichts) erkannt wird - fuer die Meldung
         self.auto_learned: list[str] = []           # beim Ablegen automatisch Gelerntes (Meldungen)
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
@@ -254,9 +255,10 @@ class Session:
     def collect(self, path: str | Path, recursive: bool = False) -> list[Path]:
         path = Path(path)
         self.input_dir = path if path.is_dir() else path.parent
-        roots = [Path(x).resolve() for x in self.router.roots()]
-        pdfs = [p for p in cli.collect_pdfs(path, recursive)
-                if not any(rt in p.resolve().parents for rt in roots)]
+        pdfs, skipped, hit = cli.skip_filed(cli.collect_pdfs(path, recursive), path, self.router.roots())
+        self.collect_note = cli.describe_empty(self.input_dir, skipped, hit) if not pdfs else (
+            f"{len(skipped)} Datei(en) übersprungen (liegen in Ablage/Unbekannt: "
+            f"{', '.join(str(r) for r in hit)})" if skipped else "")
         return sorted(pdfs, key=natural_key)
 
     # ------------------------------------------------------------ Erkennen

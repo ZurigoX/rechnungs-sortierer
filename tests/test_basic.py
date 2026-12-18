@@ -5308,3 +5308,33 @@ def test_tax_short_markers_only_as_heading(tmp_path, monkeypatch):
     assert tax.find_marker(filler + " Bitte senden Sie die letzten 2 Lohnausweise des Arbeitgebers.") == ""
     assert tax.find_marker(filler + " Im Folgejahr erhalten Sie die Steuerbescheinigung.") == ""
     assert tax.find_marker(filler + " Diese Angaben brauchen Sie für das Ausfüllen Ihrer Steuererklärung.")
+
+
+# ---------- Eingang innerhalb von Ablage/Unbekannt ----------
+def test_input_inside_filing_or_unknown_folder(tmp_path, monkeypatch):
+    from app import cli
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    # Eingang liegt IN der Ablage bzw. im Unbekannt-Ordner (wie N:\000 Kontakte\000Verteilen\Gescannt\...)
+    inbox = abl / "000Verteilen" / "Gescannt" / "Noch OCR durchführen"
+    inbox.mkdir(parents=True)
+    for f in src.glob("*.pdf"):
+        f.rename(inbox / f.name)
+    (inbox / "liste.xlsx").write_bytes(b"PK")
+    st = Settings.load()
+    st.profile["P"]["unbekannt"] = str(abl / "000Verteilen")
+    st.save()
+    s = Session(profile="P", use_ocr=False)
+    files = s.collect(inbox)
+    assert len(files) == 4 and not s.collect_note                     # nichts mehr faelschlich uebersprungen
+    # Ablage INNERHALB des Eingangs (rekursiv): Abgelegtes wird weiterhin uebersprungen
+    keep, skipped, hit = cli.skip_filed([abl / "SBB" / "x.pdf", src / "a.pdf"], tmp_path, [abl])
+    assert keep == [src / "a.pdf"] and skipped == [abl / "SBB" / "x.pdf"] and hit == [abl.resolve()]
+    # Meldungen, wenn nichts da ist
+    empty = tmp_path / "leer"
+    (empty / "Unterordner").mkdir(parents=True)
+    assert "nur Unterordner (1)" in cli.describe_empty(empty, [], [])
+    (empty / "plan.dwg").write_text("x")
+    assert "nicht unterstuetzt: 1x .dwg" in cli.describe_empty(empty, [], [])
+    assert "uebersprungen" in cli.describe_empty(empty, [abl / "x.pdf"], [abl])
+    assert s.collect(empty) == [] and "nicht unterstuetzt" in s.collect_note
