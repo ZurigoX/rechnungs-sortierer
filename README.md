@@ -1,61 +1,109 @@
 # Rechnungs-Sortierer
 
-Lokales Windows-Programm: PDFs erkennen, aufteilen und in die bestehende Lieferanten-Ordnerstruktur
-ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySide6) und Kommandozeile.
+Lokales Windows-Programm: PDFs (und Mails, Office-Dateien, Bilder) erkennen, aufteilen und in die bestehende
+Lieferanten-Ordnerstruktur ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySide6)
+und Kommandozeile.
 
-## Installation auf einem neuen Rechner (mit Benutzerdaten)
-1. Alter Rechner: `Daten_exportieren.bat` (bzw. `python -m app.cli --daten-export`) -> auf dem Desktop
-   liegt `rechnungs-sortierer-daten_JJJJ-MM-TT.zip` (Einstellungen, Profile, Empfaenger, Gelerntes,
-   Tabellen-Vorlagen, Lieferanten/Kategorien/Typen, Protokolle, Sprachdaten).
-   Einfacher: in der Oberflaeche **Datei > Ganze App exportieren…** (oder `python -m app.cli --app-export`)
-   schreibt EIN Installationspaket mit Programm UND Benutzerdaten (Schritt 1 und 2 in einem).
-2. Installationspaket ohne Daten: `python installer/paket_bauen.py` bzw. `--app-export ZIEL --ohne-daten`.
-3. Neuer Rechner: Paket entpacken (Daten-ZIP liegt schon darin oder daneben legen), `Installieren.bat`
-   doppelklicken. Der
-   Installer (PowerShell, ohne Administratorrechte, Protokoll in `%TEMP%`) installiert bei Bedarf Python
-   3.13 und Tesseract (winget), richtet `.venv` ein, laedt deutsche/englische Sprachdaten, uebernimmt das
-   Datenpaket, installiert auf Wunsch Ollama, legt Desktop-/Startmenue-Verknuepfungen und einen Eintrag
-   unter *Apps* (Deinstallieren) an. Ziel: `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`.
-   Danach meldet er Ordner aus den Einstellungen, die es auf dem neuen Rechner nicht gibt.
-Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
-(bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
+**Handbuch fuer Benutzer und Administratoren:** [`app/docs/Handbuch.md`](app/docs/Handbuch.md) - in der App
+unter *Hilfe > Handbuch* (F1). Dieses README ist die technische Referenz (Entwicklung, Bauen, Weitergeben,
+alle Funktionen im Detail).
 
-### Fensteraufteilung
-Alle Bereiche lassen sich mit der Maus an den grauen Trenngriffen (blau beim Darueberfahren) in der Groesse
-anpassen: Liste | Vorschau | rechte Seite, rechts Angaben/Positionen bearbeiten oben und Positionen unten, unten
-das Protokoll. Kein Bereich klappt dabei ganz weg; wird es eng, scrollen die Inhalte. Die Aufteilung wird
-gespeichert. *Hilfe > Fensteraufteilung zuruecksetzen* stellt die Standard-Aufteilung wieder her.
+**Inhalt**
+- [Schnellstart (Entwicklung)](#schnellstart-entwicklung)
+- [Weitergeben: Voraussetzungen, Bauen, Testen, Fehler beheben](#weitergeben-voraussetzungen-bauen-testen-fehler-beheben)
+- [Datenordner (was liegt wo)](#datenordner-was-liegt-wo)
+- [Einstellungen (settings.json)](#einstellungen-settingsjson)
+- [Oberflaeche](#oberflaeche) und die folgenden Kapitel zu einzelnen Funktionen
+- [Kommandozeile](#kurzanleitung-kommandozeile-mit-eingerichtetem-profil)
+- [KI (Ollama)](#ki-ollama-optional)
+- [Tests](#tests), [Datenschutz](#datenschutz)
 
-### Nur vorhandene KI-Modelle
-Ueberall, wo Modelle zur Auswahl stehen (KI fragen, KI-Modelle vergleichen, Text-/Bildmodell waehlen, Modelle
-mitnehmen), erscheinen nur Modelle, die auf diesem Rechner wirklich installiert und vollstaendig sind.
-Ausgeblendet werden Cloud-Modelle (Ollama listet sie, sie laufen aber nicht lokal) und abgebrochene Downloads
-oder Kopien (Manifest da, Dateien fehlen); der Hinweis im Fenster nennt sie mit Grund. Ein eingestelltes Modell,
-das fehlt, steht in der Auswahl als «(nicht installiert)». *Modell-Bewertungen*: Bewertungen nicht installierter
-Modelle sind ausgeblendet (Haken «nur installierte Modelle»).
+## Schnellstart (Entwicklung)
+Voraussetzungen: Windows 10/11 (64 Bit), Python 3.13, Tesseract (`winget install UB-Mannheim.TesseractOCR`),
+optional Ollama (`winget install Ollama.Ollama`).
 
-### KI-Zeitlimit und Kontextlaenge
-*KI > Zeitlimit pro Anfrage* (Standard 120 s, 10-3600 s): so lange wartet die App hoechstens auf eine Antwort.
-Die erste Anfrage laedt das Modell und dauert laenger; grosse Modelle (z. B. Bildmodelle) oder ein Rechner
-ohne Grafikkarte brauchen mehr. *KI > Kontextlaenge* (num_ctx, Standard 16384). Beides steht auch in
-`settings.json` (`ollama_timeout`, `ollama_kontext`).
+    py -3.13 -m venv .venv
+    .venv\Scripts\activate            (Eingabeaufforderung; in PowerShell: .venv\Scripts\Activate.ps1)
+    pip install -r requirements.txt
+    python -m pytest -q               (alle Tests, ca. 1 Minute)
+    start_gui.bat                     (oder: python -m app.gui)
 
-### Systempruefung (neuer Rechner)
-*Hilfe > Systempruefung* zeigt, ob alles da ist: Texterkennung (Tesseract mit Deutsch/Englisch, `osd` fuer
-gedrehte Scans), KI (Ollama installiert und laeuft), KI-Modelle (Dateien und was Ollama meldet; eingestellte
-Modelle, die fehlen) und die Ordner des Profils (Eingang, Ablagen, Unbekannt, Archiv, Steuerordner).
-Fehlendes laesst sich dort per Knopf installieren (winget; Ollama notfalls direkt von ollama.com). Beim ersten
-Start einer neuen Version oeffnet sich die Pruefung selbst, wenn Wichtiges fehlt. Auch das Setup und
-`Installieren.bat` bieten am Schluss an, Ollama bzw. Tesseract zu installieren, wenn sie fehlen. Wichtig:
-ohne laufendes Ollama sieht die App keine KI-Modelle, auch wenn die Dateien schon kopiert sind.
-Kommandozeile: `python -m app.cli --systempruefung`, `--installieren ollama tesseract`.
+Einstellungen und Listen liegen unter `%APPDATA%\rechnungs-sortierer` (siehe *Datenordner*). Fuer Tests kann
+der Ordner mit der Umgebungsvariablen `RS_DATA_DIR` umgelenkt werden. `RS_DATA_DIR` ist eine **Umgebungsvariable**,
+kein Befehl: in PowerShell `$env:RS_DATA_DIR = "C:\Temp\rs-test"`, in der Eingabeaufforderung
+`set RS_DATA_DIR=C:\Temp\rs-test` - gilt nur fuer dieses Fenster.
 
-Beim Programm bauen: findet `bauen.py` Tesseract auf dem Bau-Rechner nicht, steht im Protokoll und im
-Fertig-Fenster eine **WARNUNG** - die Texterkennung ist dann nicht im Paket.
+## Weitergeben: Voraussetzungen, Bauen, Testen, Fehler beheben
 
-**Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
-meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
-Oeffnen von Ordnern usw.
+### Drei Wege
+| Weg | Menue / Befehl | Ergebnis | Zielrechner braucht |
+|---|---|---|---|
+| **A Programm bauen** (empfohlen) | *Datei > Programm bauen* bzw. `python packaging\bauen.py pyinstaller --setup` | `Rechnungs-Sortierer-Setup_<Version>_<Variante>[_mit-Daten].exe` und/oder ZIP mit `Installieren.bat` | nichts (kein Python, kein Internet); Ollama nur fuer KI |
+| **B Ganze App exportieren** | *Datei > Ganze App exportieren* bzw. `python -m app.cli --app-export` | ZIP mit `Installieren.bat`, Quellcode und (optional) Benutzerdaten | Internet (Python 3.13, Pakete und Tesseract werden per winget/pip installiert) |
+| **C Nur Benutzerdaten** | *Datei > Nur Benutzerdaten exportieren* bzw. `Daten_exportieren.bat` | `rechnungs-sortierer-daten_JJJJ-MM-TT.zip` (+ Modell-ZIP) | eine installierte App (Import: *Datei > Benutzerdaten importieren*) |
+
+Im **fertigen Programm** (Weg A installiert) verpackt *Ganze App exportieren* den Programmordner selbst - der
+naechste Rechner braucht dann ebenfalls kein Python. Das Handbuch (`app/docs/Handbuch.md`) geht bei allen
+Wegen mit.
+
+### Voraussetzungen
+**Bau-Rechner (Weg A):**
+
+| Was | Wofuer | Installieren / Hinweis |
+|---|---|---|
+| Windows 10/11 64 Bit | gebaut wird nur unter Windows (sonst GitHub Actions) | - |
+| Python 3.13 mit `.venv` und `pip install -r requirements.txt` | Programm und alle Pakete | siehe Schnellstart |
+| PyInstaller ≥ 6.10 **oder** Nuitka ≥ 2.4 | Programm uebersetzen | installiert `bauen.py` selbst (braucht Internet); Nuitka laedt beim ersten Mal einen C-Compiler |
+| Inno Setup 6 (mit Sprache Deutsch) | nur fuer die Setup.exe | `winget install JRSoftware.InnoSetup`; danach App neu starten |
+| Tesseract mit `deu`, `eng`, `osd` | wird ins Programm mitgepackt | `winget install UB-Mannheim.TesseractOCR`; fehlt es, baut `bauen.py` trotzdem (WARNUNG), Texterkennung fehlt dann im Paket |
+| Zusatzpakete `extract-msg`, `xlrd`, `pillow-heif`, `pywin32` | .msg, .xls, .heic, Office-Vorschau | in `requirements.txt`; fehlen sie, fehlen diese Dateiarten im gebauten Programm |
+| 3 GB freier Platz (+ Groesse der KI-Modelle) | `build\`, `dist\`, Paket | Ziel fuer Modelle nicht FAT32 (max. 4 GB je Datei) |
+| Ollama mit den Modellen | nur wenn KI-Modelle mitgenommen werden | Modelle in `%USERPROFILE%\.ollama\models` bzw. `OLLAMA_MODELS` |
+
+Alles auf einmal pruefen: **Datei > Programm bauen > Voraussetzungen pruefen…** bzw.
+
+    python packaging\bauen.py pruefen            (mit Probe-Uebersetzung von setup.iss, wenige Sekunden)
+    python packaging\bauen.py pruefen --ohne-iscc
+
+Zeigt je Punkt OK / HINWEIS / FEHLT mit Grund; fehlendes Inno Setup oder Tesseract laesst sich im Fenster per
+Knopf installieren. Rueckgabecode 1, wenn etwas Noetiges fehlt.
+
+**Zielrechner:** Windows 10/11 64 Bit, ca. 1 GB frei (mit KI-Modellen deren Groesse dazu), keine
+Administratorrechte noetig (Installation nach `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`). Fuer KI: Ollama
+und genug Arbeitsspeicher (7-9b-Modelle: ab 16 GB RAM empfohlen, Grafikkarte optional). Fuer automatische
+Installationen (Tesseract, Ollama, bei Weg B Python): `winget` (*App-Installer* aus dem Microsoft Store, bei
+Windows 11 dabei) und Internet.
+
+### Weg A: Programm bauen (PyInstaller oder Nuitka)
+Fuer Rechner ohne Python wird das Programm als Ordner mit `Rechnungs-Sortierer.exe` gebaut - mit
+Python, allen Paketen und (falls auf dem Bau-Rechner installiert) Tesseract samt deutschen und englischen
+Sprachdaten. Bauen nur unter Windows - am einfachsten in der App: **Datei > Programm bauen** (PyInstaller,
+Nuitka, Haken *mit Setup*; die Tooltips erklaeren die Varianten, Ausgabe im Protokoll, danach *Ordner
+oeffnen*). Oder von Hand:
+
+    packaging\bauen_pyinstaller.bat      (PyInstaller, Modus "ein Ordner", wenige Minuten)
+    packaging\bauen_nuitka.bat           (Nuitka: Python-Code nach C uebersetzt, 20-60 Minuten)
+    python packaging\bauen.py pyinstaller|nuitka [--setup] [--ohne-tesseract] [--ziel ORDNER] [--daten]
+                               [--modelle M1 M2 ...] [--modelle-internet]
+    python packaging\bauen.py pruefen [--ohne-iscc]
+
+`--ziel`: Setup/Paket (und Modell-ZIP) direkt dorthin schreiben; `--daten`: Benutzerdaten in die Setup.exe
+bzw. ins Paket; `--modelle`: diese Ollama-Modelle mitnehmen, mit `--modelle-internet` stattdessen auf dem
+Zielrechner laden. Der Bau zeigt `SCHRITT x/y`, bei Fehlern am Schluss `FEHLER: <Werkzeug> ist mit Code N
+abgebrochen` mit der Meldung des Werkzeugs.
+
+Ergebnis in `dist\`: Programmordner, ZIP mit `Installieren.bat` (kopiert nach
+`%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`, Verknuepfungen, Daten-Import) und mit `--setup` eine
+`Rechnungs-Sortierer-Setup_<Version>_<Variante>.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`).
+Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Daten uebernommen.
+- PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
+- Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
+- Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
+  Tag `v0.9.10` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+- *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
+  neue Rechner braucht dann weder Python noch Internet.
+Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
+selten faelschlich; die Variante "ein Ordner" ist dafuer weniger anfaellig als eine einzelne .exe.
 
 ### KI-Modelle mitnehmen (Ollama)
 Beim Export (*Ganze App exportieren* und *Nur Benutzerdaten exportieren*) erscheint, wenn Ollama-Modelle
@@ -104,38 +152,120 @@ Kommandozeile:
     python -m app.cli --daten-export --mit-modellen qwen3.5:9b
     python -m app.cli --modelle-import D:\rechnungs-sortierer-modelle_2026-12-18.zip
 
-## Fertiges Programm ohne Python (PyInstaller oder Nuitka)
-Fuer Rechner ohne Python wird das Programm als Ordner mit `Rechnungs-Sortierer.exe` gebaut - mit
-Python, allen Paketen und (falls auf dem Bau-Rechner installiert) Tesseract samt deutschen und englischen
-Sprachdaten. Bauen nur unter Windows - am einfachsten in der App: **Datei > Programm bauen** (PyInstaller,
-Nuitka, Haken *mit Setup*; die Tooltips erklaeren die Varianten, Ausgabe im Protokoll, danach *Ordner
-oeffnen*). Oder von Hand:
+### Testen
+Vor dem Weitergeben, in dieser Reihenfolge:
+1. **Tests:** `python -m pytest -q` (alle gruen; laufen auch ohne Bildschirm mit `QT_QPA_PLATFORM=offscreen`).
+2. **Voraussetzungen:** `python packaging\bauen.py pruefen` - u. a. wird `setup.iss` probeweise mit Inno Setup
+   uebersetzt (mit und ohne Daten/Modell-Liste). Ein Fehler im Setup-Skript zeigt sich so in Sekunden statt
+   nach dem ganzen Bau. Auch beim Bauen mit Setup wird `setup.iss` vorab geprueft.
+3. **Bauen:** `bauen.py` startet am Schluss das gebaute Programm einmal (`rs.exe --version`) - scheitert das,
+   bricht der Bau mit «Test des gebauten Programms fehlgeschlagen» ab.
+4. **Oberflaeche des gebauten Programms starten:** `dist\Rechnungs-Sortierer-pyinstaller\Rechnungs-Sortierer.exe`
+   - Fenster erscheint, *Hilfe > Über* zeigt Version und «fertiges Programm», *Hilfe > Handbuch* oeffnet sich,
+   *Hilfe > Systempruefung* zeigt Texterkennung ✔. Probleme stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
+5. **Installation an einem sauberen Windows pruefen** (ohne den Bau-Rechner zu veraendern): *Windows-Sandbox*
+   (Windows Pro/Enterprise: *Windows-Features aktivieren oder deaktivieren > Windows-Sandbox*) oder eine VM.
+   Setup.exe hineinkopieren und starten; mit Protokoll: `Setup.exe /LOG="%TEMP%\rs-setup.log"`.
+   Pruefen: Startmenue-Eintrag, Programmstart, uebernommene Profile (bei `_mit-Daten`), *Hilfe > Systempruefung*,
+   Deinstallation ueber *Einstellungen > Apps*. Hinweis: in der Sandbox gibt es kein `winget` - die Knoepfe zum
+   Installieren von Ollama/Tesseract dort nicht als Fehler werten (Ollama wird dann direkt geladen).
+6. **KI-Modelle:** im Fertig-Fenster bzw. Protokoll steht «KI-Modelle geprueft: …» mit Anzahl Bausteinen und
+   Groesse. Auf dem Zielrechner: `ollama list` zeigt die Modelle; in der App *KI > Verbindung testen*.
+7. **Echte Daten:** einen kleinen Eingang mit wenigen Test-PDFs erkennen und ablegen, *Rueckgaengig* pruefen.
 
-    packaging\bauen_pyinstaller.bat      (PyInstaller, Modus "ein Ordner", wenige Minuten)
-    packaging\bauen_nuitka.bat           (Nuitka: Python-Code nach C uebersetzt, 20-60 Minuten)
-    python packaging\bauen.py pyinstaller|nuitka [--setup] [--ohne-tesseract]
+### Fehler beheben
+| Meldung / Symptom | Ursache | Loesung |
+|---|---|---|
+| «FEHLER: ISCC.exe ist mit Code 2 abgebrochen» + «Error on line N in setup.iss» | Fehler im Setup-Skript | Zeile N in `packaging\setup.iss` ansehen. Haeufig: `{…}` in einem `{ }`-Kommentar im `[Code]`-Teil (Kommentare dort mit `//`), fehlende Funktion zu `Check:`/`{code:…}`, `#ifdef` ohne `#endif`. Danach `bauen.py pruefen`. Datei als UTF-8 **mit BOM** speichern (Umlaute). |
+| ISCC Code 1 | Aufruf falsch (Pfad, Parameter) | Befehlszeile im Protokoll pruefen; Leerzeichen in Pfaden? |
+| «Inno Setup ist nicht installiert» | ISCC.exe nicht gefunden | `winget install JRSoftware.InnoSetup`, App neu starten; gesucht wird in `PATH`, `Program Files (x86)\Inno Setup 6`, `%LOCALAPPDATA%\Programs\Inno Setup 6` |
+| «German.isl fehlt» | unvollstaendige Inno-Installation | Inno Setup neu installieren |
+| «WARNUNG: Tesseract … nicht gefunden» | Tesseract fehlt auf dem Bau-Rechner | installieren, neu bauen - oder auf dem Zielrechner *Systempruefung > Installieren* |
+| «Test des gebauten Programms fehlgeschlagen» / `ModuleNotFoundError` beim Start der EXE | PyInstaller hat ein Modul nicht erkannt | Modul in `hidden` in `packaging\rechnungs_sortierer.spec` eintragen (bzw. `--include-package` bei Nuitka), neu bauen |
+| `PermissionError` / «Zugriff verweigert» in `dist\` | gebautes Programm laeuft noch oder Explorer/Virenscanner haelt Dateien | Programm schliessen, Fenster auf `dist\` schliessen, nochmals |
+| pip / PyInstaller-Installation scheitert | kein Internet, Proxy | `pip install pyinstaller` von Hand (ggf. mit `--proxy`) |
+| Nuitka: Compiler-Download scheitert oder dauert ewig | Internet/Virenscanner | PyInstaller verwenden; Nuitka-Cache `%LOCALAPPDATA%\Nuitka` loeschen |
+| Datei groesser als 4 GB laesst sich nicht schreiben | Ziel ist FAT32 (USB-Stick) | Stick mit exFAT/NTFS formatieren oder Modelle *aus dem Internet laden* lassen |
+| Windows: «Der Computer wurde durch Windows geschuetzt» | unsignierte Setup.exe (SmartScreen) | *Weitere Informationen > Trotzdem ausfuehren* |
+| Virenscanner meldet die EXE | gepackte Python-Programme werden selten falsch erkannt | PyInstaller-Variante «ein Ordner» (Standard) nehmen; Datei beim Virenscanner freigeben |
+| PowerShell: `RS_DATA_DIR` «ist nicht als Name eines Cmdlet … erkannt» | Variable wie ein Befehl eingegeben | `$env:RS_DATA_DIR = "C:\Pfad"` |
+| `Installieren.bat`: «Ausfuehrung von Skripts ist deaktiviert» | Execution Policy | `Installieren.bat` (nicht die .ps1) starten - sie ruft PowerShell mit `-ExecutionPolicy Bypass` auf |
+| Neuer Rechner: KI-Modelle fehlen in der App | Ollama nicht installiert oder laeuft nicht | *Hilfe > Systempruefung*: Ollama installieren/starten; `ollama list` |
+| Neuer Rechner: Ordner fehlen (Eingang, Ablage, N:\) | Laufwerk nicht verbunden, andere Pfade | Laufwerk verbinden oder *Datei > Profile verwalten*; die App stuerzt nicht ab, sie meldet den Ordner |
+| Setup bricht ab / unklar warum | - | Setup mit `/LOG="%TEMP%\rs-setup.log"` starten, Protokoll lesen |
 
-Ergebnis in `dist\`: Programmordner, ZIP mit `Installieren.bat` (kopiert nach
-`%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`, Verknuepfungen, Daten-Import) und mit `--setup` eine
-`Rechnungs-Sortierer-Setup_<Version>_<Variante>.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`).
-Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Daten uebernommen.
-- PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
-- Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
-- Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.10` pushen; Setup und ZIP unter "Artifacts" herunterladen.
-- *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
-  neue Rechner braucht dann weder Python noch Internet.
-Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
-selten faelschlich; die Variante "ein Ordner" ist dafuer weniger anfaellig als eine einzelne .exe.
+### Systempruefung (Zielrechner)
+*Hilfe > Systempruefung* zeigt, ob alles da ist: Texterkennung (Tesseract mit Deutsch/Englisch, `osd` fuer
+gedrehte Scans), KI (Ollama installiert und laeuft), KI-Modelle (Dateien und was Ollama meldet; eingestellte
+Modelle, die fehlen) und die Ordner des Profils (Eingang, Ablagen, Unbekannt, Archiv, Steuerordner).
+Fehlendes laesst sich dort per Knopf installieren (winget; Ollama notfalls direkt von ollama.com). Beim ersten
+Start einer neuen Version oeffnet sich die Pruefung selbst, wenn Wichtiges fehlt. Auch das Setup und
+`Installieren.bat` bieten am Schluss an, Ollama bzw. Tesseract zu installieren, wenn sie fehlen. Wichtig:
+ohne laufendes Ollama sieht die App keine KI-Modelle, auch wenn die Dateien schon kopiert sind.
+Kommandozeile: `python -m app.cli --systempruefung`, `--installieren ollama tesseract`.
 
-## Einrichtung fuer die Entwicklung (einmalig)
-    py -3.13 -m venv .venv
-    .venv\Scripts\activate            (Eingabeaufforderung; in PowerShell: .venv\Scripts\Activate.ps1)
-    pip install -r requirements.txt
+### Installation aus dem Python-Paket (Weg B) und Benutzerdaten (Weg C)
+1. Alter Rechner: `Daten_exportieren.bat` (bzw. `python -m app.cli --daten-export`) -> auf dem Desktop
+   liegt `rechnungs-sortierer-daten_JJJJ-MM-TT.zip`. Einfacher: **Datei > Ganze App exportieren…** (oder
+   `python -m app.cli --app-export`) schreibt EIN Installationspaket mit Programm UND Benutzerdaten.
+2. Installationspaket ohne Daten: `python installer/paket_bauen.py` bzw. `--app-export ZIEL --ohne-daten`.
+3. Neuer Rechner: Paket entpacken (Daten-ZIP liegt schon darin oder daneben legen), `Installieren.bat`
+   doppelklicken. Der Installer (PowerShell, ohne Administratorrechte, Protokoll in `%TEMP%`) installiert bei
+   Bedarf Python 3.13 und Tesseract (winget), richtet `.venv` ein, laedt deutsche/englische Sprachdaten,
+   uebernimmt das Datenpaket, installiert auf Wunsch Ollama, legt Desktop-/Startmenue-Verknuepfungen und einen
+   Eintrag unter *Apps* (Deinstallieren) an. Ziel: `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`.
+   Danach meldet er Ordner aus den Einstellungen, die es auf dem neuen Rechner nicht gibt.
+Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
+(bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
-Einstellungen und Listen liegen unter `%APPDATA%\rechnungs-sortierer` (settings.json, kategorien.json,
-dokumenttypen.json, lieferanten.json, protokolle\). Fuer Tests kann der Ordner mit der Umgebungsvariablen
-`RS_DATA_DIR` umgelenkt werden.
+## Datenordner (was liegt wo)
+`%APPDATA%\rechnungs-sortierer` (bzw. `RS_DATA_DIR`). *Hilfe > Über* zeigt den Pfad.
+
+| Datei / Ordner | Inhalt |
+|---|---|
+| `settings.json` | Einstellungen und Profile (siehe unten) |
+| `kategorien.json`, `dokumenttypen.json`, `lieferanten.json`, `steuer_marker.json` | Listen (Menue *Listen*) |
+| `gelernt.json`, `tabellen_vorlagen.json` | Gelerntes: Regeln, Beschriftungen, Lagen, IBAN, Logos; Spaltenvorlagen |
+| `ki_beispiele.jsonl`, `ki_bewertungen.jsonl` | KI-Beispiele aus Korrekturen; Bewertungen der KI-Vergleiche |
+| `sitzungen\<Profil>.json` | gespeicherte Liste je Profil |
+| `protokolle\` | Ablage-Protokolle (CSV) fuer *Rueckgaengig* auf der Kommandozeile |
+| `sortierer.db` | Verlauf/Duplikat-Erkennung |
+| `fenster.json` | Fenstergroessen und Aufteilung |
+| `tessdata\` | eigene Sprachdaten fuer Tesseract |
+| `cache\`, `seitencache\`, `vorschau\`, `anhaenge\`, `gedreht\` | Zwischenspeicher (lokale Kopien, OCR-Text, Vorschau-PDFs, Mail-Anhaenge, gedrehte Scans) |
+| `fehler.log`, `debug.log`, `haenger.log`, `office_haenger.json` | Fehlersuche |
+| `sicherung\` | Sicherungen vor *Gelerntes zuruecksetzen* |
+
+Das Datenpaket (Export) enthaelt den ganzen Datenordner ausser `fehler.log` - also auch die Zwischenspeicher
+(siehe *Datenschutz*).
+
+## Einstellungen (settings.json)
+Meist in der Oberflaeche einstellbar; sonst `python -m app.cli --einstellen name=wert` oder die Datei bei
+geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen den allgemeinen vor.
+
+| Schluessel | Standard | Bedeutung |
+|---|---|---|
+| `input_dir`, `target_dir`, `archive_dir`, `unbekannt_dir` | leer | Eingang, Ablage, Archiv, Unbekannt (ohne Profil) |
+| `profile`, `aktives_profil`, `start_profil`, `letztes_profil` | | Profile; Standard fuer Kommandozeile; Startprofil der Oberflaeche; zuletzt verwendet |
+| `ocr_languages`, `ocr_dpi`, `ocr_drehen`, `min_text_chars` | `deu+eng`, 300, an, 30 | Texterkennung: Sprachen, Aufloesung, gedrehte Seiten aufrichten, ab wie wenig Text eine Seite als Scan gilt |
+| `tesseract_cmd` | leer = suchen | Pfad zu `tesseract.exe` |
+| `ocr_textebene` | an | abgelegte PDFs durchsuchbar machen |
+| `ki_modus` | `aus` | `aus` / `auto` / `immer` (Menue *KI*) |
+| `ollama_url`, `ollama_model`, `ollama_vision_model` | `http://localhost:11434`, `qwen2.5:7b`, leer | Ollama-Adresse, Text- und Bildmodell |
+| `ollama_timeout`, `ollama_kontext` | 120, 16384 | Zeitlimit je Anfrage (s), Kontextlaenge (Menue *KI*) |
+| `ki_beispiele`, `ki_logos_lernen`, `lernen_beim_pruefen` | an | aus Korrekturen lernen; Logos lernen, wenn KI und Regeln einig; beim Abhaken lernen |
+| `ki_fragen_modelle`, `ki_fragen_variante` | | zuletzt gewaehlte Modelle/Variante bei *KI fragen* |
+| `ollama_modelle_ordner` | leer | Ordner der Ollama-Modelle, falls nicht automatisch gefunden |
+| `ki_export_messungen`, `ki_export_art` | 20, `datei` | Modelle mitnehmen: Durchschnitt ueber X Messungen; als Datei oder `internet` |
+| `ablage_vorlage`, `name_lang`, `name_kurz`, `dateiname` | siehe *Ordner und Dateinamen* | Vorlagen fuer Ordner und Dateinamen |
+| `typ_unterordner`, `rechtsform_entfernen`, `max_dateiname` | `auto`, an, 150 | Typ-Unterordner; «AG/GmbH» bei neuen Ordnern weglassen; max. Laenge des Dateinamens |
+| `eigene_namen` | leer | Namen, die nie Lieferant sind |
+| `metadaten_xml` | aus | XML neben dem PDF |
+| `stempel_name`, `stempel_ort` | leer (= Windows-Benutzer), `automatisch` | Bezahlt-Stempel |
+| `neue_automatisch`, `abgelegte_ausblenden` | an | neue Dateien selbst erkennen; Abgelegtes aus der Liste nehmen |
+| `kopie_verlauf` | | letzte 20 Ordner fuer *Zweiter Ort* |
+| `bau_setup`, `ordner_installation`, `ordner_daten` | an | *Programm bauen* mit Setup; zuletzt gewaehlte Ordner |
+| `debug_protokoll`, `systempruefung_version` | aus | Debug-Protokoll; Systempruefung fuer diese Version schon gezeigt |
 
 ## Oberflaeche
 Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--profil NAME`, `--no-ocr`,
@@ -271,6 +401,12 @@ Desktop). Auch *Datei > Programm bauen* fragt, wohin Paket und Setup kopiert wer
 Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
+### Fensteraufteilung
+Alle Bereiche lassen sich mit der Maus an den grauen Trenngriffen (blau beim Darueberfahren) in der Groesse
+anpassen: Liste | Vorschau | rechte Seite, rechts Angaben/Positionen bearbeiten oben und Positionen unten, unten
+das Protokoll. Kein Bereich klappt dabei ganz weg; wird es eng, scrollen die Inhalte. Die Aufteilung wird
+gespeichert. *Hilfe > Fensteraufteilung zuruecksetzen* stellt die Standard-Aufteilung wieder her.
+
 ## Kurzanleitung Kommandozeile (mit eingerichtetem Profil)
     cd C:\Users\<Name>\Documents\rechnungs-sortierer
     .venv\Scripts\activate
@@ -287,6 +423,12 @@ Ohne Pfad wird der Eingangsordner des Profils verarbeitet. Mit Pfad nur dieser O
 Weitere Schalter: `--rekursiv` (Unterordner, ohne `_...`), `--no-ocr` (ohne Texterkennung),
 `--ablage PFAD` (andere Ablage nur fuer diesen Lauf, gilt fuer alle Empfaenger), `--kein-archiv`,
 `--archiv PFAD`, `--profil NAME` (anderes Profil nur fuer diesen Lauf), `--positionen`, `--ki`.
+
+Verwaltung: `--version`, `--systempruefung`, `--installieren ollama|tesseract`, `--daten-export [ZIEL]`,
+`--daten-import ZIP`, `--app-export [ZIEL] [--ohne-daten] [--mit-modellen M …]`, `--modelle [--messungen X]`
+(Modelle mit Groesse und Bewertungen), `--modelle-import ZIP`, `--modelle-laden M …` (`ollama pull`),
+`--modelle-laden-liste ki-modelle.txt`. Im fertigen Programm statt `python -m app.cli` einfach `rs` (PyInstaller)
+bzw. `rs.cmd` (Nuitka).
 
 ## Profile, Empfaenger und Adressen
 Ein Profil hat einen Eingangsordner, ein Archiv, einen Ordner fuer unbekannte Dokumente und einen oder
@@ -385,6 +527,9 @@ unterstuetzte Dateiarten, leer).
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.
+- **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
+  meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
+  Oeffnen von Ordnern usw.
 
 ## Bezahlt-Stempel
 Feld **Bezahlt** in der Maske: Datum eintippen (`2026.12.24`, `24.12.2026`, `25. Dezember 2026`), 📅 Kalender,
@@ -770,6 +915,20 @@ Beispiele mit (Few-Shot) - das wirkt sofort, ohne Neutraining. Ein-/ausschalten 
 *Trainingsdaten exportieren…* schreibt die Beispiele als JSONL im Chat-Format; damit laesst sich ausserhalb
 der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in Ollama laden.
 
+### Nur vorhandene KI-Modelle
+Ueberall, wo Modelle zur Auswahl stehen (KI fragen, KI-Modelle vergleichen, Text-/Bildmodell waehlen, Modelle
+mitnehmen), erscheinen nur Modelle, die auf diesem Rechner wirklich installiert und vollstaendig sind.
+Ausgeblendet werden Cloud-Modelle (Ollama listet sie, sie laufen aber nicht lokal) und abgebrochene Downloads
+oder Kopien (Manifest da, Dateien fehlen); der Hinweis im Fenster nennt sie mit Grund. Ein eingestelltes Modell,
+das fehlt, steht in der Auswahl als «(nicht installiert)». *Modell-Bewertungen*: Bewertungen nicht installierter
+Modelle sind ausgeblendet (Haken «nur installierte Modelle»).
+
+### KI-Zeitlimit und Kontextlaenge
+*KI > Zeitlimit pro Anfrage* (Standard 120 s, 10-3600 s): so lange wartet die App hoechstens auf eine Antwort.
+Die erste Anfrage laedt das Modell und dauert laenger; grosse Modelle (z. B. Bildmodelle) oder ein Rechner
+ohne Grafikkarte brauchen mehr. *KI > Kontextlaenge* (num_ctx, Standard 16384). Beides steht auch in
+`settings.json` (`ollama_timeout`, `ollama_kontext`).
+
 ## Bedienhinweise
 - **✕ neben jedem Feld** leert den Wert (Rueckgaengig mit Strg+Z).
 - **Dateiliste:** Doppelklick oeffnet die Datei mit dem Standardprogramm; Rechtsklick: *Datei oeffnen*,
@@ -837,8 +996,24 @@ Mit derselben `soll.csv` nacheinander verschiedene Modelle pruefen (die Einstell
 Am Ende stehen Trefferquote, Anzahl Anfragen und Dauer. Vorher `ollama pull <modell>`.
 
 ## Tests
-    python -m pytest
+    python -m pytest -q                       (alle; Oberflaeche ohne Bildschirm: QT_QPA_PLATFORM=offscreen)
+    python -m pytest -q -k stempel            (nur Tests mit "stempel" im Namen)
+
+Die Tests arbeiten nur mit synthetischen Dateien (erzeugte PDFs, nachgebautes Ollama, nachgebaute
+Netzlaufwerke) in temporaeren Ordnern (`RS_DATA_DIR`) - echte Daten werden nie beruehrt. Einige Tests pruefen
+Ablaeufe mit Threads; vor einer Weitergabe die Tests zweimal laufen lassen. Geprueft werden u. a. auch das
+Setup-Skript (`setup.iss`: Kommentare, Funktionen, `#ifdef`, BOM), die Zeilenenden der PowerShell-Installer
+(CRLF) und die Bau-Befehle. Nicht geprueft werden koennen ohne Windows: der echte Bau, Inno Setup, winget und
+die Installation - dafuer *Testen* oben. GitHub Actions fuehrt Tests und Bau unter Windows aus.
+
+Erkennung mit eigenen Dokumenten pruefen: siehe *Erkennung pruefen (Sollwerte)*.
 
 ## Datenschutz
 Echte Rechnungen (`*.pdf`), `*.csv`, `*.db`, `settings.json` und `kategorien.json` sind per `.gitignore`
 vom Repo ausgeschlossen. Vor jedem Commit `git status` pruefen.
+
+Alles laeuft lokal; Ollama wird nur ueber die eingestellte Adresse gefragt (Standard: dieser Rechner).
+Cloud-Modelle von Ollama werden nicht angeboten. **Benutzerdaten-Pakete** enthalten den ganzen Datenordner,
+also auch Zwischenspeicher mit Inhalten echter Dokumente (`cache\`, `seitencache\`, `gedreht\`, `vorschau\`,
+`anhaenge\`) und Protokolle - Pakete wie die Dokumente selbst behandeln (nicht per Mail verschicken, Stick
+nach Gebrauch loeschen).

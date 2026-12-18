@@ -6,14 +6,17 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QGridLay
 
 
 class SysCheckDialog(QDialog):
-    def __init__(self, parent, items):
+    def __init__(self, parent, items, title: str = "Systemprüfung",
+                 intro: str = "Was die App auf diesem Rechner braucht (z. B. nach der Installation auf einem neuen "
+                              "Rechner):"):
         super().__init__(parent)
-        self.setWindowTitle("Systemprüfung")
+        self.setWindowTitle(title)
         self.resize(820, 420)
         self.changed = False
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Was die App auf diesem Rechner braucht (z. B. nach der Installation auf einem neuen "
-                             "Rechner):"))
+        head = QLabel(intro)
+        head.setWordWrap(True)
+        lay.addWidget(head)
         grid = QGridLayout()
         self.buttons = {}
         for row, it in enumerate(items):

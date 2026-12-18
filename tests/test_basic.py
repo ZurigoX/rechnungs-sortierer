@@ -7201,70 +7201,13 @@ def test_missing_inbox_and_everything_never_crash(tmp_path, monkeypatch):
     w.close()
 
 
-def _pascal_problems(code: str) -> list[str]:
-    """Kleiner Pascal-Scanner fuer den [Code]-Teil von setup.iss: findet Kommentare, die zu frueh enden
-    ('{ ... {app} ... }'), offene Kommentare/Strings und begin/end, die nicht aufgehen."""
-    import re
-    probs, i, depth, line = [], 0, 0, 1
-    words = []
-    while i < len(code):
-        ch = code[i]
-        if ch == "\n":
-            line += 1
-        if code.startswith("//", i):
-            j = code.find("\n", i)
-            i = len(code) if j < 0 else j
-            continue
-        if ch == "{":
-            j = code.find("}", i)
-            if j < 0:
-                probs.append(f"Zeile {line}: Kommentar {{ ohne }}")
-                break
-            if "{" in code[i + 1:j]:
-                probs.append(f"Zeile {line}: '{{' im {{...}}-Kommentar - der Kommentar endet zu frueh")
-            line += code[i:j].count("\n")
-            i = j + 1
-            continue
-        if code.startswith("(*", i):
-            j = code.find("*)", i)
-            if j < 0:
-                probs.append(f"Zeile {line}: Kommentar (* ohne *)")
-                break
-            line += code[i:j].count("\n")
-            i = j + 2
-            continue
-        if ch == "'":
-            j = code.find("'", i + 1)
-            if j < 0 or "\n" in code[i:j]:
-                probs.append(f"Zeile {line}: String ohne Ende")
-                break
-            i = j + 1
-            continue
-        m = re.match(r"[A-Za-z_]\w*", code[i:])
-        if m:
-            w = m.group().lower()
-            if w in ("begin", "case", "try"):
-                depth += 1
-            elif w == "end":
-                depth -= 1
-                if depth < 0:
-                    probs.append(f"Zeile {line}: 'end' ohne 'begin'")
-                    depth = 0
-            words.append(w)
-            i += len(m.group())
-            continue
-        i += 1
-    if depth:
-        probs.append(f"begin/end gehen nicht auf ({depth} offen)")
-    return probs
-
-
 def test_setup_iss_pascal_code_is_well_formed():
     raw = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf"), "setup.iss braucht UTF-8 mit BOM, sonst zeigt Inno Setup Umlaute falsch"
     iss = raw.decode("utf-8-sig")
     code = iss.split("[Code]", 1)[1]
-    assert _pascal_problems(code) == []
+    from app.build_check import iss_problems, pascal_problems as _pascal_problems
+    assert _pascal_problems(code) == [] and iss_problems() == []
     # der Fehler aus 0.9.37: Konstante in einem {...}-Kommentar
     assert _pascal_problems("begin\n  { mitgeliefert ({app}\\tesseract) }\nend;")
     assert _pascal_problems("begin\n  // mitgeliefert ({app}\\tesseract)\nend;") == []
@@ -7432,3 +7375,197 @@ def test_only_really_installed_models_are_offered(tmp_path, monkeypatch):
         md.close()
     finally:
         srv.shutdown()
+
+
+def test_iss_problems_finds_typical_mistakes(tmp_path):
+    from app.build_check import iss_problems
+    good = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_bytes()
+    bad = tmp_path / "setup.iss"
+    bad.write_bytes(good.replace(b"// Ollama fehlt", b"{ Ollama fehlt ({app}) }", 1))
+    assert any("endet zu frueh" in p for p in iss_problems(bad))
+    bad.write_bytes(good[3:])                                         # ohne BOM
+    assert any("BOM" in p for p in iss_problems(bad))
+    bad.write_bytes(good.replace(b"function NeedOllama()", b"function NeedOllamaX()"))
+    assert any("NeedOllama" in p for p in iss_problems(bad))
+    bad.write_bytes(good.replace(b"#endif", b"", 1))
+    assert any("#endif" in p for p in iss_problems(bad))
+    assert iss_problems(tmp_path / "fehlt.iss")
+
+
+def test_build_check_items_and_fake_iscc(tmp_path, monkeypatch):
+    import os
+    import stat
+    from app import build_check
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    # nachgebautes ISCC: scheitert, sobald Daten mitkommen (wie ein Fehler in einem #ifdef-Zweig)
+    fake = tmp_path / "ISCC"
+    fake.write_text("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in /DDataZip=*) "
+                    "echo 'Error on line 52 in setup.iss: Column 1: Unknown identifier'; exit 2;; esac; done\n"
+                    "exit 0\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    ok, msg = build_check.iscc_test_compile(str(fake))
+    assert not ok and "line 52" in msg and "mit Daten" in msg
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    assert build_check.iscc_test_compile(str(fake))[0]
+    items = build_check.check(iscc=False)
+    names = {i.name for i in items}
+    assert {"Windows", "Python", "Pakete (requirements.txt)", "Setup-Skript (setup.iss)", "Bau-Dateien (packaging\\)",
+            "Inno Setup 6 (für die Setup.exe)"} <= names
+    assert next(i for i in items if i.name == "Setup-Skript (setup.iss)").ok
+    assert "FEHLT" in build_check.text(items) or "OK" in build_check.text(items)
+    # Inno Setup fehlt -> Installieren-Knopf (winget JRSoftware.InnoSetup)
+    monkeypatch.setattr("app.buildtools.find_iscc", lambda: None)
+    inno = next(i for i in build_check.check(iscc=False) if i.name.startswith("Inno"))
+    assert not inno.ok and inno.install == "innosetup"
+    from app import system_check
+    calls = []
+    assert system_check.install("innosetup", runner=lambda cmd: calls.append(cmd) or 0, log=lambda m: None)
+    assert "JRSoftware.InnoSetup" in calls[0]
+
+
+def test_bauen_pruefen_command(monkeypatch, tmp_path, capsys):
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.buildtools.find_iscc", lambda: None)
+    code = bauen.main(["pruefen", "--ohne-iscc"])
+    out = capsys.readouterr().out
+    assert "Setup-Skript (setup.iss)" in out and "Inno Setup" in out
+    assert code in (0, 1)
+
+
+def test_gui_build_requirements_and_broken_iss_stops_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.gui import syscheck_dialog
+    shown = []
+    monkeypatch.setattr(syscheck_dialog.SysCheckDialog, "exec", lambda self: shown.append(self.windowTitle()) or 0)
+    w = MainWindow(use_ocr=False)
+    items = w.check_build_requirements(iscc=False)
+    assert items and shown == ["Programm bauen – Voraussetzungen"]
+    assert "Voraussetzungen fürs Bauen" in w.log.toPlainText()
+    warned = []
+    monkeypatch.setattr(w, "warn", lambda t, m: warned.append(m))
+    monkeypatch.setattr("app.build_check.iss_problems", lambda path=None: ["Zeile 140: Kommentar endet zu frueh"])
+    w.act_build_setup.setChecked(True)
+    assert w.build_program("pyinstaller", ask=False) is False
+    assert warned and "Zeile 140" in warned[0] and w.build_proc is None
+    w.close()
+
+
+def _menu_paths(w):
+    out = []
+
+    def walk(menu, path):
+        for a in menu.actions():
+            t = a.text().replace("&", "")
+            if a.menu():
+                walk(a.menu(), path + [t])
+            elif t:
+                out.append(" › ".join(path + [t]))
+    for a in w.menuBar().actions():
+        walk(a.menu(), [a.text().replace("&", "")])
+    return out
+
+
+def test_handbook_complete_links_and_menus(tmp_path, monkeypatch):
+    """Handbuch: vorhanden, Inhaltsverzeichnis-Links fuehren zu Ueberschriften, genannte Menues gibt es."""
+    import re
+    from app.gui.handbook import handbook_path, headings
+    md = handbook_path().read_text(encoding="utf-8")
+    anchors = headings(md)
+    links = re.findall(r"\]\(#([^)]+)\)", md)
+    assert len(links) >= 28 and [l for l in links if l not in anchors] == []
+    for chap in ("Teil 1 – Benutzer", "Teil 2 – Administratoren", "Tastenkürzel", "Fehlersuche",
+                 "Profile und Empfänger", "KI einrichten (Ollama)", "Programm bauen und weitergeben"):
+        assert chap in md
+    assert "jjjj.mm.tt" in md
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    app = _qt()
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    paths = [re.sub(r"[…\s]+", " ", p).strip().lower() for p in _menu_paths(w)]
+    in_dialogs = {"Hilfe › Systemprüfung › Installieren", "Listen › Lieferanten › Unterordner nach"}
+    refs = set(re.findall(r"\*\*?((?:Datei|Listen|KI|Hilfe) › [^*]+?)\*\*?", md)) - in_dialogs
+    assert refs
+    missing = [r for r in refs if not any(re.sub(r"[…\s]+", " ", r).strip().lower() in p for p in paths)]
+    assert missing == []
+    assert w.act_handbook.shortcut().toString() == "F1"
+    w.close()
+
+
+def test_readme_links_and_documented_options():
+    """README: Inhaltsverzeichnis-Links stimmen; alle Schalter der Kommandozeile und alle Einstellungen sind
+    beschrieben."""
+    import re
+    from app.gui.handbook import headings
+    root = Path(__file__).parent.parent
+    md = (root / "README.md").read_text(encoding="utf-8")
+    anchors = headings(md)
+    assert [l for l in re.findall(r"\]\(#([^)]+)\)", md) if l not in anchors] == []
+    assert "app/docs/Handbuch.md" in md
+    cli = (root / "app" / "cli.py").read_text(encoding="utf-8")
+    flags = set(re.findall(r'add_argument\(\s*"(--[\w-]+)"', cli))
+    assert [f for f in sorted(flags) if f not in md] == []
+    st = (root / "app" / "settings.py").read_text(encoding="utf-8")
+    fields = re.findall(r"^    (\w+): [\w\[\], |]+ = ", st, re.M)
+    assert [f for f in fields if f"`{f}`" not in md] == []
+    for needed in ("Voraussetzungen", "bauen.py pruefen", "Testen", "Fehler beheben", "Inno Setup",
+                   "Windows-Sandbox", "/LOG="):
+        assert needed in md
+
+
+def test_handbook_dialog_navigation_and_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    app = _qt()
+    from PySide6.QtCore import QUrl
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    w.resize(1200, 800)
+    dlg = w.show_handbook()
+    assert dlg.isVisible() and w.show_handbook() is dlg         # F1 nochmals: dasselbe Fenster
+    app.processEvents()
+    assert "Teil 2 – Administratoren" in dlg.view.toPlainText()
+    # jede Ueberschrift wird angezeigt (ein '<Wort>' im Text verschluckte frueher den Rest des Handbuchs)
+    doc, shown, b = dlg.view.document(), [], None
+    b = doc.begin()
+    while b.isValid():
+        if b.blockFormat().headingLevel():
+            shown.append(b.text())
+        b = b.next()
+    assert shown == list(dlg.anchors.values())
+    from app.gui.handbook import markdown_safe
+    assert markdown_safe("a <Lieferant> `x <y>`") == "a &lt;Lieferant> `x <y>`"
+    bar = dlg.view.verticalScrollBar()
+    bar.setValue(0)
+    dlg.follow(QUrl("#26-fehlersuche"))
+    app.processEvents()
+    assert bar.value() > 0 and dlg.view.textCursor().selectedText() == "26. Fehlersuche"
+    dlg.search.setText("haenger.log")
+    assert dlg.find_next() and dlg.view.textCursor().selectedText() == "haenger.log"
+    dlg.search.setText("gibt es sicher nicht xyz")
+    assert not dlg.find_next() and dlg.hint.text() == "nicht gefunden"
+    from app.gui.handbook import HandbookDialog
+    missing = HandbookDialog(None, tmp_path / "fehlt.md")       # fehlende Datei: Hinweis statt Absturz
+    assert "nicht gefunden" in missing.view.toPlainText()
+    dlg.close()
+    w.close()
+
+
+def test_handbook_goes_with_every_export(tmp_path, monkeypatch):
+    import zipfile
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    root = Path(__file__).parent.parent
+    assert '"app" / "docs"' in (root / "packaging" / "rechnungs_sortierer.spec").read_text(encoding="utf-8")
+    assert "--include-data-dir=app/docs=app/docs" in (root / "packaging" / "bauen.py").read_text(encoding="utf-8")
+    from app import bundle
+    pkg = bundle.build(tmp_path / "paket.zip", with_data=False)            # Python-Version (Ganze App exportieren)
+    names = zipfile.ZipFile(pkg).namelist()
+    assert any(n.endswith("programm/app/docs/Handbuch.md") for n in names)
+    prog = tmp_path / "prog"                                               # fertiges Programm (PyInstaller-Ordner)
+    (prog / "_internal" / "app" / "docs").mkdir(parents=True)
+    (prog / "_internal" / "app" / "docs" / "Handbuch.md").write_text("# H", encoding="utf-8")
+    (prog / "Rechnungs-Sortierer.exe").write_bytes(b"MZ")
+    frozen = bundle.build_frozen(tmp_path / "fertig.zip", with_data=False, program=prog)
+    assert any(n.endswith("_internal/app/docs/Handbuch.md") for n in zipfile.ZipFile(frozen).namelist())
+    assert "Hilfe > Handbuch" in zipfile.ZipFile(frozen).read(
+        next(n for n in zipfile.ZipFile(frozen).namelist() if n.endswith("LIESMICH.txt"))).decode("utf-8-sig")

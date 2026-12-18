@@ -2,6 +2,7 @@
 
     python packaging/bauen.py pyinstaller [--setup] [--ohne-tesseract]
     python packaging/bauen.py nuitka      [--setup] [--ohne-tesseract]
+    python packaging/bauen.py pruefen     [--ohne-iscc]   (nur Voraussetzungen pruefen, nichts bauen)
 
 Unter Windows ausfuehren (in der .venv des Projekts). Ergebnis in dist/:
     Rechnungs-Sortierer-<variante>/                Programmordner (Rechnungs-Sortierer.exe ...)
@@ -176,6 +177,7 @@ def build_nuitka() -> Path:
            "--include-data-files=app/recognition/standard_kategorien.json=app/recognition/standard_kategorien.json",
            "--include-data-dir=app/installer=app/installer",
            "--include-data-dir=app/gui/assets=app/gui/assets",
+           "--include-data-dir=app/docs=app/docs",
            "--include-data-files=app/db/schema.sql=app/db/schema.sql",
            "--include-data-files=README.md=README.md",
            "--nofollow-import-to=pytest,tkinter,IPython,matplotlib,numpy,pandas,scipy,pymupdf.layout",
@@ -297,6 +299,11 @@ def smoke_test(out: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "pruefen":               # nur Voraussetzungen pruefen (inkl. Probe-Uebersetzung setup.iss)
+        sys.path.insert(0, str(ROOT))
+        from app.build_check import main as check_main
+        return check_main(argv[1:])
     ap = argparse.ArgumentParser(description="Fertiges Programm bauen (ohne Python auf dem Zielrechner)")
     ap.add_argument("variante", choices=["pyinstaller", "nuitka"])
     ap.add_argument("--setup", action="store_true", help="zusaetzlich Setup.exe mit Inno Setup")
@@ -308,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="mit --modelle: nicht mitnehmen, sondern auf dem neuen Rechner aus dem Internet laden")
     args = ap.parse_args(argv)
     DIST.mkdir(exist_ok=True)
+    sys.path.insert(0, str(ROOT))
+    from app.build_check import iss_problems
+    if args.setup and (probs := iss_problems()):    # Fehler im Setup-Skript gleich melden, nicht nach dem Bauen
+        raise SystemExit("FEHLER: setup.iss: " + "; ".join(probs))
     files = None if args.modelle_internet else args.modelle      # Modell-Dateien mitnehmen
     pull = args.modelle if args.modelle_internet else None       # oder nur die Liste (ollama pull)
     ziel = Path(args.ziel) if args.ziel else None

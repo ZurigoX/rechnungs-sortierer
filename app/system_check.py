@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 OLLAMA_SETUP_URL = "https://ollama.com/download/OllamaSetup.exe"
-WINGET_IDS = {"ollama": "Ollama.Ollama", "tesseract": "UB-Mannheim.TesseractOCR"}
+WINGET_IDS = {"ollama": "Ollama.Ollama", "tesseract": "UB-Mannheim.TesseractOCR",
+              "innosetup": "JRSoftware.InnoSetup"}       # Inno Setup: nur zum Bauen der Setup.exe
 
 
 @dataclass

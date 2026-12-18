@@ -57,6 +57,7 @@ AUF DEM NEUEN RECHNER
         python -m app.cli --profil NAME --empfaenger "Vorname Name" ablage="D:\\Ablage"
         python -m app.cli --profil NAME --einstellen eingang="D:\\Scans"
 
+Handbuch:           in der App Hilfe > Handbuch (F1)
 Installiert nach:   %LOCALAPPDATA%\\Programs\\Rechnungs-Sortierer
 Benutzerdaten:      %APPDATA%\\rechnungs-sortierer
 Start:              Desktop-Symbol "Rechnungs-Sortierer"
@@ -87,6 +88,7 @@ AUF DEM NEUEN RECHNER
   4. Liegt ein Ordner "ki-modelle" im Paket, werden die KI-Modelle eingespielt (Ollama selbst muss
      installiert sein bzw. werden: https://ollama.com/download).
 
+Handbuch:           in der App Hilfe > Handbuch (F1)
 Installiert nach:   %LOCALAPPDATA%\\Programs\\Rechnungs-Sortierer
 Benutzerdaten:      %APPDATA%\\rechnungs-sortierer
 Start:              Desktop-Symbol "Rechnungs-Sortierer"

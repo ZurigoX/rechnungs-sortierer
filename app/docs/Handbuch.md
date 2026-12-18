@@ -1,0 +1,385 @@
+# Rechnungs-Sortierer – Handbuch
+
+Für Benutzerinnen und Benutzer (Teil 1) und für Administratoren, die die App einrichten, weitergeben und
+betreuen (Teil 2). In der App: **Hilfe › Handbuch** (F1). Technische Einzelheiten stehen im `README.md`
+des Programms.
+
+**Teil 1 – Benutzer**
+1. [Was die App macht](#1-was-die-app-macht)
+2. [Das Fenster](#2-das-fenster)
+3. [Der tägliche Ablauf](#3-der-tägliche-ablauf)
+4. [Die Felder](#4-die-felder)
+5. [Werte korrigieren](#5-werte-korrigieren)
+6. [Dokumente zusammenführen, trennen, sortieren, löschen](#6-dokumente-zusammenführen-trennen-sortieren-löschen)
+7. [Ablegen, Archiv und Rückgängig](#7-ablegen-archiv-und-rückgängig)
+8. [Bezahlt-Stempel](#8-bezahlt-stempel)
+9. [Steuerunterlagen und zweiter Ort](#9-steuerunterlagen-und-zweiter-ort)
+10. [Positionen (Rechnungszeilen)](#10-positionen-rechnungszeilen)
+11. [Die App lernt mit](#11-die-app-lernt-mit)
+12. [KI fragen](#12-ki-fragen)
+13. [Mails, Office-Dateien und Fotos](#13-mails-office-dateien-und-fotos)
+14. [Tastenkürzel](#14-tastenkürzel)
+15. [Häufige Fragen](#15-häufige-fragen)
+
+**Teil 2 – Administratoren**
+16. [Voraussetzungen und Installation](#16-voraussetzungen-und-installation)
+17. [Erster Start und Systemprüfung](#17-erster-start-und-systemprüfung)
+18. [Profile und Empfänger](#18-profile-und-empfänger)
+19. [Ordner und Dateinamen](#19-ordner-und-dateinamen)
+20. [Listen und Gelerntes pflegen](#20-listen-und-gelerntes-pflegen)
+21. [KI einrichten (Ollama)](#21-ki-einrichten-ollama)
+22. [Netzlaufwerke](#22-netzlaufwerke)
+23. [Daten sichern und auf einen anderen Rechner umziehen](#23-daten-sichern-und-auf-einen-anderen-rechner-umziehen)
+24. [Neue Version installieren](#24-neue-version-installieren)
+25. [Programm bauen und weitergeben](#25-programm-bauen-und-weitergeben)
+26. [Fehlersuche](#26-fehlersuche)
+27. [Datenordner, Einstellungen, Kommandozeile](#27-datenordner-einstellungen-kommandozeile)
+28. [Datenschutz](#28-datenschutz)
+
+---
+
+# Teil 1 – Benutzer
+
+## 1. Was die App macht
+Gescannte und heruntergeladene Rechnungen, Mahnungen, Verträge, Kontoauszüge usw. landen in einem
+**Eingangsordner**. Die App
+
+- liest jedes Dokument (auch Scans, per Texterkennung) und trennt Stapel-Scans in einzelne Dokumente,
+- erkennt Empfänger, Dokumenttyp, Lieferant, Leistung, Nummer, Datum, Betrag usw.,
+- schlägt Ordner und Dateinamen in Ihrer bestehenden Ablage vor,
+- legt die Dokumente nach Ihrer Prüfung dort ab und verschiebt die Originale ins Archiv.
+
+Alles läuft auf Ihrem Rechner; nichts geht ins Internet. Jeder Schritt lässt sich rückgängig machen.
+
+## 2. Das Fenster
+
+| Bereich | Inhalt |
+|---|---|
+| **Werkzeugleiste** (oben) | Profil, *Ordner wählen…*, *Erkennen*, *Abgehakte ablegen*, *Rückgängig*, *Neue Dateien erkennen* mit Haken *automatisch*, *XML neben PDF speichern*, *Abgelegte ausblenden* |
+| **Liste** (links) | alle erkannten Dokumente; **gelb** = bitte prüfen; Dokumente aus derselben Datei haben dieselbe Hintergrundfarbe; Haken = geprüft |
+| **Vorschau** (Mitte) | alle Dokumente als ein Seitenstreifen; Mausrad blättert, Strg+Mausrad zoomt; vor jedem Dokument ein farbiger Balken |
+| **Rechte Seite** | Reiter *Angaben* (die Felder, darunter *Ablage* mit dem Zielpfad) und *Positionen bearbeiten*; unten immer die Positionen des Dokuments |
+| **Protokoll** (unten) | jede Aktion mit Uhrzeit, Warnungen (⚠) und Hinweise (ℹ) |
+
+**Größe anpassen:** Zwischen den Bereichen liegen graue Trenngriffe (blau, wenn die Maus darüber ist). Ziehen
+ändert die Größe; kein Bereich verschwindet ganz. Die Aufteilung wird gespeichert. **Hilfe › Fensteraufteilung
+zurücksetzen** stellt die Standard-Aufteilung wieder her.
+
+Fährt man mit der Maus über ein Feld oder einen Knopf, erklärt ein Hinweis, wozu er dient.
+
+## 3. Der tägliche Ablauf
+1. **Scannen** bzw. PDFs in den Eingangsordner legen. Ist *automatisch* angehakt, erscheinen neue Dateien von
+   selbst in der Liste (sonst *Neue Dateien erkennen*). Beim Start liest die App den Eingang selbst.
+2. **Dokument prüfen:** links ein Dokument wählen, in der Vorschau ansehen, rechts die Felder kontrollieren.
+   Gelbe Felder sind unsicher. Unter *Ablage* steht, wohin das Dokument kommt.
+3. **Korrigieren**, wo nötig (Kapitel 5).
+4. **✓ Geprüft – nächstes** (Strg+Enter) hakt ab und springt zum nächsten Dokument. Dabei lernt die App Ihre
+   Korrekturen (Kapitel 11).
+5. **Abgehakte ablegen:** alle abgehakten Dokumente werden abgelegt, die Originale archiviert. Abgelegte
+   Dokumente verschwinden aus der Liste (*Abgelegte ausblenden*).
+6. Beim **Schliessen** fragt die App, falls abgehakte Dokumente noch nicht abgelegt sind: *Ja* = jetzt ablegen,
+   *Nein* = für das nächste Mal in der Liste lassen, *Abbrechen* = nicht schliessen.
+
+Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie sofort wieder da.
+
+## 4. Die Felder
+
+| Feld | Bedeutung |
+|---|---|
+| **Empfänger** | wem das Dokument gehört – bestimmt die Ablage. Passt er zu keinem Empfänger des Profils, geht das Dokument in den Unbekannt-Ordner (⚠-Hinweis unter *Ablage*). |
+| **Typ** | Rechnung, Mahnung, Gutschrift, Vertrag, Police, Kontoauszug … |
+| **Lieferant** | Absender; entspricht dem Ordner in der Ablage. Ein neuer Name ergibt einen neuen Ordner. |
+| **Leistungsart** | Gruppe, z. B. *Internet & TV*, *Gesundheit*, *Auto* |
+| **Leistung** | genauer, z. B. *Halbtax-Abo*, *Internet + Festnetz* (Auswahl passend zur Leistungsart) |
+| **Zusatz** | freier Text für den Dateinamen, z. B. «Knie MRI»; ersetzt im Dateinamen die Leistung |
+| **Nummer**, **Datum**, **Leistungsdatum**, **Betrag**, **Währung** | Datum immer als `jjjj.mm.tt` |
+| **Steuer** | Haken: zusätzlich eine Kopie in den Steuerordner (Kapitel 9) |
+| **Zweiter Ort** | zusätzliche Kopie in einen weiteren Ordner (Kapitel 9) |
+| **Bezahlt** | Datum für den Bezahlt-Stempel (Kapitel 8) |
+| **Ablage** | Ergebnis: Ordner und Dateiname; 📂 öffnet den Zielordner |
+
+## 5. Werte korrigieren
+- **Eintippen** – rechts im Feld oder direkt in der Liste (Doppelklick oder F2). Übernommen wird beim Verlassen
+  des Feldes oder wenn Sie weitergehen; der Zielpfad unter *Ablage* ändert sich sofort.
+- **Aus dem PDF holen** – Knopf *PDF* neben dem Feld, dann in der Vorschau einen Rahmen um den Wert ziehen.
+  Datum und Betrag werden dabei richtig umgeformt (`25. Dezember 2026` → `2026.12.25`). Esc bricht ab.
+- **✕** neben dem Feld leert es.
+- **Warum?** (Strg+I) zeigt je Feld, woher der Wert kommt und wie sicher er ist; dort lassen sich Regeln ändern.
+- **Neu erkennen** liest das aktuelle Dokument nochmals. *Erkennen* in der Werkzeugleiste fragt, ob nur das
+  aktuelle Dokument oder alle neu gelesen werden sollen (alle: Korrekturen gehen verloren).
+- **Rückgängig** (Strg+Z) nimmt jeden Schritt zurück, auch mehrere hintereinander.
+
+## 6. Dokumente zusammenführen, trennen, sortieren, löschen
+- **⤒ Zusammenführen:** hängt das Dokument an das vorherige – auch aus einer anderen Scan-Datei. Gut, wenn ein
+  Blatt in einem zweiten Scan gelandet ist.
+- **✂ Ab hier trennen:** ab der angezeigten Seite beginnt ein neues Dokument.
+- **Reihenfolge:** Strg+↑/↓ verschiebt ein Dokument, Strg+Umschalt+↑/↓ eine ganze Datei.
+- **Löschen:** Rechtsklick › *Dokument löschen…* oder Taste Entf (in der Liste). Gelöschtes kommt in den
+  Papierkorb, auf Netzlaufwerken in den Ordner `_Geloescht\jjjj.mm.tt`. Strg+Z holt es zurück.
+- Rechtsklick in der Liste bietet ausserdem: *Datei öffnen*, *Im Ordner zeigen*, *Pfad kopieren*,
+  *Zielordner öffnen*, *Bezahlt-Stempel…*.
+
+## 7. Ablegen, Archiv und Rückgängig
+- Beim Ablegen werden fehlende Ordner angelegt; vorhandene Dateien werden **nie überschrieben**.
+- Das Original kommt ins Archiv, sobald alle Dokumente seiner Datei abgelegt sind.
+- Abgelegte Scans sind durchsuchbar (unsichtbare Textebene).
+- Bereits abgelegte Dokumente (gleicher Inhalt) werden als «Duplikat» nicht nochmals abgelegt.
+- **Rückgängig** nach dem Ablegen löscht die abgelegten Dateien (samt Kopien) und holt die Originale aus dem
+  Archiv zurück. Eine Datei, die seither verändert wurde, bleibt.
+- Abgelegte Dokumente sind gesperrt. Ändern: Rückgängig, korrigieren, erneut ablegen.
+
+## 8. Bezahlt-Stempel
+Im Feld **Bezahlt** ein Datum eintragen (`2026.12.24`, `24.12.2026`, `25. Dezember 2026`), über 📅 wählen,
+*Heute* drücken oder mit *PDF* aus dem Dokument holen. Steht im Dokument «dankend erhalten am …», schlägt die
+App das Datum vor. Beim Ablegen kommt auf Seite 1 ein roter Stempel «Bezahlt: jjjj.mm.tt» mit Ihrem Namen.
+
+Der Stempel sucht sich eine freie Stelle. Unter *Ort* lässt sich eine Ecke wählen oder mit *PDF* eine Stelle
+markieren. Bereits abgelegte PDFs: Rechtsklick › *Bezahlt-Stempel…* (auch entfernen). Der Stempel ist eine
+Anmerkung, die Seite selbst bleibt unverändert.
+
+## 9. Steuerunterlagen und zweiter Ort
+- **Steuer:** Haken setzen (bei Steuerausweisen, Zinsausweisen, Spendenbestätigungen setzt die App ihn selbst).
+  Das Dokument wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert, z. B. `…\2026\`.
+- **Zweiter Ort:** einen der letzten 20 Ordner wählen oder *Ordner wählen…*; ✕ = keine Kopie. Geht zusammen
+  mit dem Steuer-Haken.
+- Rückgängig entfernt auch diese Kopien.
+
+## 10. Positionen (Rechnungszeilen)
+Unten rechts stehen die Positionen des Dokuments. *Kopieren* legt sie in die Zwischenablage (in Excel mit
+Strg+V einfügen). Passt die Tabelle nicht: *Bearbeiten…* bzw. Reiter *Positionen bearbeiten* – Bereich
+aufziehen, rote Spaltenlinien in der Vorschau verschieben (Doppelklick = neue Linie), Spalten eine Rolle geben
+(Menge, Betrag …). *Für «Lieferant» merken* verwendet die Aufteilung künftig automatisch.
+
+## 11. Die App lernt mit
+- **Beim Abhaken** (✓ Geprüft) merkt sich die App Ihre Korrekturen für diesen Lieferanten: andere
+  Schreibweisen, wenn/dann-Regeln, wo Nummer, Datum und Betrag stehen, das Logo. Strg+Z nimmt auch das Gelernte
+  zurück. Abschaltbar unter *KI › Beim Abhaken (Geprüft) lernen*.
+- **Korrekturen lernen** (Knopf) lernt sofort, ohne abzuhaken.
+- Lernt die App etwas Falsches: *Listen › Gelernte Regeln* (einzeln löschen) oder *Listen › Gelerntes
+  zurücksetzen…* für einen Lieferanten.
+
+## 12. KI fragen
+Wenn ein Administrator Ollama eingerichtet hat (Kapitel 21): **KI fragen** (Strg+K) schickt das Dokument an
+eines oder mehrere Modelle. In der Tabelle je Feld den gewünschten Vorschlag anklicken (✔), *Aktuell* =
+behalten, dann *Übernehmen*. Grün = gleich wie jetzt, rot = anders. Angeboten werden nur Modelle, die auf
+diesem Rechner installiert sind. Die KI ist langsamer als die normale Erkennung (Sekunden bis Minuten).
+
+## 13. Mails, Office-Dateien und Fotos
+Ausser PDFs werden auch `.eml`/`.msg` (jeder Anhang einzeln), Word/Excel/PowerPoint, Textdateien und Fotos
+erkannt und abgelegt. Abgelegt wird das Original unter dem neuen Namen. Zusammenführen und Trennen geht nur
+bei PDFs.
+
+## 14. Tastenkürzel
+
+| Taste | Wirkung |
+|---|---|
+| Strg+Enter | Geprüft – nächstes |
+| Strg+Z | Rückgängig |
+| Strg+K | KI fragen |
+| Strg+I | Warum? – Erkennung erklären |
+| F2 / Doppelklick | Wert in der Liste ändern |
+| Entf | Dokument löschen (in der Liste) |
+| Strg+↑ / Strg+↓ | Dokument nach oben/unten |
+| Strg+Umschalt+↑ / ↓ | ganze Datei nach oben/unten |
+| Strg+Umschalt+C | Pfad kopieren |
+| Strg+Umschalt+P | Profile verwalten |
+| Bild↑ / Bild↓ | Seite zurück/weiter |
+| Strg+Mausrad | Vorschau zoomen |
+| Esc | Markieren im PDF abbrechen |
+| F1 | dieses Handbuch |
+
+## 15. Häufige Fragen
+**Ein neuer Scan erscheint nicht.** Wird er noch geschrieben, wartet die App, bis die Datei fertig ist.
+*Neue Dateien erkennen* sucht sofort. Im Protokoll steht, was mit der Datei ist.
+
+**Das Dokument soll in «Unbekannt».** Der Empfänger oder der Lieferant wurde nicht erkannt. Feld korrigieren –
+der Pfad ändert sich sofort. Der ⚠-Hinweis unter *Ablage* nennt den Grund.
+
+**Der Pfad ändert sich nicht.** Das Feld verlassen (Enter oder Tab). Bleibt er gleich, bestimmt das Feld den
+Pfad nicht (siehe Vorlage des Profils).
+
+**Ich habe falsch abgelegt.** Strg+Z (auch mehrmals). Ist die App schon geschlossen: Administrator, Kapitel 26.
+
+**Eine Meldung sagt, ein Ordner sei nicht erreichbar.** Netzlaufwerk verbinden (z. B. N:) und nochmals. Die App
+stürzt deswegen nicht ab.
+
+**Die Erkennung ist bei einem Lieferanten immer falsch.** Einmal korrigieren und abhaken – beim nächsten
+Dokument dieses Lieferanten stimmt es meist. Sonst *Warum?* ansehen oder den Administrator fragen.
+
+---
+
+# Teil 2 – Administratoren
+
+## 16. Voraussetzungen und Installation
+**Zielrechner:** Windows 10 oder 11 (64 Bit), etwa 1 GB frei, keine Administratorrechte nötig. Für KI zusätzlich
+Ollama und genug Arbeitsspeicher (für 7–9b-Modelle ab 16 GB RAM empfohlen; eine Grafikkarte beschleunigt).
+Für automatische Installationen: `winget` (*App-Installer*, bei Windows 11 dabei) und Internet.
+
+**Installation – drei Möglichkeiten:**
+
+| Paket | So installieren |
+|---|---|
+| `Rechnungs-Sortierer-Setup_<Version>_….exe` | Doppelklick. Mit `_mit-Daten` im Namen werden Einstellungen und Gelerntes gleich übernommen. Liegt `rechnungs-sortierer-modelle_….zip` daneben, werden die KI-Modelle eingespielt. Am Schluss bietet das Setup an, Ollama und Tesseract zu installieren, wenn sie fehlen. |
+| ZIP mit `Installieren.bat` (fertiges Programm) | entpacken, `Installieren.bat` doppelklicken; ohne Internet |
+| ZIP mit `Installieren.bat` (Python-Version) | entpacken, `Installieren.bat`; braucht Internet (installiert Python 3.13, Pakete, Tesseract) |
+
+Meldet Windows «Der Computer wurde durch Windows geschützt»: *Weitere Informationen › Trotzdem ausführen*.
+
+Installiert wird nach `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`, die Daten liegen in
+`%APPDATA%\rechnungs-sortierer`. Deinstallieren: *Einstellungen › Apps › Rechnungs-Sortierer*. Die Daten
+bleiben dabei erhalten (die Deinstallation der ZIP-Version fragt, ob sie mit gelöscht werden sollen).
+
+## 17. Erster Start und Systemprüfung
+Beim ersten Start einer neuen Version prüft die App selbst, ob alles da ist, und zeigt die **Systemprüfung**,
+wenn etwas Wichtiges fehlt. Jederzeit: **Hilfe › Systemprüfung**.
+
+| Punkt | Bedeutung | Wenn ✘ |
+|---|---|---|
+| Texterkennung (Tesseract) | nötig für Scans; Sprachen Deutsch und Englisch | *Installieren* |
+| Lage-Erkennung (osd) | dreht quer eingescannte Seiten | Tesseract neu installieren (bei UB-Mannheim dabei) |
+| KI (Ollama) | nur für KI-Funktionen | *Installieren*; installiert, aber nicht gestartet: Ollama aus dem Startmenü starten |
+| KI-Modelle | eingestellte Modelle vorhanden? | Modelle importieren oder `ollama pull <name>` |
+| Ordner des Profils | Eingang, Ablagen, Unbekannt, Archiv, Steuerordner | Laufwerk verbinden oder Pfade in *Profile verwalten* ändern |
+
+Ohne laufendes Ollama sieht die App keine KI-Modelle, auch wenn die Dateien da sind.
+
+## 18. Profile und Empfänger
+**Datei › Profile verwalten…** (Strg+Umschalt+P). Ein **Profil** ist z. B. «Familie» oder «Firma» und hat:
+
+- **Eingang** (wo die Scans landen), **Archiv** (wohin die Originale kommen), **Unbekannt** (Dokumente ohne
+  erkannten Empfänger oder Lieferanten), **Steuerordner** mit Unterordner-Vorlage (Standard `{Steuerjahr}`),
+- **Dateinamen** (Reiter): Standardvorlage des Profils und abweichende Vorlagen je Dokumenttyp,
+- einen oder mehrere **Empfänger** mit: Name, **Ablage** (Wurzel der Lieferanten-Ordner), eigenem
+  Unbekannt-Ordner, weiteren Schreibweisen und Adressen (je Zeile eine, z. B. frühere Wohnorte).
+
+Der Empfänger wird am Namen auf Seite 1 erkannt (tolerant: ohne Umlaut, umgekehrt, mit Zweitnamen); bei
+gleichem Namen entscheidet die Adresse. Der erste Empfänger (Reihenfolge mit ▲▼) gilt, wenn keiner erkannt
+wird – nur bei einem Empfänger im Profil. Fehlende Ordner kann die App beim Speichern anlegen.
+*Beim Start öffnen* (★) bestimmt das Startprofil. Name im Bezahlt-Stempel je Profil:
+`rs --profil NAME --einstellen stempel_name="Vorname"`.
+
+## 19. Ordner und Dateinamen
+Ordner: `<Ablage des Empfängers>\<Lieferant>\[Unterordner]\<Dateiname>`. Bestehende Ordner werden erkannt,
+auch wenn sie leicht anders heissen («Rechnungen» für Typ «Rechnung»).
+
+Dateinamen-Vorlagen (Standard kurz): `{Nummer}_{Datum}_{Zusatz|Leistung}_{Leistungsdatum}`. Platzhalter:
+`{Lieferant} {Typ} {Nummer} {Datum} {Leistung} {Leistungsart} {Inhalt} {Zusatz} {Leistungsdatum} {Jahr}
+{Monat} {Betrag} {Waehrung} {Empfaenger}`. `{A|B}` = A, wenn leer B. Leere Felder fallen samt Trennzeichen weg.
+
+**Unterordner je Lieferant:** *Listen › Lieferanten › Unterordner nach* (z. B. nach Leistung oder Jahr).
+Typ-Unterordner (`Rechnungen`, `Verträge`) entstehen automatisch nur, wenn der Lieferanten-Ordner schon so
+aufgebaut ist.
+
+## 20. Listen und Gelerntes pflegen
+Menü **Listen**:
+- *Lieferanten*: weitere Namen und Webadressen je Ordner, Umbenennen (alte Namen ziehen mit), Unterordner.
+  Ordner in der Ablage werden nie umbenannt oder gelöscht.
+- *Dokumenttypen* und *Leistungsarten und Leistungen*: Stichwörter (stark/schwach/gegen) und Vorrang.
+- *Steuerunterlagen (Marker)*: Texte, an denen Steuerdokumente erkannt werden.
+- *Gelernte Regeln*: alles, was die App gelernt hat – ansehen, ändern, löschen.
+- *Gelerntes zurücksetzen…*: alles oder nur für einen Lieferanten. Vorher wird eine Sicherung angelegt
+  (*Sicherung zurückspielen…*). Empfehlung: gezielt den Lieferanten zurücksetzen, der falsch lernt.
+
+Nach dem Speichern einer Liste bietet die App an, offene Dokumente neu zu erkennen.
+
+## 21. KI einrichten (Ollama)
+1. Ollama installieren (*Hilfe › Systemprüfung › Installieren* oder https://ollama.com).
+2. Modell laden, z. B. in der Eingabeaufforderung `ollama pull qwen2.5vl:7b` – oder Modelle aus einem Export
+   einspielen (*Datei › KI-Modelle importieren…*).
+3. Menü **KI**: *Textmodell* und *Bildmodell* wählen, *Verbindung testen*, Modus wählen:
+   *Aus* / *Nur wenn unsicher* / *Bei jedem Dokument*.
+4. **Zeitlimit pro Anfrage** (Standard 120 s) und **Kontextlänge** (Standard 16384) im Menü *KI*. Auf
+   langsamen Rechnern oder mit grossen Bildmodellen das Zeitlimit erhöhen; reicht der Grafikspeicher nicht, die
+   Kontextlänge auf 8192 senken.
+
+**Welches Modell?** *KI › KI-Modelle vergleichen…*: mehrere Modelle am selben, vorher korrigierten Dokument
+fragen, Note geben, *Bewertung speichern*. *KI › Modell-Bewertungen…* zeigt je Modell den Durchschnitt über die
+letzten X Bewertungen. Cloud-Modelle und unvollständig geladene Modelle werden nicht angeboten.
+
+## 22. Netzlaufwerke
+Eingang und Ablage dürfen auf einem Netzlaufwerk liegen (`N:\`, `\\server\…`). Die App kopiert Dateien zum
+Lesen kurz lokal, prüft den Eingang dort alle 60 s statt ihn zu überwachen und wartet, bis ein Scan fertig
+geschrieben ist. Ist das Laufwerk nicht verbunden, meldet die App den Ordner, statt abzustürzen. Gelöschte
+Dateien kommen dort in `_Geloescht\jjjj.mm.tt` (Netzlaufwerke haben keinen Papierkorb).
+
+## 23. Daten sichern und auf einen anderen Rechner umziehen
+- **Datei › Nur Benutzerdaten exportieren…** schreibt `rechnungs-sortierer-daten_jjjj-mm-tt.zip`: Einstellungen,
+  Profile, Listen, Gelerntes, Vorlagen, Protokolle, KI-Beispiele und -Bewertungen. Wenn Modelle installiert
+  sind, fragt die App, welche KI-Modelle mitkommen (mit Grösse und Bewertungen, sortierbar, *Alle*/*Keine*).
+- **Datei › Benutzerdaten importieren…** spielt ein Paket ein; die bisherigen Daten werden vorher gesichert.
+- **Datei › Ganze App exportieren…** schreibt ein Installationspaket mit Programm, Daten, Handbuch und auf Wunsch
+  den KI-Modellen.
+- Als regelmässige Sicherung genügt der Export der Benutzerdaten. Die abgelegten Dokumente selbst sichern Sie
+  mit Ihrer normalen Datensicherung.
+
+Auf dem neuen Rechner nach der Installation: *Hilfe › Systemprüfung* und die Ordner in *Profile verwalten*
+kontrollieren (Laufwerksbuchstaben können anders sein).
+
+## 24. Neue Version installieren
+Neue Setup.exe einfach über die bestehende Installation ausführen (bzw. das neue Paket mit `Installieren.bat`).
+Die Daten in `%APPDATA%\rechnungs-sortierer` bleiben erhalten; neue Standardwerte der Listen werden ergänzt,
+eigene Änderungen bleiben. Vorher zur Sicherheit *Nur Benutzerdaten exportieren*. Die Version steht im
+Fenstertitel und unter *Hilfe › Über*.
+
+## 25. Programm bauen und weitergeben
+Nur in der Python-Version der App: **Datei › Programm bauen**.
+1. *Voraussetzungen prüfen…* – zeigt, ob Python, Pakete, PyInstaller/Nuitka, Inno Setup (für die Setup.exe),
+   Tesseract und genug Platz vorhanden sind, und übersetzt das Setup-Skript probeweise. Fehlendes Inno Setup
+   oder Tesseract per Knopf installieren.
+2. Variante wählen: **PyInstaller** (wenige Minuten, empfohlen) oder **Nuitka** (20–60 Minuten). Haken *mit
+   Setup* = eine Setup.exe.
+3. Fragen beantworten: Benutzerdaten mitnehmen? Welche KI-Modelle – als Datei oder auf dem Zielrechner aus dem
+   Internet laden? Wohin speichern?
+4. Fortschritt in der Statuszeile; am Schluss *Ordner öffnen*.
+
+Ergebnis: eine Setup.exe (mit Daten) und, wenn Modelle als Datei mitkommen, daneben eine Modell-ZIP. Für einen
+USB-Stick: Dateien über 4 GB gehen nicht auf FAT32 – die App warnt vorher. Testen und Fehler beheben: README,
+Kapitel *Weitergeben*.
+
+## 26. Fehlersuche
+
+| Was | Wo |
+|---|---|
+| Was die App gerade tut, Warnungen | Protokoll unten im Fenster |
+| unerwartete Fehler | `%APPDATA%\rechnungs-sortierer\fehler.log` |
+| ausführliche Aufzeichnung | *Hilfe › Debug-Protokoll aufzeichnen*, Problem nachstellen, *Debug-Protokoll öffnen* (`debug.log`); danach wieder ausschalten (macht die App langsamer) |
+| App reagiert nicht | `haenger.log` (wird ab 15 s Stillstand selbst geschrieben) |
+| Ablage-Protokolle | `protokolle\` im Datenordner; Rückgängig nach dem Schliessen: `rs --rueckgaengig letzte` |
+| fehlende Programme, Ordner, Modelle | *Hilfe › Systemprüfung* |
+
+**Häufige Probleme**
+- *Scans werden nicht gelesen* – Tesseract fehlt: Systemprüfung › Installieren.
+- *KI-Modelle fehlen* – Ollama läuft nicht oder ist nicht installiert: Systemprüfung; `ollama list`.
+- *KI bricht mit «Zeitlimit überschritten» ab* – *KI › Zeitlimit pro Anfrage* erhöhen.
+- *Ordner nicht erreichbar* – Laufwerk verbinden oder Pfade in *Profile verwalten* korrigieren.
+- *Office-Datei hängt* – nach 90 s bricht die App ab und merkt sich die Datei (`office_haenger.json`).
+- *Fenster passt nicht auf den Bildschirm* – *Hilfe › Fensteraufteilung zurücksetzen*.
+
+Bei Fehlern, die Sie melden: Version (*Hilfe › Über*), `fehler.log` und wenn möglich `debug.log` mitschicken –
+**ohne** echte Rechnungen.
+
+## 27. Datenordner, Einstellungen, Kommandozeile
+**Datenordner** `%APPDATA%\rechnungs-sortierer` (Pfad unter *Hilfe › Über*): `settings.json` (Einstellungen und
+Profile), Listen (`lieferanten.json`, `kategorien.json`, `dokumenttypen.json`, `steuer_marker.json`), Gelerntes
+(`gelernt.json`, `tabellen_vorlagen.json`, `ki_beispiele.jsonl`), gespeicherte Listen (`sitzungen\`),
+Protokolle, Zwischenspeicher und Logs. Dateien nur bei geschlossener App von Hand bearbeiten.
+
+Die wichtigsten Einstellungen sind in der App erreichbar. Die vollständige Liste der Einstellungen steht im
+README (*Einstellungen*).
+
+**Kommandozeile** (fertiges Programm: `rs`, Python-Version: `python -m app.cli`):
+
+    rs --version
+    rs --profile                                   Profile anzeigen
+    rs --systempruefung
+    rs --kurz --csv C:\Temp\vorschau.csv           Probelauf, nichts wird verändert
+    rs --kurz --ablegen                            wirklich ablegen
+    rs --rueckgaengig letzte
+    rs --daten-export D:\Sicherung
+    rs --profil Familie --einstellen eingang="C:\Scans"
+
+## 28. Datenschutz
+Die App arbeitet nur lokal. KI-Anfragen gehen an Ollama auf diesem Rechner (bzw. an die eingestellte Adresse);
+Cloud-Modelle werden nicht angeboten. **Benutzerdaten-Pakete enthalten Zwischenspeicher mit Inhalten echter
+Dokumente** (z. B. Texterkennung, Vorschauen) – behandeln Sie diese Pakete wie die Dokumente selbst: nicht per
+Mail verschicken, USB-Stick nach dem Umzug löschen.

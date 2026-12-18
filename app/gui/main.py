@@ -588,6 +588,10 @@ class MainWindow(QMainWindow):
         m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
         self._build_ki_menu(mb.addMenu("&KI"))
         m_help = mb.addMenu("&Hilfe")
+        self.act_handbook = m_help.addAction("Handbuch", self.show_handbook)
+        self.act_handbook.setShortcut(QKeySequence("F1"))
+        self.act_handbook.setToolTip("Handbuch für Benutzer und Administratoren")
+        m_help.addSeparator()
         self.act_debug = m_help.addAction("Debug-Protokoll aufzeichnen", self.toggle_debug)
         self.act_debug.setCheckable(True)
         self.act_debug.setToolTip("Zeichnet fast alles mit Zeit und Dauer in debug.log auf (Datenordner) – "
@@ -1981,12 +1985,37 @@ class MainWindow(QMainWindow):
         self.act_build_setup.setEnabled(ok)
         self.act_build_setup.toggled.connect(self._build_setup_toggled)
         m.addSeparator()
+        self.act_build_check = m.addAction("Voraussetzungen prüfen…", lambda: self.check_build_requirements())
+        self.act_build_check.setToolTip("Prüft Python, Pakete, PyInstaller/Nuitka, Inno Setup, Tesseract, freien "
+                                        "Platz und übersetzt setup.iss probeweise (ohne zu bauen)")
+        self.act_build_check.setEnabled(ok)
         self.act_build_open = m.addAction("Ordner mit gebauten Programmen öffnen", self.open_dist)
         self.act_build_open.setToolTip(str(bt.dist_dir()))
         self.act_build_open.setEnabled(ok)
         self.build_menu = m
         self.build_proc = None
         self._build_out: list[str] = []
+
+    def check_build_requirements(self, iscc: bool = True, show: bool = True) -> list:
+        """Datei > Programm bauen > Voraussetzungen prüfen."""
+        from app import build_check
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            items = build_check.check(iscc=iscc, want_setup=self.act_build_setup.isChecked())
+        except Exception as e:
+            items = []
+            self.say(f"Prüfung nicht möglich: {type(e).__name__}: {e}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        if items:
+            self.say("Voraussetzungen fürs Bauen:\n" + build_check.text(items))
+        if show and items:
+            from app.gui.syscheck_dialog import SysCheckDialog
+            dlg = SysCheckDialog(self, items, "Programm bauen – Voraussetzungen",
+                                 "Was der Bau-Rechner für «Programm bauen» braucht. ✘ = nötig, ⚠ = Hinweis:")
+            self._build_check_dlg = dlg
+            dlg.exec()
+        return items
 
     def _build_setup_toggled(self, on: bool) -> None:
         st = Settings.load()
@@ -2020,6 +2049,11 @@ class MainWindow(QMainWindow):
             return False
         label = bt.VARIANTS[variant][0]
         setup = self.act_build_setup.isChecked()
+        from app.build_check import iss_problems
+        if setup and (probs := iss_problems()):            # kaputtes Setup-Skript: gleich sagen, nicht nach Minuten
+            self.warn("Programm bauen", "Das Setup-Skript (packaging\\setup.iss) hat Fehler:\n\n" + "\n".join(probs)
+                      + "\n\nDatei › Programm bauen › Voraussetzungen prüfen zeigt mehr.")
+            return False
         if setup and not bt.find_iscc():
             r = QMessageBox.question(
                 self, "Programm bauen", "Inno Setup ist nicht installiert – ohne Setup.exe bauen?\n\n"
@@ -2226,6 +2260,23 @@ class MainWindow(QMainWindow):
         return (f"Rechnungs-Sortierer\nVersion {__version__}\n\n"
                 f"Ausführung: {kind}\nProgramm: {program_dir()}\nDaten: {data_dir()}\n"
                 f"Texterkennung: {self.session.settings.tesseract_cmd or 'nicht gefunden'}")
+
+    @_guarded("Handbuch")
+    def show_handbook(self, modal: bool = False):
+        """Hilfe > Handbuch (F1): bleibt neben der App offen."""
+        from app.gui.handbook import HandbookDialog
+        dlg = getattr(self, "_handbook", None)
+        if dlg is None:
+            dlg = HandbookDialog(self)
+            remember_geometry(dlg, "handbuch")
+            self._handbook = dlg
+        if modal:
+            dlg.exec()
+        else:
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+        return dlg
 
     def about(self) -> None:
         QMessageBox.about(self, "Über Rechnungs-Sortierer", self.about_text())
