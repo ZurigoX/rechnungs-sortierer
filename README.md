@@ -20,6 +20,18 @@ ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySid
 Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-import PFAD.zip`
 (bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
+### Fensteraufteilung
+Alle Bereiche lassen sich mit der Maus an den grauen Trenngriffen (blau beim Darueberfahren) in der Groesse
+anpassen: Liste | Vorschau | rechte Seite, rechts Angaben/Positionen bearbeiten oben und Positionen unten, unten
+das Protokoll. Kein Bereich klappt dabei ganz weg; wird es eng, scrollen die Inhalte. Die Aufteilung wird
+gespeichert. *Hilfe > Fensteraufteilung zuruecksetzen* stellt die Standard-Aufteilung wieder her.
+
+### KI-Zeitlimit und Kontextlaenge
+*KI > Zeitlimit pro Anfrage* (Standard 120 s, 10-3600 s): so lange wartet die App hoechstens auf eine Antwort.
+Die erste Anfrage laedt das Modell und dauert laenger; grosse Modelle (z. B. Bildmodelle) oder ein Rechner
+ohne Grafikkarte brauchen mehr. *KI > Kontextlaenge* (num_ctx, Standard 16384). Beides steht auch in
+`settings.json` (`ollama_timeout`, `ollama_kontext`).
+
 ### Systempruefung (neuer Rechner)
 *Hilfe > Systempruefung* zeigt, ob alles da ist: Texterkennung (Tesseract mit Deutsch/Englisch, `osd` fuer
 gedrehte Scans), KI (Ollama installiert und laeuft), KI-Modelle (Dateien und was Ollama meldet; eingestellte

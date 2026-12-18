@@ -7286,3 +7286,67 @@ def test_bauen_run_shows_tool_error_instead_of_traceback(capsys, monkeypatch, tm
     assert "Code 2" in msg and "line 171" in msg and "Traceback" not in msg
     assert "Compiling" in capsys.readouterr().out          # Ausgabe wird weitergereicht (Fortschritt)
     bauen.run([sys.executable, "-c", "print('ok')"])        # Erfolg: kein Fehler
+
+
+def test_right_side_panes_resizable_and_never_collapse(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    app = _qt()
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    w.resize(1500, 900)
+    w.show()
+    app.processEvents()
+    for sp in (w.split, w.right, w.central):
+        assert not sp.childrenCollapsible() and sp.handleWidth() >= 6
+    w.right.moveSplitter(5, 1)                         # ganz nach oben ziehen: Angaben bleiben sichtbar
+    app.processEvents()
+    assert min(w.right.sizes()) >= w.MIN_PANE
+    w.right.moveSplitter(5000, 1)                      # ganz nach unten: Positionen bleiben sichtbar
+    app.processEvents()
+    top, bottom = w.right.sizes()
+    assert bottom >= w.MIN_PANE and top > 3 * bottom   # Angaben lassen sich deutlich groesser machen
+    w.split.moveSplitter(5000, 2)                      # rechte Seite schmal, aber nicht weg
+    app.processEvents()
+    assert w.split.sizes()[2] >= 150
+    w.split.moveSplitter(10, 1)                        # rechte Seite breit
+    w.split.moveSplitter(10, 2)
+    app.processEvents()
+    assert w.split.sizes()[2] > 900
+    w.central.moveSplitter(300, 1)                     # Protokoll unten: auch gross moeglich
+    app.processEvents()
+    assert w.central.sizes()[1] > 300
+    w.tabs.setCurrentWidget(w.pos_tab)
+    assert w.tabs.currentWidget() is w.pos_tab
+    # gespeichert und wieder geladen; frueher zugeklappte (0) Bereiche werden nicht uebernommen
+    w.save_layout()
+    import json
+    data = json.loads(w._layout_path().read_text(encoding="utf-8"))
+    data["rechts"] = [700, 0]
+    w._layout_path().write_text(json.dumps(data), encoding="utf-8")
+    w2 = MainWindow(use_ocr=False)
+    assert all(sp is not w2.right for sp, _ in w2._pending_sizes)
+    w2.reset_layout()
+    assert min(w2.right.sizes()) >= w2.MIN_PANE
+    w.close()
+    w2.close()
+
+
+def test_ki_timeout_and_context_in_menu(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.settings import Settings
+    w = MainWindow(use_ocr=False)
+    w._update_ki_menu()
+    assert "Zeitlimit pro Anfrage: 120 s" in w.act_ki_timeout.text()
+    assert w.choose_ki_timeout(300) == 300
+    assert Settings.load().ollama_timeout == 300 and w.session.settings.ollama_timeout == 300
+    assert "300 s" in w.act_ki_timeout.text()
+    assert w.choose_ki_timeout(1) == 10 and w.choose_ki_timeout(99999) == 3600
+    from PySide6.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getInt", staticmethod(lambda *a, **k: (240, True)))
+    assert w.choose_ki_timeout() == 240
+    monkeypatch.setattr(QInputDialog, "getInt", staticmethod(lambda *a, **k: (999, False)))
+    assert w.choose_ki_timeout() is None and Settings.load().ollama_timeout == 240
+    assert w.choose_ki_context(32768) == 32768 and Settings.load().ollama_kontext == 32768
+    w.close()

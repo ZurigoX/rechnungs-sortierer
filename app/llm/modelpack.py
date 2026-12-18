@@ -51,7 +51,7 @@ def _registry_env(name: str) -> list[str]:
 
 def candidate_dirs() -> list[Path]:
     """Wo Ollama-Modelle liegen koennen, in dieser Reihenfolge: eigene Einstellung, OLLAMA_MODELS (Prozess,
-    Registry), %USERPROFILE%\.ollama\models."""
+    Registry), %USERPROFILE%\\.ollama\\models."""
     out: list[Path] = []
     try:
         from app.settings import Settings

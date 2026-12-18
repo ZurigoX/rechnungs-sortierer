@@ -597,6 +597,8 @@ class MainWindow(QMainWindow):
         self.act_syscheck = m_help.addAction("Systemprüfung (Texterkennung, Ollama, KI-Modelle, Ordner)…",
                                              lambda: self.system_check())
         m_help.addSeparator()
+        m_help.addAction("Fensteraufteilung zurücksetzen", self.reset_layout).setToolTip(
+            "Liste, Vorschau und rechte Seite wieder in der Standard-Aufteilung")
         self.act_about = m_help.addAction(f"Über Rechnungs-Sortierer (Version {VERSION})…", self.about)
         self.lbl_version = QLabel(f"  Version {VERSION}  ")
         self.lbl_version.setToolTip(f"Rechnungs-Sortierer {__version__}")
@@ -906,8 +908,11 @@ class MainWindow(QMainWindow):
         form_scroll.setWidgetResizable(True)
         self.tabs = QTabWidget()
         self.tabs.addTab(form_scroll, "Angaben")
-        self.tabs.addTab(pos_w, "Positionen bearbeiten")
-        self.pos_tab = pos_w
+        pos_scroll = QScrollArea()                   # Positionen bearbeiten: auch in kleiner Hoehe bedienbar
+        pos_scroll.setWidget(pos_w)
+        pos_scroll.setWidgetResizable(True)
+        self.tabs.addTab(pos_scroll, "Positionen bearbeiten")
+        self.pos_tab = pos_scroll
         # rechts: oben Angaben bzw. Bearbeiten, unten immer die Positionen des Dokuments (Vorschau)
         self.right = QSplitter(Qt.Orientation.Vertical)
         self.right.addWidget(self.tabs)
@@ -922,13 +927,13 @@ class MainWindow(QMainWindow):
         self.split = split
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(110)
         self.log.setMinimumHeight(30)
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(split)
         central.addWidget(self.log)
         central.setSizes([780, 110])
         self.central = central
+        self._resizable_panes(list_w, mid, box)
         self.setCentralWidget(central)
 
         # Verbindungen
@@ -3476,6 +3481,13 @@ class MainWindow(QMainWindow):
         self.act_ki_vision.setToolTip("Modell, das Bilder versteht: liest Seitenbilder und Logos – auch Dokumente\n"
                                       "ohne Text. Empfehlung: qwen2.5vl:7b (gut für Deutsch und Dokumente),\n"
                                       "Alternativen gemma3:12b, llama3.2-vision. Installieren: ollama pull <name>")
+        self.act_ki_timeout = m.addAction("", self.choose_ki_timeout)
+        self.act_ki_timeout.setToolTip("So lange wartet die App höchstens auf eine Antwort der KI (pro Anfrage).\n"
+                                       "Die erste Anfrage lädt das Modell und dauert länger; grosse Modelle oder\n"
+                                       "langsame Rechner brauchen mehr Zeit.")
+        self.act_ki_context = m.addAction("", self.choose_ki_context)
+        self.act_ki_context.setToolTip("Kontextlänge (num_ctx): wie viel Text+Bild die KI auf einmal sieht.\n"
+                                       "Grösser = vollständiger, aber mehr Arbeitsspeicher und langsamer.")
         m.addAction("Verbindung testen", self.test_ki)
         m.addAction("KI-Modelle vergleichen…", self.compare_ki).setToolTip(
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
@@ -3508,6 +3520,9 @@ class MainWindow(QMainWindow):
         st = self.session.settings
         self.act_ki_text.setText(f"Textmodell: {st.ollama_model}…")
         self.act_ki_vision.setText(f"Bildmodell: {st.ollama_vision_model or '(keins)'}…")
+        if hasattr(self, "act_ki_timeout"):
+            self.act_ki_timeout.setText(f"Zeitlimit pro Anfrage: {st.ollama_timeout} s…")
+            self.act_ki_context.setText(f"Kontextlänge: {st.ollama_kontext}…")
         self.act_ki_examples.setChecked(bool(st.ki_beispiele))
         self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
         if hasattr(self, "act_learn_filing"):
@@ -3515,6 +3530,37 @@ class MainWindow(QMainWindow):
         if hasattr(self, "act_ki_logos"):
             self.act_ki_logos.setChecked(bool(getattr(st, "ki_logos_lernen", True)))
             self.act_ki_logos.setText("Logos lernen, wenn KI-Bild und Regeln einig sind")
+
+    def choose_ki_timeout(self, seconds: int | None = None) -> int | None:
+        """KI > Zeitlimit pro Anfrage (Sekunden, 10 bis 3600)."""
+        if seconds is None:
+            from PySide6.QtWidgets import QInputDialog
+            seconds, ok = QInputDialog.getInt(
+                self, "KI-Zeitlimit", "So viele Sekunden höchstens auf eine Antwort der KI warten\n"
+                "(pro Anfrage; die erste lädt das Modell und dauert länger):",
+                int(self.session.settings.ollama_timeout or 120), 10, 3600, 10)
+            if not ok:
+                return None
+        seconds = max(10, min(3600, int(seconds)))
+        self._save_setting(ollama_timeout=seconds)
+        self._update_ki_menu()
+        self.say(f"KI-Zeitlimit: {seconds} s pro Anfrage.")
+        return seconds
+
+    def choose_ki_context(self, size: int | None = None) -> int | None:
+        """KI > Kontextlaenge (num_ctx)."""
+        if size is None:
+            from PySide6.QtWidgets import QInputDialog
+            size, ok = QInputDialog.getInt(
+                self, "KI-Kontextlänge", "Kontextlänge (num_ctx), z. B. 8192, 16384, 32768:",
+                int(self.session.settings.ollama_kontext or 16384), 2048, 131072, 2048)
+            if not ok:
+                return None
+        size = max(2048, min(131072, int(size)))
+        self._save_setting(ollama_kontext=size)
+        self._update_ki_menu()
+        self.say(f"KI-Kontextlänge: {size}.")
+        return size
 
     def _save_setting(self, **kw) -> None:
         st = Settings.load()
@@ -4004,6 +4050,36 @@ class MainWindow(QMainWindow):
         from app.settings import data_dir
         return data_dir() / "fenster.json"
 
+    MIN_PANE = 60                                    # kleinste Groesse eines Bereichs (Pixel)
+
+    def _resizable_panes(self, list_w, mid, box) -> None:
+        """Alle Bereiche lassen sich mit der Maus in der Groesse anpassen: gut sichtbare Trenngriffe (auch unter
+        Windows), kein Wegschnappen auf 0 und kleine Mindestgroessen - die Inhalte scrollen, wenn es eng wird."""
+        for sp in (self.split, self.right, self.central):
+            sp.setChildrenCollapsible(False)
+            sp.setHandleWidth(7)
+            sp.setOpaqueResize(True)
+            sp.setStyleSheet("QSplitter::handle { background: #d6d6d6; }"
+                             "QSplitter::handle:hover { background: #8ab4f8; }"
+                             "QSplitter::handle:pressed { background: #5a8de0; }")
+            for i in range(sp.count()):
+                sp.handle(i).setToolTip("Ziehen: Grösse anpassen") if i else None
+        for wd in (list_w, mid, self.right):
+            wd.setMinimumWidth(150)
+        self.tabs.setMinimumSize(150, self.MIN_PANE)
+        box.setMinimumSize(150, self.MIN_PANE)
+        self.all_grid.setMinimumHeight(20)
+        split_min = 120
+        self.split.setMinimumHeight(split_min)
+
+    def reset_layout(self) -> None:
+        """Hilfe > Fensteraufteilung zuruecksetzen."""
+        w, h = max(self.width(), 600), max(self.height(), 400)
+        self.split.setSizes([int(w * 0.30), int(w * 0.36), int(w * 0.34)])
+        self.right.setSizes([int(h * 0.65), int(h * 0.35)])
+        self.central.setSizes([h - 110, 80])
+        self.say("Fensteraufteilung zurückgesetzt.")
+
     def save_layout(self) -> None:
         import json
         try:
@@ -4034,7 +4110,7 @@ class MainWindow(QMainWindow):
         self._pending_sizes = [(w, data[key]) for key, w in
                                (("spalten", self.split), ("rechts", self.right), ("unten", self.central))
                                if isinstance(data.get(key), list) and len(data[key]) == w.count()
-                               and sum(data[key]) > 0]
+                               and all(isinstance(v, int) and v >= 30 for v in data[key])]
         for c, width in enumerate(data.get("liste", [])[:len(COLUMNS)]):
             if isinstance(width, int) and width > 10:
                 self.table.setColumnWidth(c, width)

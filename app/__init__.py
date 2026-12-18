@@ -1,2 +1,2 @@
 """Rechnungs-Sortierer."""
-__version__ = "0.9.38 (2026-12-18)"
+__version__ = "0.9.39 (2026-12-18)"
