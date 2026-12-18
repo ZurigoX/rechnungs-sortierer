@@ -5338,3 +5338,49 @@ def test_input_inside_filing_or_unknown_folder(tmp_path, monkeypatch):
     assert "nicht unterstuetzt: 1x .dwg" in cli.describe_empty(empty, [], [])
     assert "uebersprungen" in cli.describe_empty(empty, [abl / "x.pdf"], [abl])
     assert s.collect(empty) == [] and "nicht unterstuetzt" in s.collect_note
+
+
+# ---------- Office haengt, Haenger-Aufzeichnung ----------
+def test_office_conversion_timeout_and_memory(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app import formats
+    f = tmp_path / "liste.xlsx"
+    f.write_bytes(b"PK")
+    killed = []
+    monkeypatch.setattr(formats, "_kill_automation_office", lambda since: killed.append(since) or [])
+    monkeypatch.setattr(formats, "_office_com_pdf", lambda p, o: time.sleep(1.5) or True)   # Excel 'haengt'
+    t0 = time.time()
+    assert formats._office_com_guarded(f, tmp_path / "out.pdf", timeout=0.3) is False
+    assert time.time() - t0 < 3 and killed                         # Zeitlimit: Office beendet
+    assert "antwortet nicht" in formats.last_office_problem and formats._office_failed(f)
+    other = tmp_path / "andere.xlsx"
+    other.write_bytes(b"PK")
+    assert not formats._office_failed(other)
+    monkeypatch.setattr(formats, "_office_com_pdf", lambda p, o: (_ for _ in ()).throw(RuntimeError("Passwort")))
+    formats.last_office_problem = ""
+    assert formats._office_com_guarded(other, tmp_path / "o2.pdf", timeout=2) is False
+    assert "RuntimeError: Passwort" in formats.last_office_problem and not formats._office_failed(other)
+    assert formats._kill_automation_office.__name__ == "<lambda>"
+    monkeypatch.undo()
+    import os as _os
+    assert formats._kill_automation_office(time.time()) == [] or _os.name == "nt"
+
+
+def test_hangwatch_records_and_reports(tmp_path, monkeypatch):
+    import threading
+    import time
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    from app.gui.hangwatch import HangWatch, log_path
+    w = HangWatch(limit=0.3, check_every=0.05).start()
+    block = threading.Event()
+
+    def busy_main_work():                           # steht fuer 'Oberflaeche blockiert'
+        block.wait(1.0)
+    busy_main_work()
+    assert log_path().exists()
+    text = log_path().read_text(encoding="utf-8")
+    assert "Oberflaeche reagiert seit" in text and "busy_main_work" in text
+    w.heartbeat()
+    assert "reagierte" in w.take_report() and w.take_report() == ""
+    w.stop()

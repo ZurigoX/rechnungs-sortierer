@@ -20,6 +20,8 @@ import hashlib
 import html
 import json
 import os
+import threading
+import time
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -287,16 +289,106 @@ def _text_pdf(text: str, title: str, out: Path) -> None:
 
 
 # ---------------------------------------------------------------- Office
+OFFICE_TIMEOUT = 90          # Sekunden je Office-Datei; danach wird das Office-Programm beendet
+_office_lock = threading.Lock()
+last_office_problem = ""     # Grund, wenn Office nicht verwendet werden konnte (Meldung)
+
+
 def _office_pdf(path: Path, out: Path) -> None:
     """Originalgetreu ueber Microsoft Office (Windows), sonst Text der Datei."""
-    if os.name == "nt":
+    if os.name == "nt" and not _office_failed(path):
         try:
-            if _office_com_pdf(path, out):
+            if _office_com_guarded(path, out):
                 return
         except Exception:
             pass                                    # z. B. Office fehlt: Text-Vorschau
     text = office_text(path)
     _text_pdf(text, path.name, out)
+
+
+def _failed_path() -> Path:
+    return _data_dir() / "office_haenger.json"
+
+
+def _office_failed(path: Path) -> bool:
+    """Hat Office bei genau dieser Datei (gleiche Groesse/Zeit) schon einmal nicht geantwortet?"""
+    try:
+        return _stamp_key(path) in json.loads(_failed_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _remember_failed(path: Path) -> None:
+    """Datei merken, damit Office nicht bei jedem Start erneut haengt (danach: Text-Vorschau)."""
+    try:
+        data = json.loads(_failed_path().read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    data[_stamp_key(path)] = {"datei": str(path), "zeit": time.strftime("%Y-%m-%d %H:%M:%S")}
+    try:
+        _failed_path().write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _office_com_guarded(path: Path, out: Path, timeout: float | None = None) -> bool:
+    """Office-Umwandlung mit Zeitlimit.
+
+    Office wartet bei einem unsichtbaren Dialog (Passwort, Makros, 'Datei gesperrt', Reparatur, Lizenz) sonst
+    ewig - und die App mit. Laeuft die Umwandlung laenger als OFFICE_TIMEOUT, werden die per Automation
+    gestarteten Office-Prozesse dieses Laufs beendet (nur solche mit '/automation' bzw. '-Embedding' in der
+    Befehlszeile, gestartet nach Beginn der Umwandlung - ein vom Benutzer geoeffnetes Excel bleibt) und die
+    Text-Vorschau verwendet. Umwandlungen laufen nacheinander.
+    """
+    global last_office_problem
+    timeout = OFFICE_TIMEOUT if timeout is None else timeout
+    with _office_lock:
+        result: dict = {}
+        started = time.time()
+
+        def work():
+            try:
+                result["ok"] = _office_com_pdf(path, out)
+            except Exception as e:                  # noqa: BLE001
+                result["error"] = f"{type(e).__name__}: {e}"
+        t = threading.Thread(target=work, daemon=True, name="office-pdf")
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            last_office_problem = (f"{path.name}: Office antwortet nicht nach {timeout:.0f} s (Dialog? Passwort? "
+                                   "Makros?) - Office beendet, Text-Vorschau verwendet")
+            _remember_failed(path)
+            _kill_automation_office(started)
+            t.join(15)
+            return False
+        if result.get("error"):
+            last_office_problem = f"{path.name}: {result['error']}"
+        return bool(result.get("ok"))
+
+
+def _kill_automation_office(since: float) -> list[int]:
+    """Per Automation gestartete Office-Prozesse (seit 'since') beenden. Liefert die beendeten Prozess-Nummern."""
+    if os.name != "nt":
+        return []
+    import subprocess
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since - 2))
+    ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'EXCEL.EXE','WINWORD.EXE','POWERPNT.EXE' "
+          "-and $_.CommandLine -match 'automation|embedding' -and $_.CreationDate -ge [datetime]'" + stamp +
+          "' } | ForEach-Object { $_.ProcessId }")
+    try:
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                             text=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        pids = [int(x) for x in res.stdout.split() if x.strip().isdigit()]
+    except Exception:
+        return []
+    for pid in pids:
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            pass
+    return pids
 
 
 def _office_com_pdf(path: Path, out: Path) -> bool:
@@ -313,8 +405,14 @@ def _office_com_pdf(path: Path, out: Path) -> bool:
             app = win32com.client.DispatchEx("Word.Application")
             app.Visible, app.DisplayAlerts = False, 0
             try:
+                app.AutomationSecurity = 3                       # Makros aus, keine Makro-Rueckfrage
+            except Exception:
+                pass
+            try:
+                # Passwort '' statt Abfrage: geschuetzte Dateien geben sofort einen Fehler (-> Text-Vorschau)
                 doc = app.Documents.Open(src, ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False,
-                                         Visible=False, NoEncodingDialog=True)
+                                         PasswordDocument="", WritePasswordDocument="", Visible=False,
+                                         NoEncodingDialog=True, OpenAndRepair=False)
                 doc.ExportAsFixedFormat(dst, 17)                # wdExportFormatPDF
                 doc.Close(0)
             finally:
@@ -323,8 +421,16 @@ def _office_com_pdf(path: Path, out: Path) -> bool:
         if s in EXCEL:
             app = win32com.client.DispatchEx("Excel.Application")
             app.Visible, app.DisplayAlerts = False, False
+            for prop, val in (("AutomationSecurity", 3), ("AskToUpdateLinks", False), ("EnableEvents", False),
+                              ("ScreenUpdating", False)):
+                try:
+                    setattr(app, prop, val)
+                except Exception:
+                    pass
             try:
-                wb = app.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True, AddToMru=False)
+                wb = app.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True, AddToMru=False, Password="",
+                                        WriteResPassword="", IgnoreReadOnlyRecommended=True, Notify=False,
+                                        CorruptLoad=0)
                 wb.ExportAsFixedFormat(0, dst)                  # xlTypePDF
                 wb.Close(False)
             finally:
@@ -332,6 +438,10 @@ def _office_com_pdf(path: Path, out: Path) -> bool:
             return out.exists()
         if s in POWERPOINT:
             app = win32com.client.DispatchEx("PowerPoint.Application")
+            try:
+                app.AutomationSecurity = 3
+            except Exception:
+                pass
             try:
                 pres = app.Presentations.Open(src, ReadOnly=True, WithWindow=False)
                 pres.SaveAs(dst, 32)                            # ppSaveAsPDF

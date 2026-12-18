@@ -1551,6 +1551,10 @@ class MainWindow(QMainWindow):
         if self.sender() is not self.thread or self.thread.session is not self.session:
             return                                  # Lauf eines frueheren Profils: verwerfen
         self.say(f"  {k}/{n} {name}: {len(docs)} Dokument(e)")
+        from app import formats
+        if formats.last_office_problem:
+            self.say("⚠ " + formats.last_office_problem)
+            formats.last_office_problem = ""
         first = len(self.session.docs) == 0
         if self._append_mode and self.session.docs:
             row = self.current()
@@ -1581,6 +1585,18 @@ class MainWindow(QMainWindow):
         pkg = package_from_message(err)
         if pkg:
             self._missing_pkgs.add(pkg)
+
+    def attach_hangwatch(self, watch) -> None:
+        """Herzschlag fuer den Haenger-Waechter; nach einem Haenger Meldung im Logfenster."""
+        self._hangwatch = watch
+        watch.attach_timer(self)
+        watch.timer.timeout.connect(self._report_hang)
+
+    def _report_hang(self) -> None:
+        w = getattr(self, "_hangwatch", None)
+        msg = w.take_report() if w else ""
+        if msg:
+            self.say(msg)
 
     def check_packages(self, startup: bool = True) -> list[str]:
         """Fehlende Python-Pakete (z. B. nach einem Update) anbieten zu installieren. Liefert installierte."""
@@ -2775,11 +2791,14 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
     apply_theme(app)
     _install_error_handler()
+    from app.gui.hangwatch import HangWatch
+    watch = HangWatch().start()              # haengt der Start oder spaeter die Oberflaeche: haenger.log
     try:
         w = MainWindow(profile=args.profil, use_ocr=not args.no_ocr, ablage=args.ablage)
     except KeyError:
         QMessageBox.critical(None, "Profil", f"Profil '{args.profil or Settings.load().aktives_profil}' gibt es nicht.")
         return 2
+    w.attach_hangwatch(watch)
     w.show()
     w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:

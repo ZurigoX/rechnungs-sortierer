@@ -260,6 +260,16 @@ in Ablage-/Unbekannt-Ordnern, die *im* Eingang liegen (damit Abgelegtes beim rek
 nochmals kommt). Findet die App nichts, sagt die Meldung warum (uebersprungen, nur Unterordner, nicht
 unterstuetzte Dateiarten, leer).
 
+## Wenn die App haengt
+- **Office-Dateien** (xlsx, docx, pptx) werden fuer die Vorschau ueber Office umgewandelt - unsichtbar, ohne
+  Makros, Passwort-Abfrage und Verknuepfungs-Rueckfragen. Antwortet Office nach 90 s nicht (z. B. ein
+  versteckter Dialog), beendet die App das per Automation gestartete Office-Programm, nimmt die Text-Vorschau
+  und merkt sich die Datei (`office_haenger.json` im Datenordner), damit es nicht bei jedem Start wieder
+  passiert. Ein vom Benutzer geoeffnetes Excel bleibt unberuehrt.
+- **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
+  die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
+  hing. Die Datei hilft bei der Fehlersuche.
+
 ## Steuerunterlagen
 Haken **Steuerunterlage** in der Maske: das Dokument wird normal abgelegt und zusaetzlich in den
 **Steuerordner des Profils** kopiert (*Listen > Empfaenger und Profile*: Steuerordner, Unterordner-Vorlage,
