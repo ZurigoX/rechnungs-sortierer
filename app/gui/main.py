@@ -1699,6 +1699,8 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._remember_folder("installation", Path(path).parent)
+        if models and not self._fat32_ok(Path(path).parent, getattr(self, "_models_bytes", 0) + 300_000_000):
+            return
         self.begin(f"App exportieren nach {path}" + (" (mit Benutzerdaten)" if with_data else "")
                    + (f" mit KI-Modellen: {', '.join(models)}" if models else ""))
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1726,6 +1728,8 @@ class MainWindow(QMainWindow):
         self._remember_folder("daten", Path(path).parent)
         self.say(f"Benutzerdaten gespeichert: {export_data(Path(path))}")
         models = self.choose_models()
+        if models and not self._fat32_ok(Path(path).parent, getattr(self, "_models_bytes", 0)):
+            models = []
         if models:
             from app.llm.modelpack import export_models
             target = Path(path).with_name(Path(path).name.replace("-daten", "-modelle")
@@ -1742,7 +1746,7 @@ class MainWindow(QMainWindow):
             self.say(f"KI-Modelle gespeichert: {out}\nAuf dem neuen Rechner neben das Datenpaket legen "
                      "(Import fragt danach) oder Datei › KI-Modelle importieren…")
 
-    def choose_models(self) -> list[str] | None:
+    def choose_models(self, with_mode: bool = False) -> list[str] | None:
         """Dialog: welche KI-Modelle mitnehmen? [] = keine, None = abgebrochen.
 
         Erscheint, sobald es Modell-Dateien gibt, Ollama Modelle meldet oder Bewertungen da sind - auch wenn die
@@ -1760,10 +1764,23 @@ class MainWindow(QMainWindow):
                      + "; ".join(str(p) for p in modelpack.candidate_dirs()) + ") – Export ohne Modelle.")
             return []
         from app.gui.models_dialog import ModelsDialog
-        dlg = ModelsDialog(self, None, known=api + rated)
+        dlg = ModelsDialog(self, None, known=api + rated, with_mode=with_mode)
         if not dlg.exec():
             return None
-        return dlg.selected()
+        sel = dlg.selected()
+        self._models_internet = with_mode and dlg.mode == "internet"
+        self._models_bytes = 0 if self._models_internet else dlg.size_of(sel)
+        return sel
+
+    def _fat32_ok(self, folder: str | Path, size: int) -> bool:
+        """Ziel FAT32 und Datei ueber 4 GB? Dann warnen; True = trotzdem weiter."""
+        from app.storage.volume import too_big_for
+        warn = too_big_for(folder, size)
+        if not warn:
+            return True
+        self.say("⚠ " + warn)
+        return QMessageBox.question(self, "Ziel zu klein (FAT32)", warn + "\n\nTrotzdem weiter?") \
+            == QMessageBox.StandardButton.Yes
 
     def _byte_progress(self, label: str):
         from PySide6.QtWidgets import QProgressDialog
@@ -1933,6 +1950,14 @@ class MainWindow(QMainWindow):
         st.save()
         self.session.settings.bau_setup = on
 
+    def open_built_folder(self) -> None:
+        """Ordner, in dem Setup/Paket tatsaechlich liegen (gewaehlter Ordner; vorher immer dist\\)."""
+        folder = getattr(self, "_built_folder", None)
+        if folder and Path(folder).exists():
+            self._open_folder(Path(folder))
+        else:
+            self.open_dist()
+
     def open_dist(self) -> None:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
@@ -1965,15 +1990,21 @@ class MainWindow(QMainWindow):
         with_data = QMessageBox.question(
             self, "Programm bauen", "Benutzerdaten mitnehmen?\n(Profile, Empfänger, Gelerntes, Vorlagen, Lieferanten, "
             "Kategorien, Typen, Protokolle, KI-Bewertungen – keine PDFs)") == QMessageBox.StandardButton.Yes
-        models = self.choose_models()                    # KI-Modelle mitnehmen? (mit Durchschnittswerten)
+        self._models_internet, self._models_bytes = False, 0
+        models = self.choose_models(with_mode=True)     # KI-Modelle: als Datei oder aus dem Internet
         if models is None:
             return False
         target = self._ask_build_target()
         if target is None:
             return False
-        cmd = bt.build_command(variant, setup, target or None, with_data, models)
+        if target and models and not self._fat32_ok(target, self._models_bytes + 500_000_000):
+            return False
+        self._build_target = target or ""
+        internet = bool(getattr(self, "_models_internet", False))
+        cmd = bt.build_command(variant, setup, target or None, with_data, models, internet)
         if models:
-            self.say(f"KI-Modelle kommen ins Paket: {', '.join(models)}")
+            self.say(f"KI-Modelle: {', '.join(models)} – " + ("auf dem neuen Rechner aus dem Internet laden"
+                                                               if internet else "werden mitgenommen"))
         self._build_out = []
         proc = QProcess(self)
         proc.setWorkingDirectory(str(bt.script().parent.parent))
@@ -2031,7 +2062,9 @@ class MainWindow(QMainWindow):
             open_btn = box.addButton("Ordner öffnen", QMessageBox.ButtonRole.ActionRole)
             box.addButton(QMessageBox.StandardButton.Close)
             box.setModal(False)
-            open_btn.clicked.connect(self.open_dist)
+            made = res.get("Setup") or res.get("Paket")
+            self._built_folder = Path(made).parent if made else None
+            open_btn.clicked.connect(self.open_built_folder)
             box.show()
             self._build_box = box
         else:

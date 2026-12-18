@@ -3,8 +3,8 @@ KI-Vergleichen (ueber die letzten X Messungen) - auswaehlen, welche ins Paket ko
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSpinBox,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QPushButton,
+                               QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from app.llm import modelpack
 from app.settings import Settings
@@ -14,7 +14,7 @@ COLS = ["Modell", "Grösse", "Variante", "Messungen", "Treffer % Ø", "Note Ø",
 
 class ModelsDialog(QDialog):
     def __init__(self, parent=None, models: list[dict] | None = None, preselect: list[str] | None = None,
-                 known: list[str] | None = None):
+                 known: list[str] | None = None, with_mode: bool = False):
         """known: weitere Modellnamen (laut Ollama oder aus Bewertungen), auch wenn ihre Dateien fehlen."""
         super().__init__(parent)
         self.setWindowTitle("KI-Modelle mitnehmen")
@@ -57,6 +57,20 @@ class ModelsDialog(QDialog):
         lay.addLayout(top)
         lay.addWidget(self.tree, 1)
         lay.addWidget(self.total)
+        self.cb_mode = QComboBox()                       # nur beim Programm bauen
+        self.cb_mode.addItem("als Datei mitnehmen (neben der Setup.exe bzw. im Paket – ohne Internet)", "datei")
+        self.cb_mode.addItem("auf dem neuen Rechner aus dem Internet laden (ollama pull – kleines Paket)", "internet")
+        self.cb_mode.setCurrentIndex(max(0, self.cb_mode.findData(getattr(st, "ki_export_art", "datei"))))
+        self.cb_mode.currentIndexChanged.connect(lambda _: self._update_total())
+        mode = QHBoxLayout()
+        mode.addWidget(QLabel("Gewählte Modelle:"))
+        mode.addWidget(self.cb_mode, 1)
+        self._mode_row = QLabel()
+        if with_mode:
+            lay.addLayout(mode)
+        else:
+            self.cb_mode.hide()
+            self.cb_mode.setCurrentIndex(0)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.button(QDialogButtonBox.StandardButton.Ok).setText("Mitnehmen")
         bb.accepted.connect(self._accept)
@@ -148,13 +162,24 @@ class ModelsDialog(QDialog):
         blobs = {b for m in self.models if m["name"] in names for b in m["blobs"]}
         return sum(b.stat().st_size for b in blobs if b.exists())
 
+    @property
+    def mode(self) -> str:
+        """'datei' (Modell-Dateien mitnehmen) oder 'internet' (nur die Liste; auf dem neuen Rechner laden)."""
+        return self.cb_mode.currentData() or "datei"
+
     def _update_total(self) -> None:
         names = self.selected()
-        self.total.setText(f"{len(names)} Modell(e), zusammen {modelpack.size_text(self.size_of(names))} "
-                           "(gemeinsame Bausteine nur einmal)." if names else "Kein Modell gewählt.")
+        if not hasattr(self, "cb_mode"):
+            return
+        how = (" – werden auf dem neuen Rechner aus dem Internet geladen" if self.mode == "internet"
+               else " (gemeinsame Bausteine nur einmal)")
+        self.total.setText(f"{len(names)} Modell(e), zusammen {modelpack.size_text(self.size_of(names))}{how}."
+                           if names else "Kein Modell gewählt.")
 
     def _accept(self) -> None:
         st = Settings.load()
         st.ki_export_messungen = self.last.value()
+        if self.cb_mode.isVisible() or not self.cb_mode.isHidden():
+            st.ki_export_art = self.mode
         st.save()
         self.accept()

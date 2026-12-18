@@ -27,9 +27,16 @@ KI-Vergleichen (Treffer %, Note, Sekunden, Anzahl Messungen, Zeitraum; je Varian
 einstellbar: **Durchschnitt ueber die letzten X Messungen** (0 = alle; wird gemerkt). Vorgewaehlt sind die
 eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehlen einmal).
 
-- *Datei > Programm bauen* (PyInstaller/Nuitka): fragt ebenfalls nach Benutzerdaten und KI-Modellen. Beides
-  kommt ins ZIP-Paket (Ordner `ki-modelle`); mit Setup liegen zusaetzlich `rechnungs-sortierer-daten_….zip`
-  und `rechnungs-sortierer-modelle_….zip` neben der Setup.exe - die Setup.exe spielt beides ein.
+- *Datei > Programm bauen* (PyInstaller/Nuitka): fragt nach Benutzerdaten und KI-Modellen; im Modell-Dialog
+  unten waehlbar: **als Datei mitnehmen** oder **auf dem neuen Rechner aus dem Internet laden** (`ollama pull`).
+  - *Mit Setup* (Haken, braucht Inno Setup): **eine** Datei `Rechnungs-Sortierer-Setup_…_mit-Daten.exe` -
+    Programm und Benutzerdaten stecken darin, Doppelklick installiert alles. KI-Modelle passen nicht in eine
+    EXE (mehrere GB): als Datei liegen sie als `rechnungs-sortierer-modelle_….zip` daneben (die Setup.exe spielt
+    sie ein); bei *aus dem Internet* bietet die Setup.exe am Schluss «KI-Modelle aus dem Internet laden» an.
+  - *Ohne Setup*: ZIP-Paket mit `Installieren.bat` (Modelle im Ordner `ki-modelle` bzw. `ki-modelle.txt`).
+  - Ist das Ziel FAT32 (viele USB-Sticks) und wird eine Datei groesser als 4 GB, warnt die App vorher. Scheitert
+    das Kopieren ins Ziel, steht im Protokoll, wo die Dateien liegen (`dist\`). *Ordner oeffnen* im
+    Fertig-Fenster oeffnet den gewaehlten Ordner.
 - *Ganze App*: die Modelle kommen als Ordner `ki-modelle` ins Installationspaket; `Installieren.bat` spielt
   sie ohne Internet ein (dann entfaellt die Frage nach dem Herunterladen).
 - *Nur Benutzerdaten*: zusaetzlich `rechnungs-sortierer-modelle_JJJJ-MM-TT.zip` neben dem Datenpaket; beim

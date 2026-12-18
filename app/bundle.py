@@ -95,7 +95,7 @@ Entfernen:          Einstellungen > Apps > Rechnungs-Sortierer > Deinstallieren
 
 
 def build(target: Path | None = None, with_data: bool = True, models: list[str] | None = None,
-          progress=None) -> Path:
+          progress=None, pull: list[str] | None = None) -> Path:
     """Installationspaket schreiben. Liefert den Pfad.
 
     Laeuft das Programm als fertiges Programm (PyInstaller/Nuitka), wird der Programmordner selbst
@@ -107,7 +107,7 @@ def build(target: Path | None = None, with_data: bool = True, models: list[str] 
         target = target / default_target(with_data).name
     target.parent.mkdir(parents=True, exist_ok=True)
     if is_frozen():
-        return build_frozen(target, with_data, models=models, progress=progress)
+        return build_frozen(target, with_data, models=models, progress=progress, pull=pull)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         inst = APP_DIR / "installer"
         z.write(inst / "Installieren.bat", f"{TOP}/Installieren.bat")
@@ -128,11 +128,14 @@ def build(target: Path | None = None, with_data: bool = True, models: list[str] 
         if models:                                   # KI-Modelle: Ordner ki-modelle (unkomprimiert)
             from app.llm.modelpack import PREFIX, add_to_zip
             add_to_zip(z, models, f"{TOP}/{PREFIX}", progress=progress)
+        if pull:                                     # oder: Liste - der Installer laedt sie aus dem Internet
+            from app.llm.modelpack import LIST_NAME
+            z.writestr(f"{TOP}/{LIST_NAME}", "# KI-Modelle (ollama pull)\n" + "\n".join(pull) + "\n")
     return target
 
 
 def build_frozen(target: Path, with_data: bool = True, program: Path | None = None,
-                 models: list[str] | None = None, progress=None) -> Path:
+                 models: list[str] | None = None, progress=None, pull: list[str] | None = None) -> Path:
     """Paket aus dem Ordner des fertigen Programms (Rechnungs-Sortierer.exe ...) + Installer ohne Python."""
     from app.settings import program_dir
     program = program or program_dir()
@@ -156,4 +159,7 @@ def build_frozen(target: Path, with_data: bool = True, program: Path | None = No
         if models:                                   # KI-Modelle: Ordner ki-modelle (unkomprimiert)
             from app.llm.modelpack import PREFIX, add_to_zip
             add_to_zip(z, models, f"{TOP}/{PREFIX}", progress=progress)
+        if pull:                                     # oder: Liste - der Installer laedt sie aus dem Internet
+            from app.llm.modelpack import LIST_NAME
+            z.writestr(f"{TOP}/{LIST_NAME}", "# KI-Modelle (ollama pull)\n" + "\n".join(pull) + "\n")
     return target

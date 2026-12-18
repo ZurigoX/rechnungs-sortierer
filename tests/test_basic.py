@@ -3140,7 +3140,7 @@ def test_gui_build_menu(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
     asked = []
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: asked.append(a[2]) or str(target))
-    w.choose_models = lambda: []
+    w.choose_models = lambda **k: []
     monkeypatch.setattr(bt, "build_command", lambda v, s, t=None, *a, **k: [sys.executable, "-c",
                         "print('Programmordner: C:/dist/X'); print('Paket: C:/dist/X.zip')"])
     shown = []
@@ -6772,12 +6772,12 @@ def test_build_program_asks_for_models_and_packs_them(tmp_path, monkeypatch):
         ["--daten", "--modelle", "a:1b", "b:2b"]
     w = MainWindow(use_ocr=False)
     asked, cmds = [], []
-    w.choose_models = lambda: asked.append(1) or ["gemma3:4b"]
+    w.choose_models = lambda **k: asked.append(k) or ["gemma3:4b"]
     monkeypatch.setattr(bt, "build_command", lambda *a: cmds.append(a) or [sys.executable, "-c",
                                                                           "print('Paket: C:/dist/X.zip')"])
     monkeypatch.setattr(QMessageBox, "show", lambda self: None)
     assert w.build_program("pyinstaller", ask=False)
-    assert asked and cmds[0][3:] == (True, ["gemma3:4b"])                  # Daten + Modelle an bauen.py
+    assert asked == [{"with_mode": True}] and cmds[0][3:5] == (True, ["gemma3:4b"])   # Daten + Modelle
     import time
     end = time.time() + 20
     while time.time() < end and w.build_proc is not None:
@@ -6798,9 +6798,141 @@ def test_build_program_asks_for_models_and_packs_them(tmp_path, monkeypatch):
         names = z.namelist()
     assert any(n.endswith("ki-modelle/" + modelpack.MARKER) for n in names)
     assert any("rechnungs-sortierer-daten_" in n for n in names)
-    extras = bauen.extras_for_setup(tmp_path / "dist", True, ["gemma3:4b"])
-    assert sorted(x.name.split("_")[0] for x in extras) == ["rechnungs-sortierer-daten", "rechnungs-sortierer-modelle"]
+    extras = bauen.extras_for_setup(tmp_path / "dist", ["gemma3:4b"])
+    assert [x.name.split("_")[0] for x in extras] == ["rechnungs-sortierer-modelle"]  # Daten: in der Setup.exe
     iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
     assert "--modelle-import" in iss and "rechnungs-sortierer-modelle*.zip" in iss
+    w._closing_asked = True
+    w.close()
+
+
+def _bauen_module(monkeypatch, tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bauen", Path(__file__).parent.parent / "packaging" / "bauen.py")
+    bauen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bauen)
+    prog = tmp_path / "prog"
+    prog.mkdir(exist_ok=True)
+    (prog / "Rechnungs-Sortierer.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(bauen, "DIST", tmp_path / "dist")
+    monkeypatch.setattr(bauen, "build_pyinstaller", lambda: prog)
+    monkeypatch.setattr(bauen, "add_tesseract", lambda out: True)
+    monkeypatch.setattr(bauen, "smoke_test", lambda out: None)
+    return bauen
+
+
+def test_setup_is_one_file_with_data_models_beside_or_from_internet(tmp_path, monkeypatch, capsys):
+    """Wunsch 2026.12.18: eine Setup.exe wie ein normales Setup; Daten darin, Modelle daneben oder aus dem Netz."""
+    import shutil
+    from app import buildtools
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_iscc(cmd):                                   # Inno Setup: erzeugt die EXE, merkt sich die Angaben
+        calls.append(cmd)
+        d = dict(a[2:].split("=", 1) for a in cmd if a.startswith("/D"))
+        if "DataZip" in d:
+            assert Path(d["DataZip"]).exists()
+        if "ModelList" in d:
+            assert Path(d["ModelList"]).read_text(encoding="utf-8").splitlines()[1:] == ["gemma3:4b"]
+        Path(d["OutDir"], d["OutName"] + ".exe").write_bytes(b"MZ setup")
+    monkeypatch.setattr(bauen, "run", fake_iscc)
+    monkeypatch.setattr(buildtools, "find_iscc", lambda: "ISCC.exe")
+    ziel = tmp_path / "USB"
+    # Modelle als Datei: Setup.exe (mit Daten) + Modell-ZIP, beides im Ziel; kein ZIP-Paket
+    assert bauen.main(["pyinstaller", "--setup", "--daten", "--modelle", "gemma3:4b", "--ziel", str(ziel)]) == 0
+    out = capsys.readouterr().out
+    names = sorted(p.name for p in ziel.iterdir())
+    assert names[0].startswith("Rechnungs-Sortierer-Setup_") and names[0].endswith("_pyinstaller_mit-Daten.exe")
+    assert names[1].startswith("rechnungs-sortierer-modelle_") and len(names) == 2
+    assert "/DDataZip=" in " ".join(calls[0]) and "/DModelList=" not in " ".join(calls[0])
+    res = buildtools.parse_result(out)
+    assert Path(res["Setup"]).parent == ziel and "Paket" not in res
+    # Modelle aus dem Internet: nur EINE Datei
+    shutil.rmtree(ziel)
+    assert bauen.main(["pyinstaller", "--setup", "--daten", "--modelle", "gemma3:4b", "--modelle-internet",
+                       "--ziel", str(ziel)]) == 0
+    assert len(list(ziel.iterdir())) == 1 and "/DModelList=" in " ".join(calls[-1])
+    # Kopieren scheitert (z. B. FAT32 > 4 GB): klare Meldung, Dateien bleiben in dist
+    def boom(*a, **k):
+        raise OSError(27, "File too large")
+    monkeypatch.setattr(bauen.shutil, "copy2", boom)
+    assert bauen.main(["pyinstaller", "--setup", "--ziel", str(tmp_path / "USB2")]) == 3
+    out = capsys.readouterr().out
+    assert "FEHLER: Kopieren nach" in out and "Liegt in:" in out
+    iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
+    assert "#ifdef DataZip" in iss and "CanPullModels" in iss and "--modelle-laden-liste" in iss
+
+
+def test_pull_models_and_zip_package_with_list(tmp_path, monkeypatch, capsys):
+    import zipfile
+    from app.bundle import TOP, build
+    from app.cli import main
+    from app.llm import modelpack
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    ran = []
+    assert modelpack.pull_models(["a:1b", "b:2b"], runner=lambda c: ran.append(c) or 0, ollama="ollama") == \
+        ["a:1b: geladen", "b:2b: geladen"] and ran[1] == ["ollama", "pull", "b:2b"]
+    monkeypatch.setattr(modelpack, "find_ollama", lambda: None)
+    assert "nicht installiert" in modelpack.pull_models(["a:1b"])[0]
+    lst = modelpack.write_list(["a:1b", "b:2b"], tmp_path / "ki-modelle.txt")
+    assert modelpack.read_list(lst) == ["a:1b", "b:2b"]
+    assert main(["--modelle-laden-liste", str(lst)]) == 2                    # ohne Ollama: Fehlercode, Hinweis
+    assert "ollama.com/download" in capsys.readouterr().out
+    pkg = build(tmp_path / "p.zip", with_data=False, pull=["a:1b"])        # ZIP-Paket: nur die Liste
+    with zipfile.ZipFile(pkg) as z:
+        assert z.read(f"{TOP}/ki-modelle.txt").decode().splitlines()[1:] == ["a:1b"]
+    for f in ("install.ps1", "install_fertig.ps1"):
+        ps = (Path(__file__).parent.parent / "app" / "installer" / f).read_bytes()
+        assert b"ki-modelle.txt" in ps and ps.count(b"\r\n") == ps.count(b"\n")   # Windows-Zeilenenden
+
+
+def test_fat32_warning_and_open_built_folder(tmp_path, monkeypatch):
+    app = _qt()
+    import sys
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app import buildtools as bt
+    from app.gui.main import MainWindow
+    from app.gui.models_dialog import ModelsDialog
+    from app.storage import volume
+    assert volume.too_big_for("E:\\", 5 * 1024 ** 3, fs="FAT32") and not volume.too_big_for("E:\\", 10, fs="FAT32")
+    assert not volume.too_big_for("E:\\", 5 * 1024 ** 3, fs="exFAT")
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    # Modell-Dialog beim Bauen: Datei oder Internet (gemerkt)
+    dlg = ModelsDialog(None, with_mode=True)
+    dlg.cb_mode.setCurrentIndex(dlg.cb_mode.findData("internet"))
+    assert dlg.mode == "internet" and "Internet" in dlg.total.text() or not dlg.selected()
+    dlg._accept()
+    assert Settings.load().ki_export_art == "internet"
+    w = MainWindow(use_ocr=False)
+    w.act_build_setup.setChecked(False)
+    answers = [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]   # Daten ja, FAT32: abbrechen
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "USB"))
+    monkeypatch.setattr(volume, "filesystem", lambda p: "FAT32")
+
+    def pick(**k):
+        w._models_internet, w._models_bytes = False, 6 * 1024 ** 3
+        return ["qwen3.5:9b"]
+    w.choose_models = pick
+    cmds = []
+    monkeypatch.setattr(bt, "build_command", lambda *a: cmds.append(a) or [sys.executable, "-c", "print(1)"])
+    assert w.build_program("pyinstaller", ask=False) is False and not cmds   # gewarnt, nicht gebaut
+    assert "FAT32" in w.log.toPlainText()
+    # Fertig-Dialog: 'Ordner öffnen' oeffnet den Ordner, in dem die Setup.exe wirklich liegt
+    opened = []
+    w._open_folder = lambda f, select=None: opened.append(f)
+    (tmp_path / "USB").mkdir()
+    monkeypatch.setattr(QMessageBox, "show", lambda self: None)
+    w._build_out = [f"Setup:          {tmp_path / 'USB' / 'Rechnungs-Sortierer-Setup_1_pyinstaller.exe'}"]
+    w.build_proc = None
+    w._build_finished("pyinstaller", 0)
+    w.open_built_folder()
+    assert opened == [tmp_path / "USB"]
     w._closing_asked = True
     w.close()

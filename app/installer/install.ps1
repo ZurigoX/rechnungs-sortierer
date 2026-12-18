@@ -197,6 +197,14 @@ try {
             winget install -e --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements | Out-Host
         } else { Warnung "winget fehlt. Ollama von https://ollama.com/download installieren." }
     }
+    $liste = Join-Path $PaketDir "ki-modelle.txt"
+    if ((Test-Path $ollamaExe) -and -not $modelleDa -and (Test-Path $liste)) {
+        $namen = Get-Content $liste | Where-Object { $_ -and -not $_.StartsWith("#") }
+        if (Frage ("KI-Modelle aus dem Internet laden (" + ($namen -join ", ") + ")?") $true) {
+            foreach ($n in $namen) { & $ollamaExe pull $n }
+            $modelleDa = $true
+        }
+    }
     if ((Test-Path $ollamaExe) -and -not $modelleDa -and (Frage "KI-Modell herunterladen (qwen2.5:7b, ca. 4.7 GB)?" $false)) {
         & $ollamaExe pull qwen2.5:7b | Out-Host
     }

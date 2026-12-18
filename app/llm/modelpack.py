@@ -286,3 +286,45 @@ def find_package(folder: Path) -> Path | None:
         return folder / PREFIX
     zips = sorted(folder.glob("rechnungs-sortierer-modelle*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     return zips[0] if zips else None
+
+
+# ---------------------------------------------------------------- aus dem Internet laden (ollama pull)
+LIST_NAME = "ki-modelle.txt"
+
+
+def find_ollama() -> str | None:
+    """ollama.exe (PATH oder Standard-Installation unter %LOCALAPPDATA%\\Programs\\Ollama)."""
+    exe = shutil.which("ollama")
+    if exe:
+        return exe
+    cand = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+    return str(cand) if os.environ.get("LOCALAPPDATA") and cand.exists() else None
+
+
+def write_list(names: list[str], target: Path) -> Path:
+    """Liste der Modelle fuer den neuen Rechner (eine Zeile je Modell)."""
+    target = Path(target)
+    target.write_text("# KI-Modelle fuer den Rechnungs-Sortierer (ollama pull)\n" + "\n".join(names) + "\n",
+                      encoding="utf-8")
+    return target
+
+
+def read_list(path: Path) -> list[str]:
+    return [ln.strip() for ln in Path(path).read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def pull_models(names: list[str], runner=None, ollama: str | None = None) -> list[str]:
+    """Modelle mit 'ollama pull' laden (Fortschritt erscheint im Konsolenfenster). Liefert Meldungen."""
+    import subprocess
+    exe = ollama or find_ollama()
+    if not exe:
+        return ["Ollama ist nicht installiert - zuerst https://ollama.com/download installieren, dann in der App "
+                "(oder mit 'ollama pull NAME') die Modelle laden: " + ", ".join(names)]
+    run = runner or (lambda cmd: subprocess.run(cmd).returncode)
+    msgs = []
+    for n in names:
+        print(f"\n=== KI-Modell laden: {n} ===", flush=True)
+        code = run([exe, "pull", n])
+        msgs.append(f"{n}: {'geladen' if code == 0 else f'FEHLER (Code {code})'}")
+    return msgs

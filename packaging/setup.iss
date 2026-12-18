@@ -1,8 +1,9 @@
 ; Inno-Setup-Skript fuer das fertige Programm (PyInstaller- oder Nuitka-Ordner)
 ; Aufruf (macht bauen.py):  ISCC /DSourceDir=... /DAppVersion=0.9.3 /DVariant=pyinstaller /DOutDir=... setup.iss
 ; Installiert ohne Administratorrechte nach %LOCALAPPDATA%\Programs\Rechnungs-Sortierer.
-; Liegt neben der Setup-Datei ein Datenpaket (rechnungs-sortierer-daten_*.zip), wird es uebernommen,
-; ebenso KI-Modelle (rechnungs-sortierer-modelle_*.zip; Ollama muss installiert sein oder werden).
+; Benutzerdaten: in die Setup.exe eingebettet (/DDataZip=...) oder als rechnungs-sortierer-daten_*.zip daneben.
+; KI-Modelle: rechnungs-sortierer-modelle_*.zip daneben (zu gross fuer eine EXE) - oder mit /DModelList=...
+; eine Liste: am Schluss bietet das Setup an, sie aus dem Internet zu laden (ollama pull).
 
 #ifndef SourceDir
   #define SourceDir "..\dist\Rechnungs-Sortierer"
@@ -16,6 +17,9 @@
 #ifndef OutDir
   #define OutDir "..\dist"
 #endif
+#ifndef OutName
+  #define OutName "Rechnungs-Sortierer-Setup_" + AppVersion + "_" + Variant
+#endif
 
 [Setup]
 AppId={{6F1C2A57-8B3E-4D59-9C0A-2B7E5D1F4A11}
@@ -27,7 +31,7 @@ DisableProgramGroupPage=yes
 DefaultGroupName=Rechnungs-Sortierer
 PrivilegesRequired=lowest
 OutputDir={#OutDir}
-OutputBaseFilename=Rechnungs-Sortierer-Setup_{#AppVersion}_{#Variant}
+OutputBaseFilename={#OutName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -43,6 +47,13 @@ Name: "desktopicon"; Description: "Symbol auf dem Desktop"; GroupDescription: "Z
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef DataZip
+; {tmp} raeumt Setup beim Beenden selbst weg (nicht deleteafterinstall: sonst evtl. vor dem Import geloescht)
+Source: "{#DataZip}"; DestDir: "{tmp}"; DestName: "rechnungs-sortierer-daten.zip"
+#endif
+#ifdef ModelList
+Source: "{#ModelList}"; DestDir: "{app}"; DestName: "ki-modelle.txt"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Rechnungs-Sortierer"; Filename: "{app}\Rechnungs-Sortierer.exe"
@@ -55,6 +66,11 @@ Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:D
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code:ModelZip}"""; \
   StatusMsg: "KI-Modelle einspielen (kann einige Minuten dauern) ..."; Flags: runhidden waituntilterminated; \
   Check: HasModelZip
+#ifdef ModelList
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
+  Description: "KI-Modelle aus dem Internet laden ({#ModelNames}; braucht Ollama, mehrere GB)"; \
+  Flags: postinstall waituntilterminated skipifsilent; Check: CanPullModels
+#endif
 Filename: "{app}\Rechnungs-Sortierer.exe"; Description: "Rechnungs-Sortierer starten"; \
   Flags: nowait postinstall skipifsilent
 
@@ -67,6 +83,11 @@ var
   R: TFindRec;
 begin
   Result := '';
+  if FileExists(ExpandConstant('{tmp}\rechnungs-sortierer-daten.zip')) then
+  begin
+    Result := ExpandConstant('{tmp}\rechnungs-sortierer-daten.zip');   { in die Setup.exe eingebettet }
+    exit;
+  end;
   if FindFirst(ExpandConstant('{src}\rechnungs-sortierer-daten*.zip'), R) then
   begin
     Result := ExpandConstant('{src}\') + R.Name;
@@ -104,6 +125,12 @@ end;
 function ModelZip(Param: String): String;
 begin
   Result := ModelZipPath;
+end;
+
+function CanPullModels(): Boolean;
+begin
+  { Modelle liegen nicht als Datei daneben -> aus dem Internet laden anbieten }
+  Result := (not HasModelZip()) and FileExists(ExpandConstant('{app}\ki-modelle.txt'));
 end;
 
 function CliExe(Param: String): String;

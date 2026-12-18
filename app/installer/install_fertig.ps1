@@ -64,6 +64,15 @@ try {
             Cli --modelle-import $modelle | Out-Host
         }
     }
+    $liste = Join-Path $PaketDir "ki-modelle.txt"
+    if (-not $modelle -and (Test-Path $liste)) {
+        Schritt "KI-Modelle aus dem Internet"
+        Info ("Vorgesehen: " + ((Get-Content $liste | Where-Object { $_ -and -not $_.StartsWith("#") }) -join ", "))
+        $a = if ($OhneFragen) { "n" } else { Read-Host "    Jetzt laden (braucht Ollama und Internet, mehrere GB)? [J/n]" }
+        if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
+            Cli --modelle-laden-liste $liste | Out-Host
+        }
+    }
 
     Schritt "Verknuepfungen"
     $shell = New-Object -ComObject WScript.Shell

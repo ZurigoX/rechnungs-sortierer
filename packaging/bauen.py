@@ -123,7 +123,8 @@ def add_tesseract(out: Path) -> bool:
 
 
 # ---------------------------------------------------------------- Pakete
-def make_zip(out: Path, variant: str, with_data: bool = False, models: list[str] | None = None) -> Path:
+def make_zip(out: Path, variant: str, with_data: bool = False, models: list[str] | None = None,
+             pull: list[str] | None = None) -> Path:
     sys.path.insert(0, str(ROOT))
     from app.bundle import build_frozen
     target = DIST / f"Rechnungs-Sortierer-{variant}_{version()}.zip"
@@ -136,34 +137,46 @@ def make_zip(out: Path, variant: str, with_data: bool = False, models: list[str]
             print(f"KI-Modelle ins Paket: {pct} %", flush=True)
     if models:
         print(f"KI-Modelle mitnehmen: {', '.join(models)}", flush=True)
-    build_frozen(target, with_data=with_data, program=out, models=models, progress=progress)
+    build_frozen(target, with_data=with_data, program=out, models=models, progress=progress, pull=pull)
     return target
 
 
-def extras_for_setup(folder: Path, with_data: bool, models: list[str] | None) -> list[Path]:
-    """Neben die Setup.exe: Datenpaket und KI-Modelle (Setup.exe spielt beides ein, wenn es daneben liegt)."""
+def extras_for_setup(folder: Path, models: list[str] | None) -> list[Path]:
+    """Neben die Setup.exe: nur die KI-Modelle (zu gross fuer eine EXE). Die Benutzerdaten sind in der Setup.exe."""
     sys.path.insert(0, str(ROOT))
     from datetime import datetime
-    out = []
-    if with_data:
-        from app.datenpaket import export_data
-        out.append(export_data(folder / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip"))
-    if models:
-        from app.llm.modelpack import export_models
-        out.append(export_models(models, folder / f"rechnungs-sortierer-modelle_{datetime.now():%Y-%m-%d}.zip"))
-    return out
+    if not models:
+        return []
+    from app.llm.modelpack import export_models
+    return [export_models(models, folder / f"rechnungs-sortierer-modelle_{datetime.now():%Y-%m-%d}.zip")]
 
 
-def make_setup(out: Path, variant: str) -> Path | None:
+def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str] | None = None) -> Path | None:
+    """Setup.exe (Inno Setup). with_data: Benutzerdaten IN die Setup.exe (eine einzige Datei);
+    pull: Modellliste - die Setup.exe bietet am Schluss an, sie aus dem Internet zu laden."""
     sys.path.insert(0, str(ROOT))
     from app.buildtools import find_iscc
     iscc = find_iscc()
     if not iscc:
         print("Inno Setup nicht gefunden - kein Setup.exe (installieren: winget install JRSoftware.InnoSetup).")
         return None
+    extra = []
+    work = DIST / "_setup"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    if with_data:
+        from app.datenpaket import export_data
+        data = export_data(work / "rechnungs-sortierer-daten.zip")
+        extra.append(f"/DDataZip={data}")
+        print(f"Benutzerdaten in die Setup.exe: {data.stat().st_size / 1e6:.1f} MB", flush=True)
+    if pull:
+        from app.llm.modelpack import write_list
+        extra += [f"/DModelList={write_list(pull, work / 'ki-modelle.txt')}", f"/DModelNames={', '.join(pull)}"]
+    name = f"Rechnungs-Sortierer-Setup_{version()}_{variant}" + ("_mit-Daten" if with_data else "")
     run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DVariant={variant}", f"/DOutDir={DIST}",
-         str(ROOT / "packaging" / "setup.iss")])
-    return DIST / f"Rechnungs-Sortierer-Setup_{version()}_{variant}.exe"
+         f"/DOutName={name}", *extra, str(ROOT / "packaging" / "setup.iss")])
+    shutil.rmtree(work, ignore_errors=True)
+    return DIST / f"{name}.exe"
 
 
 def smoke_test(out: Path) -> None:
@@ -185,25 +198,44 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ziel", help="Paket (ZIP) und Setup zusaetzlich in diesen Ordner kopieren")
     ap.add_argument("--daten", action="store_true", help="Benutzerdaten mitnehmen (ins Paket, neben die Setup.exe)")
     ap.add_argument("--modelle", nargs="+", metavar="MODELL", help="diese KI-Modelle (Ollama) mitnehmen")
+    ap.add_argument("--modelle-internet", action="store_true",
+                    help="mit --modelle: nicht mitnehmen, sondern auf dem neuen Rechner aus dem Internet laden")
     args = ap.parse_args(argv)
+    files = None if args.modelle_internet else args.modelle      # Modell-Dateien mitnehmen
+    pull = args.modelle if args.modelle_internet else None       # oder nur die Liste (ollama pull)
     DIST.mkdir(exist_ok=True)
     out = build_pyinstaller() if args.variante == "pyinstaller" else build_nuitka()
     if not args.ohne_tesseract:
         add_tesseract(out)
     smoke_test(out)
     print(f"Programmordner: {out}")
-    pkg = make_zip(out, args.variante, args.daten, args.modelle)
-    setup = make_setup(out, args.variante) if args.setup else None
-    extras = extras_for_setup(DIST, args.daten, args.modelle) if setup else []
+    if args.setup:                                  # Setup: EINE Datei (Programm + Daten), Modelle daneben
+        setup = make_setup(out, args.variante, args.daten, pull)
+        pkg = None if setup else make_zip(out, args.variante, args.daten, files, pull)
+    else:
+        setup, pkg = None, make_zip(out, args.variante, args.daten, files, pull)
+    extras = extras_for_setup(DIST, files) if setup else []
     if args.ziel:                                   # gewaehlter Ordner (z. B. USB-Stick, Netzlaufwerk)
         ziel = Path(args.ziel)
-        ziel.mkdir(parents=True, exist_ok=True)
-        if ziel.resolve() != Path(pkg).parent.resolve():
-            pkg = Path(shutil.copy2(pkg, ziel / Path(pkg).name))
-            if setup:
-                setup = Path(shutil.copy2(setup, ziel / Path(setup).name))
-                extras = [Path(shutil.copy2(x, ziel / x.name)) for x in extras]
-    print(f"Paket:          {pkg}")
+        made = [p for p in (pkg, setup, *extras) if p]
+        try:
+            ziel.mkdir(parents=True, exist_ok=True)
+            if ziel.resolve() != DIST.resolve():
+                copied = [Path(shutil.copy2(p, ziel / Path(p).name)) for p in made]
+                pkg = copied[0] if pkg else None
+                setup = copied[1 if pkg else 0] if setup else None
+                extras = copied[len(copied) - len(extras):] if extras else []
+        except OSError as e:
+            big = max((Path(p).stat().st_size for p in made), default=0)
+            print(f"FEHLER: Kopieren nach {ziel} fehlgeschlagen: {e}")
+            if big > 4 * 1024 ** 3 - 1:
+                print("Grund vermutlich: das Ziel ist FAT32 (keine Dateien ueber 4 GB). Die Dateien liegen in "
+                      f"{DIST}.")
+            for p in made:
+                print(f"Liegt in:       {p}")
+            return 3
+    if pkg:
+        print(f"Paket:          {pkg}")
     for x in extras:
         print(f"Neben Setup:    {x}")
     if setup:

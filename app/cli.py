@@ -1037,6 +1037,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="mit --modelle: Durchschnitt ueber die letzten X Messungen (0 = alle; Standard: Einstellung)")
     ap.add_argument("--mit-modellen", nargs="+", metavar="MODELL",
                     help="mit --app-export/--daten-export: diese KI-Modelle mitnehmen (z. B. qwen3.5:9b)")
+    ap.add_argument("--modelle-laden", nargs="+", metavar="MODELL",
+                    help="KI-Modelle aus dem Internet laden (ollama pull)")
+    ap.add_argument("--modelle-laden-liste", metavar="DATEI",
+                    help="KI-Modelle aus einer Liste laden (ki-modelle.txt, vom Setup verwendet)")
     ap.add_argument("--modelle-import", metavar="PAKET",
                     help="KI-Modelle einspielen (rechnungs-sortierer-modelle_*.zip oder Ordner ki-modelle)")
     ap.add_argument("--version", action="store_true", help="Programmversion anzeigen")
@@ -1105,6 +1109,18 @@ def main(argv: list[str] | None = None) -> int:
             if not vs:
                 print("      noch nicht verglichen")
         return 0
+    if args.modelle_laden or args.modelle_laden_liste:
+        from app.llm.modelpack import pull_models, read_list
+        names = list(args.modelle_laden or []) + (read_list(Path(args.modelle_laden_liste))
+                                                 if args.modelle_laden_liste else [])
+        msgs = pull_models(names)
+        print("\n".join(msgs))
+        if sys.stdin and sys.stdin.isatty():        # Fenster vom Setup: offen lassen, bis gelesen
+            try:
+                input("\nFertig - Enter druecken zum Schliessen.")
+            except EOFError:
+                pass
+        return 0 if all("FEHLER" not in m and "nicht installiert" not in m for m in msgs) else 2
     if args.modelle_import:
         from app.llm.modelpack import import_models
         try:
