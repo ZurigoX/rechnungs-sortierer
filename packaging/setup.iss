@@ -1,7 +1,8 @@
 ; Inno-Setup-Skript fuer das fertige Programm (PyInstaller- oder Nuitka-Ordner)
 ; Aufruf (macht bauen.py):  ISCC /DSourceDir=... /DAppVersion=0.9.3 /DVariant=pyinstaller /DOutDir=... setup.iss
 ; Installiert ohne Administratorrechte nach %LOCALAPPDATA%\Programs\Rechnungs-Sortierer.
-; Liegt neben der Setup-Datei ein Datenpaket (rechnungs-sortierer-daten_*.zip), wird es uebernommen.
+; Liegt neben der Setup-Datei ein Datenpaket (rechnungs-sortierer-daten_*.zip), wird es uebernommen,
+; ebenso KI-Modelle (rechnungs-sortierer-modelle_*.zip; Ollama muss installiert sein oder werden).
 
 #ifndef SourceDir
   #define SourceDir "..\dist\Rechnungs-Sortierer"
@@ -51,6 +52,9 @@ Name: "{autodesktop}\Rechnungs-Sortierer"; Filename: "{app}\Rechnungs-Sortierer.
 [Run]
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:DataZip}"""; \
   StatusMsg: "Benutzerdaten übernehmen ..."; Flags: runhidden waituntilterminated; Check: HasDataZip
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code:ModelZip}"""; \
+  StatusMsg: "KI-Modelle einspielen (kann einige Minuten dauern) ..."; Flags: runhidden waituntilterminated; \
+  Check: HasModelZip
 Filename: "{app}\Rechnungs-Sortierer.exe"; Description: "Rechnungs-Sortierer starten"; \
   Flags: nowait postinstall skipifsilent
 
@@ -79,6 +83,27 @@ end;
 function DataZip(Param: String): String;
 begin
   Result := DataZipPath;
+end;
+
+var
+  ModelZipPath: String;
+
+function HasModelZip(): Boolean;
+var
+  R: TFindRec;
+begin
+  ModelZipPath := '';
+  if FindFirst(ExpandConstant('{src}\rechnungs-sortierer-modelle*.zip'), R) then
+  begin
+    ModelZipPath := ExpandConstant('{src}\') + R.Name;
+    FindClose(R);
+  end;
+  Result := ModelZipPath <> '';
+end;
+
+function ModelZip(Param: String): String;
+begin
+  Result := ModelZipPath;
 end;
 
 function CliExe(Param: String): String;

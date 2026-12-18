@@ -1962,10 +1962,18 @@ class MainWindow(QMainWindow):
                 "Die App bleibt währenddessen bedienbar. Fortschritt im Protokoll unten.") \
                 != QMessageBox.StandardButton.Yes:
             return False
+        with_data = QMessageBox.question(
+            self, "Programm bauen", "Benutzerdaten mitnehmen?\n(Profile, Empfänger, Gelerntes, Vorlagen, Lieferanten, "
+            "Kategorien, Typen, Protokolle, KI-Bewertungen – keine PDFs)") == QMessageBox.StandardButton.Yes
+        models = self.choose_models()                    # KI-Modelle mitnehmen? (mit Durchschnittswerten)
+        if models is None:
+            return False
         target = self._ask_build_target()
         if target is None:
             return False
-        cmd = bt.build_command(variant, setup, target or None)
+        cmd = bt.build_command(variant, setup, target or None, with_data, models)
+        if models:
+            self.say(f"KI-Modelle kommen ins Paket: {', '.join(models)}")
         self._build_out = []
         proc = QProcess(self)
         proc.setWorkingDirectory(str(bt.script().parent.parent))

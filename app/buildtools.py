@@ -56,11 +56,13 @@ def find_iscc() -> str | None:
     return shutil.which("ISCC") or next((str(p) for p in cands if p.exists()), None)
 
 
-def build_command(variant: str, setup: bool, target: str | Path | None = None) -> list[str]:
+def build_command(variant: str, setup: bool, target: str | Path | None = None, with_data: bool = False,
+                  models: list[str] | None = None) -> list[str]:
     if variant not in VARIANTS:
         raise ValueError(variant)
     return ([sys.executable, "-u", str(script()), variant] + (["--setup"] if setup else [])
-            + (["--ziel", str(target)] if target else []))
+            + (["--ziel", str(target)] if target else []) + (["--daten"] if with_data else [])
+            + (["--modelle", *models] if models else []))
 
 
 def dist_dir() -> Path:
@@ -71,7 +73,7 @@ def parse_result(output: str) -> dict[str, str]:
     """'Programmordner: ...', 'Paket: ...', 'Setup: ...' aus der Ausgabe von bauen.py."""
     out = {}
     for line in output.splitlines():
-        for key in ("Programmordner", "Paket", "Setup"):
+        for key in ("Programmordner", "Paket", "Setup", "Neben Setup"):
             if line.startswith(key + ":"):
                 out[key] = line.split(":", 1)[1].strip()
     return out

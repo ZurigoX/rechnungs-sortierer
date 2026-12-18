@@ -27,6 +27,9 @@ KI-Vergleichen (Treffer %, Note, Sekunden, Anzahl Messungen, Zeitraum; je Varian
 einstellbar: **Durchschnitt ueber die letzten X Messungen** (0 = alle; wird gemerkt). Vorgewaehlt sind die
 eingestellten Modelle; unten steht die Gesamtgroesse (gemeinsame Bausteine zaehlen einmal).
 
+- *Datei > Programm bauen* (PyInstaller/Nuitka): fragt ebenfalls nach Benutzerdaten und KI-Modellen. Beides
+  kommt ins ZIP-Paket (Ordner `ki-modelle`); mit Setup liegen zusaetzlich `rechnungs-sortierer-daten_….zip`
+  und `rechnungs-sortierer-modelle_….zip` neben der Setup.exe - die Setup.exe spielt beides ein.
 - *Ganze App*: die Modelle kommen als Ordner `ki-modelle` ins Installationspaket; `Installieren.bat` spielt
   sie ohne Internet ein (dann entfaellt die Frage nach dem Herunterladen).
 - *Nur Benutzerdaten*: zusaetzlich `rechnungs-sortierer-modelle_JJJJ-MM-TT.zip` neben dem Datenpaket; beim

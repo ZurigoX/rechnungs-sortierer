@@ -3140,7 +3140,8 @@ def test_gui_build_menu(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
     asked = []
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: asked.append(a[2]) or str(target))
-    monkeypatch.setattr(bt, "build_command", lambda v, s, t=None: [sys.executable, "-c",
+    w.choose_models = lambda: []
+    monkeypatch.setattr(bt, "build_command", lambda v, s, t=None, *a, **k: [sys.executable, "-c",
                         "print('Programmordner: C:/dist/X'); print('Paket: C:/dist/X.zip')"])
     shown = []
     monkeypatch.setattr(QMessageBox, "show", lambda self: shown.append(self.text()))
@@ -6747,5 +6748,59 @@ def test_models_dialog_when_files_not_found_then_folder_chosen(tmp_path, monkeyp
     from PySide6.QtCore import Qt
     top.setCheckState(0, Qt.CheckState.Checked)
     assert dlg.selected() == ["qwen3.5:9b"] and "GB" in dlg.total.text() or "MB" in dlg.total.text()
+    w._closing_asked = True
+    w.close()
+
+
+
+def test_build_program_asks_for_models_and_packs_them(tmp_path, monkeypatch):
+    """Rueckmeldung 2026.12.18: bei 'Programm bauen › PyInstaller (Ordner)' kam keine Abfrage der Modelle."""
+    app = _qt()
+    import importlib.util
+    import sys
+    import zipfile
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app import buildtools as bt
+    from app.gui.main import MainWindow
+    from app.llm import modelpack
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _fake_ollama_models(tmp_path / "models")
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "models"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "Pakete"))
+    assert bt.build_command("pyinstaller", False, None, True, ["a:1b", "b:2b"])[-4:] == \
+        ["--daten", "--modelle", "a:1b", "b:2b"]
+    w = MainWindow(use_ocr=False)
+    asked, cmds = [], []
+    w.choose_models = lambda: asked.append(1) or ["gemma3:4b"]
+    monkeypatch.setattr(bt, "build_command", lambda *a: cmds.append(a) or [sys.executable, "-c",
+                                                                          "print('Paket: C:/dist/X.zip')"])
+    monkeypatch.setattr(QMessageBox, "show", lambda self: None)
+    assert w.build_program("pyinstaller", ask=False)
+    assert asked and cmds[0][3:] == (True, ["gemma3:4b"])                  # Daten + Modelle an bauen.py
+    import time
+    end = time.time() + 20
+    while time.time() < end and w.build_proc is not None:
+        app.processEvents()
+        time.sleep(0.05)
+    assert w.build_proc is None
+    # bauen.py: Modelle ins Paket (ki-modelle) bzw. neben die Setup.exe
+    spec = importlib.util.spec_from_file_location("bauen", Path(__file__).parent.parent / "packaging" / "bauen.py")
+    bauen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bauen)
+    prog = tmp_path / "prog"
+    prog.mkdir()
+    (prog / "Rechnungs-Sortierer.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(bauen, "DIST", tmp_path / "dist")
+    (tmp_path / "dist").mkdir()
+    pkg = bauen.make_zip(prog, "pyinstaller", with_data=True, models=["gemma3:4b"])
+    with zipfile.ZipFile(pkg) as z:
+        names = z.namelist()
+    assert any(n.endswith("ki-modelle/" + modelpack.MARKER) for n in names)
+    assert any("rechnungs-sortierer-daten_" in n for n in names)
+    extras = bauen.extras_for_setup(tmp_path / "dist", True, ["gemma3:4b"])
+    assert sorted(x.name.split("_")[0] for x in extras) == ["rechnungs-sortierer-daten", "rechnungs-sortierer-modelle"]
+    iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
+    assert "--modelle-import" in iss and "rechnungs-sortierer-modelle*.zip" in iss
     w._closing_asked = True
     w.close()

@@ -123,12 +123,35 @@ def add_tesseract(out: Path) -> bool:
 
 
 # ---------------------------------------------------------------- Pakete
-def make_zip(out: Path, variant: str) -> Path:
+def make_zip(out: Path, variant: str, with_data: bool = False, models: list[str] | None = None) -> Path:
     sys.path.insert(0, str(ROOT))
     from app.bundle import build_frozen
     target = DIST / f"Rechnungs-Sortierer-{variant}_{version()}.zip"
-    build_frozen(target, with_data=False, program=out)
+    last = [0]
+
+    def progress(done: int, total: int) -> None:          # fuer das Protokoll der App: alle ~10 %
+        pct = int(100 * done / total) if total else 100
+        if pct >= last[0] + 10 or pct == 100:
+            last[0] = pct
+            print(f"KI-Modelle ins Paket: {pct} %", flush=True)
+    if models:
+        print(f"KI-Modelle mitnehmen: {', '.join(models)}", flush=True)
+    build_frozen(target, with_data=with_data, program=out, models=models, progress=progress)
     return target
+
+
+def extras_for_setup(folder: Path, with_data: bool, models: list[str] | None) -> list[Path]:
+    """Neben die Setup.exe: Datenpaket und KI-Modelle (Setup.exe spielt beides ein, wenn es daneben liegt)."""
+    sys.path.insert(0, str(ROOT))
+    from datetime import datetime
+    out = []
+    if with_data:
+        from app.datenpaket import export_data
+        out.append(export_data(folder / f"rechnungs-sortierer-daten_{datetime.now():%Y-%m-%d}.zip"))
+    if models:
+        from app.llm.modelpack import export_models
+        out.append(export_models(models, folder / f"rechnungs-sortierer-modelle_{datetime.now():%Y-%m-%d}.zip"))
+    return out
 
 
 def make_setup(out: Path, variant: str) -> Path | None:
@@ -160,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--setup", action="store_true", help="zusaetzlich Setup.exe mit Inno Setup")
     ap.add_argument("--ohne-tesseract", action="store_true", help="Texterkennung nicht mitpacken")
     ap.add_argument("--ziel", help="Paket (ZIP) und Setup zusaetzlich in diesen Ordner kopieren")
+    ap.add_argument("--daten", action="store_true", help="Benutzerdaten mitnehmen (ins Paket, neben die Setup.exe)")
+    ap.add_argument("--modelle", nargs="+", metavar="MODELL", help="diese KI-Modelle (Ollama) mitnehmen")
     args = ap.parse_args(argv)
     DIST.mkdir(exist_ok=True)
     out = build_pyinstaller() if args.variante == "pyinstaller" else build_nuitka()
@@ -167,8 +192,9 @@ def main(argv: list[str] | None = None) -> int:
         add_tesseract(out)
     smoke_test(out)
     print(f"Programmordner: {out}")
-    pkg = make_zip(out, args.variante)
+    pkg = make_zip(out, args.variante, args.daten, args.modelle)
     setup = make_setup(out, args.variante) if args.setup else None
+    extras = extras_for_setup(DIST, args.daten, args.modelle) if setup else []
     if args.ziel:                                   # gewaehlter Ordner (z. B. USB-Stick, Netzlaufwerk)
         ziel = Path(args.ziel)
         ziel.mkdir(parents=True, exist_ok=True)
@@ -176,7 +202,10 @@ def main(argv: list[str] | None = None) -> int:
             pkg = Path(shutil.copy2(pkg, ziel / Path(pkg).name))
             if setup:
                 setup = Path(shutil.copy2(setup, ziel / Path(setup).name))
+                extras = [Path(shutil.copy2(x, ziel / x.name)) for x in extras]
     print(f"Paket:          {pkg}")
+    for x in extras:
+        print(f"Neben Setup:    {x}")
     if setup:
         print(f"Setup:          {setup}")
     return 0
