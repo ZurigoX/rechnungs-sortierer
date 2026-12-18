@@ -334,7 +334,8 @@ class Router:
 
     def route_for(self, name: str) -> Route:
         """Route fuer einen von Hand gewaehlten Empfaenger ('?' oder unbekannt = Unbekannt-Weg)."""
-        rec = next((r for r in self.profile.empfaenger if r.name == name), None)
+        from app.profiles import recipient_for_name
+        rec = recipient_for_name(name, self.profile.empfaenger)   # auch 'Markus Zurcher' fuer 'Markus Zürcher'
         return self._route(rec, "von Hand" if rec else "")
 
     def reset_planners(self) -> None:

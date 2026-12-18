@@ -2619,6 +2619,9 @@ class MainWindow(QMainWindow):
                    if t.new_folders else "")
             full = Path(self.session.target_text(d))
             lines.append(escape(str(full)) + new + (link("Ablage", full.parent) if d.root else ""))
+        warn = self.session.recipient_problem(d) if len(self.session.profile.empfaenger) else ""
+        if warn:
+            lines.append(f"<span style='color:#b36b00'>⚠ {escape(warn)}</span>")
         if d.values.get("Bezahlt") and not d.filed:
             user = self.session.stamp_user()
             pos = self.session.stamp_position(d)

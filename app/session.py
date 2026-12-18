@@ -888,6 +888,19 @@ class Session:
             return route.unknown_root, route.unknown_planner, t
         return route.root, route.planner, t
 
+    def recipient_problem(self, d: Doc) -> str:
+        """Hinweis, wenn der Empfaenger zu keinem Empfaenger des Profils passt (dann: Unbekannt-Ordner)."""
+        from app.profiles import recipient_for_name
+        name = d.values.get("Empfaenger", "").strip()
+        if d.filed or not self.profile.unbekannt or not any(r.name for r in self.profile.empfaenger):
+            return ""                                     # ohne Unbekannt-Ordner: erste Ablage (wie bisher)
+        if recipient_for_name(name, self.profile.empfaenger) is not None:
+            return ""
+        names = ", ".join(r.name for r in self.profile.empfaenger if r.name)
+        who = f"«{name}»" if name and name != "?" else "unklar"
+        return (f"Empfänger {who} gehört nicht zum Profil {self.profile.name or ''} ({names}) – deshalb "
+                "Unbekannt-Ordner. Empfänger aus der Liste wählen.")
+
     def target_text(self, d: Doc) -> str:
         if not d.target:
             return ""
@@ -1016,6 +1029,11 @@ class Session:
 
     def set_value(self, i: int, key: str, value: str) -> None:
         d = self.docs[i]
+        if key == "Empfaenger" and value.strip():           # z. B. aus dem Scan markiert: 'Markus Zurcher'
+            from app.profiles import recipient_for_name
+            rec = recipient_for_name(value, self.profile.empfaenger)
+            if rec is not None:
+                value = rec.name
         if d.filed or d.values.get(key, "") == value.strip():
             return
         self.checkpoint(f"{key} ändern")

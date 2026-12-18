@@ -335,6 +335,12 @@ wenn man direkt weitergeht (Strg+Enter, anderes Dokument in der Liste, Bild-Tast
 Ablegen, Schliessen). Vorher ging die Eingabe dann verloren und der Pfad blieb alt. Waehrend des Tippens zeigt
 *Ablage* den Pfad schon als Vorschau.
 
+## Empfaenger und Unbekannt-Ordner
+Der Empfaenger bestimmt die Ablage. Passt er zu keinem Empfaenger des Profils, kommt das Dokument in den
+Unbekannt-Ordner - rechts unter *Ablage* steht dann ein ⚠-Hinweis. Namen werden tolerant zugeordnet: ohne
+Umlaut (`Markus Zurcher`), mit `ue`, mit Zweitnamen (`Markus Daniel Zuercher`), umgekehrt oder leicht verlesen;
+aus dem PDF markierte oder getippte Namen werden auf den Namen im Profil gesetzt.
+
 ## Erkennen: aktuelles Dokument oder alle
 *Erkennen* fragt, wenn die Liste Dokumente hat: **Nur aktuelles Dokument** (wie *Neu erkennen*; Korrekturen
 daran gehen verloren, Strg+Z holt sie zurueck) oder **Alle** (Eingang neu einlesen, Liste und Korrekturen gehen

@@ -6549,3 +6549,29 @@ def test_gui_recognize_asks_current_or_all(tmp_path, monkeypatch):
     assert len(s.docs) == 3 and s.docs[0].values["Leistung"] != "auch von Hand"
     w._closing_asked = True
     w.close()
+
+
+def test_recipient_name_without_umlaut_still_routes_to_own_ablage(tmp_path, monkeypatch):
+    """Screenshot 2026.12.18: Empfaenger 'Markus Zurcher' (aus dem Scan) -> landete im Unbekannt-Ordner."""
+    from app.cli import main
+    from app.profiles import Recipient, recipient_for_name
+    from app.session import Session
+    mz, kz = Recipient("Markus Zürcher", "A", ["M. Zürcher"]), Recipient("Karl Zürcher", "B")
+    for n in ("Markus Zürcher", "Markus Zurcher", "MARKUS ZUERCHER", "Markus Daniel Zurcher", "Zürcher Markus",
+              "Markus Zürchet"):
+        assert recipient_for_name(n, [mz, kz]) is mz, n
+    assert recipient_for_name("Zürcher", [mz, kz]) is None and recipient_for_name("Peter Muster", [mz, kz]) is None
+    assert recipient_for_name("?", [mz]) is None
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    unk = tmp_path / "Unbekannte"
+    assert main(["--profil", "P", "--einstellen", f"unbekannt={unk}"]) == 0
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    s.docs[1].values["Empfaenger"] = "Markus Zurcher"          # alter Wert (z. B. gespeicherte Liste)
+    s.replan()
+    assert s.target_text(s.docs[1]).startswith(str(abl)) and not s.recipient_problem(s.docs[1])
+    s.set_value(1, "Empfaenger", "Markus Daniel Zurcher")       # markiert/eingetippt -> richtiger Name
+    assert s.docs[1].values["Empfaenger"] == "Markus Zürcher"
+    s.set_value(1, "Empfaenger", "Peter Muster")
+    assert s.target_text(s.docs[1]).startswith(str(unk))
+    assert "gehört nicht zum Profil" in s.recipient_problem(s.docs[1])

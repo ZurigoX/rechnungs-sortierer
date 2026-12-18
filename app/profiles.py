@@ -185,6 +185,36 @@ def _name_in(variant: str, words: list[str]) -> bool:
     return False
 
 
+def recipient_for_name(name: str, recipients: list[Recipient]) -> Recipient | None:
+    """Empfaenger des Profils zu einem eingetippten/markierten Namen - auch ohne Umlaut ('Zurcher'), mit
+    Zweitnamen ('Markus Daniel Zuercher'), umgekehrt oder leicht verlesen. None: keiner oder mehrdeutig."""
+    name = (name or "").strip()
+    if not name or name == "?":
+        return None
+    exact = [r for r in recipients if r.name == name]
+    if exact:
+        return exact[0]
+    toks = _tokens(name)
+    if not toks:
+        return None
+
+    def subseq(vt: list[str]) -> bool:
+        k = 0
+        for t in toks:
+            if k < len(vt) and _word_match(vt[k], t):
+                k += 1
+        return k == len(vt)
+
+    hits = []
+    for r in recipients:
+        for v in r.variants():
+            vt = _tokens(v)
+            if vt and not all(len(t) == 1 for t in vt) and (subseq(vt) or subseq(vt[::-1])):
+                hits.append(r)
+                break
+    return hits[0] if len(hits) == 1 else None
+
+
 def find_recipient(first_page: str, recipients: list[Recipient]) -> tuple[Recipient | None, str]:
     """Welcher Empfaenger des Profils ist angeschrieben? (Empfaenger, Begruendung)
 
