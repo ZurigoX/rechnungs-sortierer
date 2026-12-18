@@ -241,14 +241,26 @@ class AnalyzeThread(QThread):
     fileDone = Signal(list, int, int, str)
     fileFailed = Signal(str, str)
     pageProgress = Signal(int, int, int, int, int, int, str)   # Seite, Seiten, Datei, Dateien, gesamt fertig, gesamt, Name
-    status = Signal(str)
+    status = Signal(str)            # Meldung (auch ins Logfenster)
+    phase = Signal(str)             # nur Anzeige neben dem Balken (z. B. 'Dokument 3 von 20 wird erkannt')
+    collected = Signal(list, str)   # eingelesene Dateien, Hinweis (wenn das Einlesen im Hintergrund lief)
 
-    def __init__(self, session: Session, pdfs: list[Path]):
+    def __init__(self, session: Session, pdfs: list[Path] | None, collect_dir: Path | None = None):
         super().__init__()
         self.session, self.pdfs, self.stop = session, pdfs, False
+        self.collect_dir = collect_dir
 
     def run(self) -> None:
         import pymupdf
+        if self.pdfs is None:            # Eingang im Hintergrund lesen (Netzlaufwerk kann langsam sein)
+            self.phase.emit("Eingang wird gelesen …")
+            try:
+                self.pdfs = self.session.collect(self.collect_dir)
+            except OSError as e:
+                self.pdfs, self.session.collect_note = [], f"Eingang nicht lesbar: {e}"
+            self.collected.emit(list(self.pdfs), self.session.collect_note or "")
+            if not self.pdfs or self.stop:
+                return
         n = len(self.pdfs)
         counts = []
         for k, pdf in enumerate(self.pdfs, 1):
@@ -269,8 +281,12 @@ class AnalyzeThread(QThread):
                 if self.stop:                    # nicht erst nach der ganzen Datei (30 Seiten OCR) anhalten
                     raise _Cancelled
                 self.pageProgress.emit(min(i + 1, pages), pages, k, n, base + i, total, name)
+            def stat(text: str) -> None:
+                if self.stop:
+                    raise _Cancelled
+                self.phase.emit(text)
             try:
-                docs = self.session.analyze_pdf(pdf, progress=prog)
+                docs = self.session.analyze_pdf(pdf, progress=prog, status=stat)
                 self.fileDone.emit(docs, k, len(self.pdfs), pdf.name)
             except _Cancelled:
                 break
@@ -279,6 +295,27 @@ class AnalyzeThread(QThread):
             except Exception as e:  # eine kaputte Datei darf den Lauf nicht beenden
                 self.fileFailed.emit(pdf.name, f"{type(e).__name__}: {e}")
             done += pages
+
+
+class StartupThread(QThread):
+    """Start/Profilwechsel im Hintergrund: gibt es den Eingang? Gespeicherte Liste laden (prueft jede Datei auf
+    dem Netzlaufwerk). done('fehlt' | 'liste' | 'neu', neue Dateien)."""
+    done = Signal(str, object)
+
+    def __init__(self, session: Session, folder: Path):
+        super().__init__()
+        self.session, self.folder = session, folder
+
+    def run(self) -> None:
+        try:
+            if not self.folder.is_dir():
+                self.done.emit("fehlt", None)
+                return
+            pending = self.session.restore_state()
+        except OSError:
+            self.done.emit("fehlt", None)
+            return
+        self.done.emit("neu" if pending is None else "liste", pending)
 
 
 # ---------------------------------------------------------------- Hauptfenster
@@ -1388,21 +1425,17 @@ class MainWindow(QMainWindow):
         s._restored_files.clear()
         self.model.refresh()
         self.rebuild_preview()
-        pdfs = s.collect(s.input_dir)
-        if not pdfs:
-            self.say(s.collect_note or f"Keine verarbeitbaren Dateien in {s.input_dir}")
-            return True
-        if s.collect_note:
-            self.say(s.collect_note)
         self.lbl_input.setText(f"  Eingang: {s.input_dir}")
-        self.say(f"Erkenne {len(pdfs)} Datei(en) aus {s.input_dir} (Reihenfolge nach Dateinamen)…")
+        self.begin(f"Eingang lesen: {s.input_dir}")
         self.progress.setRange(0, 0)                   # bis die Seiten gezaehlt sind: laufender Balken
         self.progress.setValue(0)
         self.progress.show()
-        self.lbl_progress.setText("Seiten werden gezählt …")
+        self.lbl_progress.setText("Eingang wird gelesen …")
         self.lbl_progress.show()
         self.act_run.setText("Abbrechen")
-        self.thread = AnalyzeThread(s, pdfs)
+        self.thread = AnalyzeThread(s, None, Path(s.input_dir))   # Einlesen im Hintergrund
+        self.thread.collected.connect(self._collected)
+        self.thread.phase.connect(self._phase)
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
         self.thread.status.connect(self._thread_status)
@@ -1428,6 +1461,10 @@ class MainWindow(QMainWindow):
         pending = self.session.restore_state()
         if pending is None:
             return False
+        self._show_restored(pending)
+        return True
+
+    def _show_restored(self, pending: list) -> None:
         self.model.refresh()
         self._start = []
         self.rebuild_preview()
@@ -1442,21 +1479,45 @@ class MainWindow(QMainWindow):
                  + (f" {len(pending)} neue/geänderte Datei(en) werden erkannt." if pending else ""))
         if pending:
             self.analyze_new(pending)
-        return True
 
-    def autostart(self) -> None:
-        """Beim Start/Profilwechsel: gespeicherte Liste laden, sonst den Eingang erkennen."""
-        from PySide6.QtCore import QTimer
+    def autostart(self, wait: bool = False) -> None:
+        """Beim Start/Profilwechsel: gespeicherte Liste laden, sonst den Eingang erkennen.
+
+        Alles, was den Eingang oder die Ablage beruehrt, laeuft im Hintergrund - ein langsames Netzlaufwerk
+        darf das Fenster nicht einfrieren. wait=True (Tests): auf das Ergebnis warten."""
         d = self.session.input_dir
-        if d and d.is_dir() and self.restore():
-            return
-        if d and d.is_dir() and self.session.collect(d):
-            QTimer.singleShot(200, self.run)
-        elif d and d.is_dir():
-            self.say(self.session.collect_note or f"Keine verarbeitbaren Dateien im Eingang {d}.")
-        else:
+        if not d:
             self.say("Kein Eingangsordner eingestellt - 'Ordner wählen…' und dann 'Erkennen', oder dauerhaft: "
-                     "python -m app.cli --profil NAME --einstellen eingang=\"C:\\...\"")
+                     'python -m app.cli --profil NAME --einstellen eingang="C:\\..."')
+            return
+        self.begin(f"Eingang prüfen: {d}")
+        self.lbl_progress.setText("Eingang wird geprüft …")
+        self.lbl_progress.show()
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        job = StartupThread(self.session, Path(d))
+        self._startup = job
+        self._old_threads.append(job)                 # bleibt erhalten, bis es fertig ist (Schliessen wartet)
+        job.done.connect(self._startup_done)
+        job.start()
+        if wait:
+            job.wait()
+            QApplication.processEvents()
+
+    def _startup_done(self, kind: str, pending: object) -> None:
+        job = self.sender()
+        if job is not getattr(self, "_startup", None) or job.session is not self.session:
+            return                                   # Profil inzwischen gewechselt
+        self._startup = None
+        self.progress.hide()
+        self.lbl_progress.hide()
+        d = self.session.input_dir
+        if kind == "fehlt":
+            self.say(f"⚠ Eingang nicht erreichbar: {d} (Netzlaufwerk verbunden? Ordner umbenannt?)")
+        elif kind == "liste":
+            self._show_restored(list(pending or []))
+        else:
+            self.run()
 
     def _page_progress(self, page: int, pages: int, k: int, n: int, done: int, total: int, name: str) -> None:
         if self.sender() is not self.thread:
@@ -1537,6 +1598,7 @@ class MainWindow(QMainWindow):
         self.lbl_progress.show()
         self.act_run.setText("Abbrechen")
         self.thread = AnalyzeThread(s, pdfs)
+        self.thread.phase.connect(self._phase)
         self.thread.fileDone.connect(self._file_done)
         self.thread.pageProgress.connect(self._page_progress)
         self.thread.status.connect(self._thread_status)
@@ -1546,6 +1608,21 @@ class MainWindow(QMainWindow):
         if wait:
             self.thread.wait()
             QApplication.processEvents()
+
+    def _collected(self, pdfs: list, note: str) -> None:
+        if self.sender() is not self.thread:
+            return
+        if not pdfs:
+            self.say(note or f"Keine verarbeitbaren Dateien in {self.session.input_dir}")
+            return
+        if note:
+            self.say(note)
+        self.lbl_progress.setText("Seiten werden gezählt …")
+        self.say(f"Erkenne {len(pdfs)} Datei(en) aus {self.session.input_dir} (Reihenfolge nach Dateinamen)…")
+
+    def _phase(self, text: str) -> None:
+        if self.sender() is self.thread:
+            self.lbl_progress.setText(text)
 
     def _file_done(self, docs: list, k: int, n: int, name: str) -> None:
         if self.sender() is not self.thread or self.thread.session is not self.session:

@@ -33,6 +33,49 @@ def _tess_config(settings: Settings) -> str:
     return ""
 
 
+def ocr_image_data(image, settings: Settings, language: str | None = None) -> tuple[str, list[tuple]]:
+    """Texterkennung EINMAL: Text (Zeilen, Leerzeile zwischen Absaetzen - wie image_to_string) und die Woerter
+    mit Lage in Bildpunkten [(links, oben, rechts, unten, Wort)].
+
+    Vorher wurde jede Scan-Seite zweimal erkannt (Text, danach noch einmal fuer die Lage der Woerter) -
+    bei langen Scans viele Minuten ohne sichtbaren Fortschritt."""
+    try:
+        import pytesseract
+    except ImportError as e:  # pragma: no cover
+        raise OcrUnavailable("pytesseract ist nicht installiert") from e
+    if not settings.tesseract_cmd:
+        raise OcrUnavailable("Tesseract nicht gefunden. Pfad in den Einstellungen setzen.")
+    pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+    try:
+        data = pytesseract.image_to_data(image, lang=language or settings.ocr_languages,
+                                         config=_tess_config(settings), output_type=pytesseract.Output.DICT)
+    except pytesseract.TesseractNotFoundError as e:
+        raise OcrUnavailable(f"Tesseract nicht startbar: {settings.tesseract_cmd}") from e
+    lines: list[list[str]] = []
+    words: list[tuple] = []
+    last_line = last_par = None
+    for i, t in enumerate(data["text"]):
+        t = (t or "").strip()
+        if not t:
+            continue
+        try:
+            if float(data["conf"][i]) < 0:
+                continue
+        except (TypeError, ValueError):
+            pass
+        par = (data["block_num"][i], data["par_num"][i])
+        line = par + (data["line_num"][i],)
+        if line != last_line:
+            if last_par is not None and par != last_par:
+                lines.append([])                         # Leerzeile zwischen Absaetzen
+            lines.append([])
+            last_line, last_par = line, par
+        lines[-1].append(t)
+        x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
+        words.append((x, y, x + w, y + h, t))
+    return "\n".join(" ".join(ln) for ln in lines), words
+
+
 def ocr_image(image, settings: Settings, language: str | None = None) -> str:
     try:
         import pytesseract

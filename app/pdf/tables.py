@@ -140,28 +140,22 @@ def page_words(pdf: str | Path, page_no: int, settings: Settings | None = None,
         return _ocr_words(page, settings or Settings.load())
 
 
-def _ocr_words(page, settings: Settings, dpi: int = 300) -> list[Word]:
+def _ocr_words(page, settings: Settings, dpi: int | None = None) -> list[Word]:
+    """Woerter mit Lage per Texterkennung (gleiche Einstellungen wie beim Lesen der Seite)."""
     try:
-        import pytesseract
         from PIL import Image
+        from app.pdf.ocr import ocr_image_data
     except ImportError:
         return []
-    if not settings.tesseract_cmd:
-        return []
-    pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+    dpi = dpi or settings.ocr_dpi
     pix = page.get_pixmap(dpi=dpi)
     img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     try:
-        data = pytesseract.image_to_data(img, lang=settings.ocr_languages, output_type=pytesseract.Output.DICT)
+        _, px = ocr_image_data(img, settings)
     except Exception:
         return []
     f = 72.0 / dpi
-    out = []
-    for i, t in enumerate(data["text"]):
-        if t and t.strip() and float(data["conf"][i]) >= 0:
-            x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
-            out.append(Word(x * f, y * f, (x + w) * f, (y + h) * f, t.strip()))
-    return out
+    return [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]
 
 
 # ---------------------------------------------------------------- Zeilen

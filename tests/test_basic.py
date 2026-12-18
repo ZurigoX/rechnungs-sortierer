@@ -3376,7 +3376,7 @@ def test_gui_shows_mail_and_office_files(tmp_path, monkeypatch):
     w.close()
     # gespeicherte Liste: Anhang bleibt, Mail wird nicht neu gelesen
     w = MainWindow(profile="P", use_ocr=False)
-    w.autostart()
+    w.autostart(wait=True)
     end = time.time() + 5
     while time.time() < end and (w.thread and w.thread.isRunning()):
         app.processEvents()
@@ -5384,3 +5384,97 @@ def test_hangwatch_records_and_reports(tmp_path, monkeypatch):
     w.heartbeat()
     assert "reagierte" in w.take_report() and w.take_report() == ""
     w.stop()
+
+
+# ---------- langsames Netzlaufwerk: nichts im Hauptfenster, Fortschritt nach der Texterkennung ----------
+def test_slow_input_does_not_block_window(tmp_path, monkeypatch):
+    app = _qt()
+    import threading
+    import time
+    from app.gui.main import MainWindow
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    gate = threading.Event()
+    orig = Session.collect
+
+    def slow_collect(self, path, recursive=False):         # Netzlaufwerk antwortet erst spaeter
+        gate.wait(5)
+        return orig(self, path, recursive)
+    monkeypatch.setattr(Session, "collect", slow_collect)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    t0 = time.time()
+    w.autostart()
+    assert time.time() - t0 < 1.0                            # Fenster blockiert nicht
+    assert "▶ Eingang prüfen" in w.log.toPlainText()
+    gate.set()
+    end = time.time() + 15
+    while time.time() < end and (len(w.session.docs) < 3 or (w.thread and w.thread.isRunning())):
+        app.processEvents()
+        time.sleep(0.05)
+    app.processEvents()
+    assert len(w.session.docs) == 3 and "Erkenne 3 Datei(en)" in w.log.toPlainText()
+    w.close()
+
+
+def test_missing_input_reported(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = tmp_path / "gibt-es-nicht"
+    w.autostart(wait=True)
+    assert "Eingang nicht erreichbar" in w.log.toPlainText()
+    w.close()
+
+
+def test_status_per_document_after_ocr(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    pdf = sorted(src.glob("*.pdf"))[0]
+    seen = []
+    s.analyze_pdf(pdf, status=seen.append)
+    assert seen and seen[0].startswith(f"{pdf.name}: Dokument 1 von") and "wird erkannt (Seite 1" in seen[0]
+
+
+def test_ocr_once_gives_text_and_words(tmp_path, monkeypatch):
+    """Scan-Seite: eine Texterkennung liefert Text UND Lage; die Lage wird nicht nochmals erkannt."""
+    import shutil
+    if not shutil.which("tesseract"):
+        import pytest
+        pytest.skip("Tesseract fehlt")
+    from PIL import Image, ImageDraw, ImageFont
+    import pymupdf
+    from app.pdf import ocr as ocr_mod
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for f in src.glob("*.pdf"):
+        f.unlink()
+    img = Image.new("RGB", (1240, 1754), "white")
+    d = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 40)
+    except OSError:
+        font = ImageFont.load_default()
+    for k, line in enumerate(["SBB CFF FFS", "Rechnung Nr. 2026-777", "Halbtax-Abo 2. Klasse",
+                              "Rechnungsdatum 01.12.2026", "Total CHF 190.00"]):
+        d.text((120, 150 + k * 90), line, fill="black", font=font)
+    png = tmp_path / "scan.png"
+    img.save(png)
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, filename=str(png))
+    doc.save(str(src / "scan.pdf"))
+    calls = []
+    orig = ocr_mod.ocr_image_data
+    monkeypatch.setattr(ocr_mod, "ocr_image_data", lambda *a, **k: calls.append(1) or orig(*a, **k))
+    import app.pdf.reader as reader_mod
+    monkeypatch.setattr(reader_mod, "ocr_image_data", ocr_mod.ocr_image_data)
+    s = Session(profile="P", use_ocr=True)
+    pages = s.read_pages(src / "scan.pdf")
+    assert "2026-777" in pages[0].text and len(calls) == 1
+    words = s.words_for(src / "scan.pdf", 1)
+    assert any("2026-777" in w.text for w in words) and len(calls) == 1        # keine zweite Erkennung
+    w = next(w for w in words if "2026-777" in w.text)
+    assert 40 < w.x0 < 300 and 40 < w.y0 < 200                                   # Lage in PDF-Punkten

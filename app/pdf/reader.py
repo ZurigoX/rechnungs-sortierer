@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf as fitz  # PyMuPDF
 
-from app.pdf.ocr import OcrUnavailable, ocr_image
+from app.pdf.ocr import OcrUnavailable, ocr_image_data
 from app.settings import Settings
 
 
@@ -17,6 +17,7 @@ class PageContent:
     number: int          # 1-basiert
     text: str
     method: str          # 'text' | 'ocr' | 'ocr_failed' | 'empty'
+    words: list | None = field(default=None, compare=False, repr=False)   # Scan: Woerter mit Lage (PDF-Punkte)
 
 
 class PdfProblem(RuntimeError):
@@ -162,9 +163,12 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         from PIL import Image
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         try:
-            ocr_text = ocr_image(img, settings)
+            ocr_text, px = ocr_image_data(img, settings)     # Text und Lage in einem Durchgang
             method = "ocr" if ocr_text.strip() else "empty"
-            pages.append(PageContent(page.number + 1, ocr_text, method))
+            from app.pdf.tables import Word
+            f = 72.0 / settings.ocr_dpi
+            words = [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]
+            pages.append(PageContent(page.number + 1, ocr_text, method, words))
         except OcrUnavailable:
             pages.append(PageContent(page.number + 1, text, "ocr_failed"))
     doc.close()

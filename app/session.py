@@ -298,10 +298,11 @@ class Session:
         from app.formats import preview_pdf
         return preview_pdf(self.local.get(pdf))
 
-    def analyze_pdf(self, pdf: Path, progress=None) -> list[Doc]:
+    def analyze_pdf(self, pdf: Path, progress=None, status=None) -> list[Doc]:
         """Eine Datei lesen und Dokumente vorschlagen (haengt sie noch nicht an).
 
-        progress(seite, seiten) nach jeder gelesenen Seite.
+        progress(seite, seiten) nach jeder gelesenen Seite; status(text) vor jedem erkannten Dokument
+        (nach der Texterkennung, damit die Anzeige nicht auf 'Seite 62 von 62' stehen bleibt).
         """
         from app import formats
         if formats.kind(pdf) == "mail":
@@ -316,7 +317,11 @@ class Session:
         layout = lambda no, pdf=pdf: self.layout_for(pdf, no)
         logos = lambda no, read=False, pdf=pdf: self.logos_for(pdf, no, read)
         image = lambda no, pdf=pdf: self.page_image(pdf, no)
+        ki_note = " (mit KI)" if self.ki.active and self.ki.mode == "immer" else ""
         for i, seg in enumerate(segs, 1):
+            if status:
+                pg = f"Seite {seg.page_from}" + (f"–{seg.page_to}" if seg.page_to != seg.page_from else "")
+                status(f"{pdf.name}: Dokument {i} von {len(segs)} wird erkannt ({pg}){ki_note}")
             r = self._analyze(pages, seg, i, layout=layout, logos=logos, page_image=image)
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
         return out
@@ -481,6 +486,10 @@ class Session:
             return pages
         pages = read_pdf(self.local_path(pdf), self.settings, use_ocr=self.use_ocr, progress=progress)
         pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
+        for p in pages:                                   # Scan: Lage der Woerter gleich mit (keine 2. Erkennung)
+            if p.words is not None:
+                self._words[(pdf, p.number)] = p.words
+                pagecache.save_words(pdf, p.number, self.settings, self.use_ocr, p.words)
         return pages
 
     def add(self, docs: list[Doc]) -> None:

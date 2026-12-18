@@ -266,6 +266,11 @@ unterstuetzte Dateiarten, leer).
   versteckter Dialog), beendet die App das per Automation gestartete Office-Programm, nimmt die Text-Vorschau
   und merkt sich die Datei (`office_haenger.json` im Datenordner), damit es nicht bei jedem Start wieder
   passiert. Ein vom Benutzer geoeffnetes Excel bleibt unberuehrt.
+- **Langsames Netzlaufwerk:** Pruefen des Eingangs, Laden der gespeicherten Liste und Einlesen beim Erkennen
+  laufen im Hintergrund - das Fenster bleibt bedienbar. Ist der Eingang nicht erreichbar, steht das im
+  Logfenster.
+- **Lange Scans:** jede Seite wird nur noch *einmal* per Texterkennung gelesen (Text und Lage der Woerter
+  zusammen; vorher zweimal). Nach der Texterkennung zeigt die Statuszeile 'Dokument 3 von 20 wird erkannt'.
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
   die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
   hing. Die Datei hilft bei der Fehlersuche.
