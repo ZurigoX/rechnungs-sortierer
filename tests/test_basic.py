@@ -2720,14 +2720,19 @@ def test_gui_scans_on_profile_switch_and_new_input(tmp_path, monkeypatch):
     assert main(["--profil", "Firma", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
     assert main(["--profil", "Firma", "--einstellen", f"eingang={other}"]) == 0
 
-    def wait_done():
-        end = time.time() + 20
+    def wait_done(n=1):
+        """bis alle Laeufe fertig sind (Windows-Runner sind langsam: Lesen und Erkennen laufen nacheinander
+        in mehreren Durchgaengen; ein einzelnes thread.wait() reicht dort nicht)"""
+        end = time.time() + 60
         while time.time() < end:
             app.processEvents()
-            if w.thread and not w.thread.isRunning() and w.session.docs:
+            busy = bool(w.thread and w.thread.isRunning()) or bool(getattr(w, "_startup", None)
+                                                                   and w._startup.isRunning())
+            if not busy and len(w.session.docs) >= n:
                 break
             time.sleep(0.05)
-        app.processEvents()
+        for _ in range(5):
+            app.processEvents()
     w = MainWindow(use_ocr=False)
     w.show()
     w.run(wait=True)
@@ -2739,8 +2744,7 @@ def test_gui_scans_on_profile_switch_and_new_input(tmp_path, monkeypatch):
     assert [d.parts[0].pdf.name for d in w.session.docs] == ["f1.pdf"]
     # Eingangsordner aendern -> sofort gelesen
     w.set_input(src)
-    w.thread.wait()
-    app.processEvents()
+    wait_done(3)
     assert len(w.session.docs) == 3 and w.session.input_dir == src
     w.close()
 
