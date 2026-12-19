@@ -2,7 +2,7 @@
 
 Lokales Windows-Programm: PDFs (und Mails, Office-Dateien, Bilder) erkennen, aufteilen und in die bestehende
 Lieferanten-Ordnerstruktur ablegen. Alles offline (PyMuPDF, Tesseract, optional Ollama). Oberflaeche (PySide6)
-und Kommandozeile.
+und Kommandozeile. 
 
 **Handbuch fuer Benutzer und Administratoren:** [`app/docs/Handbuch.md`](app/docs/Handbuch.md) - in der App
 unter *Hilfe > Handbuch* (F1). Dieses README ist die technische Referenz (Entwicklung, Bauen, Weitergeben,
