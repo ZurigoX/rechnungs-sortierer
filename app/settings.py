@@ -95,6 +95,8 @@ class Settings:
     systempruefung_version: str = ""   # Systempruefung beim ersten Start dieser Version schon gezeigt
     ki_export_messungen: int = 20
     ki_export_art: str = "datei"       # Programm bauen: Modelle als Datei mitnehmen | "internet" (ollama pull)  # Export der KI-Modelle: Durchschnitt ueber die letzten X Messungen (0 = alle)
+    beitrag_id: str = ""                  # Gelerntes teilen: eigene Beitrags-ID (Datei <id>.json)
+    gemeinsam_ordner: str = ""            # Gelerntes teilen/zusammenfuehren: zuletzt gewaehlter Ordner
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
     ki_logos_lernen: bool = True  # Logo sofort lernen, wenn KI (Bild) und Regeln denselben Lieferanten finden

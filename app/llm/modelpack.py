@@ -314,6 +314,36 @@ def find_ollama() -> str | None:
     return str(cand) if os.environ.get("LOCALAPPDATA") and cand.exists() else None
 
 
+def ensure_server(exe: str, wait: float = 30.0) -> bool:
+    """Laeuft Ollama nicht (gleich nach der Installation), 'ollama serve' im Hintergrund starten und warten."""
+    import subprocess
+    import time
+    import urllib.request
+    from app.settings import Settings
+    url = Settings.load().ollama_url.rstrip("/") + "/api/tags"
+
+    def up() -> bool:
+        try:
+            with urllib.request.urlopen(url, timeout=2):
+                return True
+        except Exception:
+            return False
+    if up():
+        return True
+    try:
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0     # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=flags)
+    except OSError:
+        return False
+    end = time.time() + wait
+    while time.time() < end:
+        if up():
+            return True
+        time.sleep(1)
+    return False
+
+
 def write_list(names: list[str], target: Path) -> Path:
     """Liste der Modelle fuer den neuen Rechner (eine Zeile je Modell)."""
     target = Path(target)
@@ -335,6 +365,8 @@ def pull_models(names: list[str], runner=None, ollama: str | None = None) -> lis
         return ["Ollama ist nicht installiert - zuerst https://ollama.com/download installieren, dann in der App "
                 "(oder mit 'ollama pull NAME') die Modelle laden: " + ", ".join(names)]
     run = runner or (lambda cmd: subprocess.run(cmd).returncode)
+    if runner is None:
+        ensure_server(exe)
     msgs = []
     for n in names:
         print(f"\n=== KI-Modell laden: {n} ===", flush=True)

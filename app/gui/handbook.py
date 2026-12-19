@@ -29,8 +29,12 @@ def slug(heading: str) -> str:
 def headings(md: str) -> dict[str, str]:
     """{anker: Ueberschrift}"""
     out = {}
+    fence = False
     for line in md.splitlines():
-        m = re.match(r"#{1,6}\s+(.*)", line)
+        if line.startswith("```"):
+            fence = not fence
+            continue
+        m = None if fence else re.match(r"#{1,6}\s+(.*)", line)
         if m:
             out.setdefault(slug(m.group(1)), m.group(1).strip())
     return out
@@ -39,8 +43,14 @@ def headings(md: str) -> dict[str, str]:
 def markdown_safe(md: str) -> str:
     """'<Wort>' ausserhalb von `Code` als Text zeigen: Qt liest es sonst als HTML-Element und verschluckt den
     ganzen Rest des Dokuments."""
-    parts = re.split(r"(`[^`\n]*`)", md)
-    return "".join(p if p.startswith("`") else re.sub(r"<(?=[^\s>])", "&lt;", p) for p in parts)
+    out = []
+    for block in re.split(r"(^```.*?^```[ \t]*$)", md, flags=re.S | re.M):   # Code-Bloecke unveraendert
+        if block.startswith("```"):
+            out.append(block)
+            continue
+        parts = re.split(r"(`[^`\n]*`)", block)
+        out.append("".join(p if p.startswith("`") else re.sub(r"<(?=[^\s>])", "&lt;", p) for p in parts))
+    return "".join(out)
 
 
 class HandbookDialog(QDialog):

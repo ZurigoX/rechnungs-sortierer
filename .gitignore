@@ -23,7 +23,11 @@ kategorien.json
 build/
 dist/
 *.spec
+!packaging/rechnungs_sortierer.spec
 
 # Datenpakete (persoenliche Daten) und Installationspakete
 rechnungs-sortierer-daten*.zip
 *-sicherung_*.zip
+
+# Gemeinsames Gelerntes (Beitraege, ohne persoenliche Angaben) gehoert ins Repo
+!gemeinsam/beitraege/*.json

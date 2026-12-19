@@ -114,8 +114,19 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
   Blatt in einem zweiten Scan gelandet ist.
 - **✂ Ab hier trennen:** ab der angezeigten Seite beginnt ein neues Dokument.
 - **Reihenfolge:** Strg+↑/↓ verschiebt ein Dokument, Strg+Umschalt+↑/↓ eine ganze Datei.
-- **Löschen:** Rechtsklick › *Dokument löschen…* oder Taste Entf (in der Liste). Gelöschtes kommt in den
-  Papierkorb, auf Netzlaufwerken in den Ordner `_Geloescht\jjjj.mm.tt`. Strg+Z holt es zurück.
+- **Hineinziehen:** Dateien oder ganze Ordner aus dem Explorer auf die Liste links ziehen – sie werden erkannt und
+  eingereiht. Die Dateien bleiben, wo sie sind; beim Ablegen werden sie wie Scans aus dem Eingang archiviert.
+- **Ausblenden:** Rechtsklick › *Ausblenden* › *Seite …* / *Dokument* / *Ganze Datei* (Dokument: Strg+H; eine Seite
+  auch per Rechtsklick in der Vorschau). Ausgeblendetes bleibt für dieses Profil weg – auch nach einem Neustart.
+  Der Knopf **Neu einlesen** oben (mit Anzahl) holt alles zurück.
+- **Löschen:** Rechtsklick › *Löschen (beim Ablegen)* › *Seite …* / *Dokument* / *Ganze Datei*, oder Taste Entf
+  (Dokument). Es wird zuerst nur ausgeblendet und vorgemerkt; gelöscht wird beim nächsten **Abgehakte ablegen**
+  (mit Rückfrage). Ganze Dateien kommen in den Papierkorb (Netzlaufwerk: Ordner `_Geloescht\jjjj.mm.tt`).
+  Gelöschte Seiten werden beim Archivieren aus dem Original genommen und daneben als eigene PDF abgelegt – der
+  Name sagt, zu welchem Dokument sie gehörten (`…__geloescht_S3__zu_<Dokument>.pdf`). Bis zum Ablegen holt
+  *Neu einlesen* Vorgemerktes zurück; danach Strg+Z.
+- **Abgelegtes Dokument löschen:** Rechtsklick auf ein abgelegtes Dokument › *Abgelegtes Dokument löschen…* –
+  sofort, mit Rückfrage; Strg+Z holt es zurück.
 - Rechtsklick in der Liste bietet ausserdem: *Datei öffnen*, *Im Ordner zeigen*, *Pfad kopieren*,
   *Zielordner öffnen*, *Bezahlt-Stempel…*.
 
@@ -178,7 +189,8 @@ bei PDFs.
 | Strg+K | KI fragen |
 | Strg+I | Warum? – Erkennung erklären |
 | F2 / Doppelklick | Wert in der Liste ändern |
-| Entf | Dokument löschen (in der Liste) |
+| Entf | Dokument zum Löschen vormerken (in der Liste; gelöscht wird beim Ablegen) |
+| Strg+H | Dokument ausblenden (in der Liste) |
 | Strg+↑ / Strg+↓ | Dokument nach oben/unten |
 | Strg+Umschalt+↑ / ↓ | ganze Datei nach oben/unten |
 | Strg+Umschalt+C | Pfad kopieren |
@@ -199,6 +211,9 @@ der Pfad ändert sich sofort. Der ⚠-Hinweis unter *Ablage* nennt den Grund.
 Pfad nicht (siehe Vorlage des Profils).
 
 **Ich habe falsch abgelegt.** Strg+Z (auch mehrmals). Ist die App schon geschlossen: Administrator, Kapitel 26.
+
+**Ein Dokument ist aus der Liste verschwunden.** Wahrscheinlich ausgeblendet oder zum Löschen vorgemerkt:
+Knopf **Neu einlesen** (oben) oder Strg+Z.
 
 **Eine Meldung sagt, ein Ordner sei nicht erreichbar.** Netzlaufwerk verbinden (z. B. N:) und nochmals. Die App
 stürzt deswegen nicht ab.
@@ -222,6 +237,12 @@ Für automatische Installationen: `winget` (*App-Installer*, bei Windows 11 dabe
 | `Rechnungs-Sortierer-Setup_<Version>_….exe` | Doppelklick. Mit `_mit-Daten` im Namen werden Einstellungen und Gelerntes gleich übernommen. Liegt `rechnungs-sortierer-modelle_….zip` daneben, werden die KI-Modelle eingespielt. Am Schluss bietet das Setup an, Ollama und Tesseract zu installieren, wenn sie fehlen. |
 | ZIP mit `Installieren.bat` (fertiges Programm) | entpacken, `Installieren.bat` doppelklicken; ohne Internet |
 | ZIP mit `Installieren.bat` (Python-Version) | entpacken, `Installieren.bat`; braucht Internet (installiert Python 3.13, Pakete, Tesseract) |
+
+**Download-Version (GitHub):** Unter *Releases* des Repos liegt `Rechnungs-Sortierer-Setup.exe`. Sie enthält keine
+Benutzerdaten. Beim ersten Start ist ein Profil **Standard** mit Ordnern unter `Dokumente\Rechnungs-Sortierer`
+eingerichtet; als KI-Modell für Text und Bild ist **qwen3.5:4b** eingestellt. Das Modell lädt das Setup am Schluss
+aus dem Internet (Haken *KI-Modelle aus dem Internet laden*; vorher Ollama installieren lassen). Danach unter
+*Datei › Profile verwalten* den Empfänger-Namen und die Ordner anpassen.
 
 Meldet Windows «Der Computer wurde durch Windows geschützt»: *Weitere Informationen › Trotzdem ausführen*.
 
@@ -282,10 +303,21 @@ Menü **Listen**:
 
 Nach dem Speichern einer Liste bietet die App an, offene Dokumente neu zu erkennen.
 
+**Gelerntes vieler Benutzer zusammenführen** – Menü *Listen › Gelerntes teilen*:
+1. Jeder Benutzer: *Mein Gelerntes teilen (exportieren)…* in einen gemeinsamen Ordner (z. B. Netzlaufwerk). Es
+   entsteht eine Datei je Benutzer. Mit dabei sind nur allgemeine Dinge (Lieferanten, Regeln, Lagen, Logos,
+   Typen, Leistungen, Steuer-Marker) – **keine** IBAN, Namen, Adressen, Profile oder Pfade.
+2. Jeder Benutzer (oder einmal der Administrator): *Gelerntes anderer zusammenführen…* und denselben Ordner
+   wählen. Die App zeigt, was neu ist und was sich ändert; je Eintrag gilt, was **die meisten** gelernt haben.
+   Vorher wird gesichert.
+3. In der Entwicklungsumgebung: *Mein Gelerntes an Git senden* (oder `Gelerntes_an_git.bat`) schreibt den
+   Beitrag nach `gemeinsam\beitraege` im Repo und pusht ihn. Die nächste Download-Version bringt alle Beiträge mit.
+
 ## 21. KI einrichten (Ollama)
 1. Ollama installieren (*Hilfe › Systemprüfung › Installieren* oder https://ollama.com).
-2. Modell laden, z. B. in der Eingabeaufforderung `ollama pull qwen2.5vl:7b` – oder Modelle aus einem Export
-   einspielen (*Datei › KI-Modelle importieren…*).
+2. Modell laden: **KI › Modell hinzufügen (herunterladen)…**, z. B. `qwen3.5:4b` (ca. 3.4 GB, liest auch Bilder)
+   – mit Fortschritt; oder in der Eingabeaufforderung `ollama pull qwen3.5:4b`; oder aus einem Export
+   einspielen (*Datei › KI-Modelle importieren…*). Nicht mehr gebrauchte Modelle: **KI › Modell entfernen…**.
 3. Menü **KI**: *Textmodell* und *Bildmodell* wählen, *Verbindung testen*, Modus wählen:
    *Aus* / *Nur wenn unsicher* / *Bei jedem Dokument*.
 4. **Zeitlimit pro Anfrage** (Standard 120 s) und **Kontextlänge** (Standard 16384) im Menü *KI*. Auf
@@ -335,6 +367,43 @@ Nur in der Python-Version der App: **Datei › Programm bauen**.
 Ergebnis: eine Setup.exe (mit Daten) und, wenn Modelle als Datei mitkommen, daneben eine Modell-ZIP. Für einen
 USB-Stick: Dateien über 4 GB gehen nicht auf FAT32 – die App warnt vorher. Testen und Fehler beheben: README,
 Kapitel *Weitergeben*.
+
+### Bau-Rechner einrichten (PowerShell)
+PowerShell öffnen (*Start › «PowerShell»*; keine Administratorrechte nötig). Nach den `winget`-Befehlen ein
+**neues** PowerShell-Fenster öffnen, damit die neuen Programme gefunden werden.
+
+```powershell
+# 1. Programme (winget ist bei Windows 11 dabei; sonst «App-Installer» aus dem Microsoft Store)
+winget install --id Python.Python.3.13 -e          # Python 3.13
+winget install --id Git.Git -e                     # Git (Projekt holen, Gelerntes an Git senden)
+winget install --id JRSoftware.InnoSetup -e        # Inno Setup 6 (für die Setup.exe)
+winget install --id UB-Mannheim.TesseractOCR -e    # Texterkennung (wird ins Programm gepackt)
+winget install --id Ollama.Ollama -e               # optional: KI, nur zum Mitnehmen von Modellen
+
+# 2. Projekt holen und Python-Umgebung einrichten
+git clone <Adresse-des-Repos> rechnungs-sortierer
+cd rechnungs-sortierer
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+pip install "pyinstaller>=6.10"                    # optional: bauen.py installiert es sonst selbst
+
+# 3. Prüfen, testen, bauen
+python -m pytest -q                                # alle Tests
+python packaging\bauen.py pruefen                 # Voraussetzungen + Probe-Übersetzung setup.iss
+python packaging\bauen.py pyinstaller --setup     # Setup.exe in dist\
+python packaging\bauen.py pyinstaller --download  # wie die GitHub-Download-Version
+
+# 4. Download-Version auf GitHub veröffentlichen (baut GitHub selbst)
+git tag v0.9.42
+git push origin v0.9.42
+```
+
+Meldet `Activate.ps1` «Die Ausführung von Skripts ist auf diesem System deaktiviert», einmal
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` ausführen und nochmals. Prüfen, ob alles gefunden wird:
+`python --version`, `git --version`, `tesseract --version`, `ollama --version`. Für Nuitka lädt `bauen.py` beim
+ersten Mal einen C-Compiler selbst (braucht Internet).
 
 ## 26. Fehlersuche
 

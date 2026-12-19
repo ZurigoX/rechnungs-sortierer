@@ -1,5 +1,6 @@
 # Fertiges Windows-Programm automatisch bauen (ohne Python auf dem Zielrechner).
-# Start: GitHub > Actions > "Windows-Programm bauen" > "Run workflow" - oder beim Push eines Tags v*.
+# Start: GitHub > Actions > "Windows-Programm bauen" > "Run workflow". (Tags v* bauen die Download-Version:
+# release.yml.)
 # Ergebnis: unter dem Lauf "Artifacts" herunterladen (Setup.exe und ZIP je Variante).
 name: Windows-Programm bauen
 
@@ -10,8 +11,6 @@ on:
         description: "Auch die Nuitka-Variante bauen (dauert 30-60 Minuten)"
         type: boolean
         default: false
-  push:
-    tags: ["v*"]
 
 jobs:
   build:

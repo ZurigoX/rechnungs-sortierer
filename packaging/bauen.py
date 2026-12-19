@@ -258,7 +258,31 @@ def extras_for_setup(folder: Path, models: list[str] | None) -> list[Path]:
     return [export_models(models, target, progress=progress("KI-Modelle schreiben"))]
 
 
-def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str] | None = None) -> Path | None:
+DOWNLOAD_MODELS = ["qwen3.5:4b"]                    # Download-Version: Text- und Bildmodell (beim Setup geladen)
+DOWNLOAD_NAME = "Rechnungs-Sortierer-Setup"         # fester Name: .../releases/latest/download/<Name>.exe
+
+
+def prepare_download(out: Path) -> list[Path]:
+    """Download-Version: Standard-Einstellungen (Profil 'Standard', qwen3.5:4b) und das gemeinsame Gelernte
+    (gemeinsam/beitraege) in den Programmordner legen. Keine Benutzerdaten."""
+    added = []
+    tpl = ROOT / "packaging" / "download" / "standard_einstellungen.json"
+    shutil.copy2(tpl, out / tpl.name)
+    added.append(out / tpl.name)
+    src = ROOT / "gemeinsam" / "beitraege"
+    if src.is_dir():
+        dst = out / "gemeinsam" / "beitraege"
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(src.glob("*.json")):
+            shutil.copy2(f, dst / f.name)
+            added.append(dst / f.name)
+    print(f"Download-Version: Standard-Einstellungen und {len(added) - 1} Beitrag/Beiträge gemeinsames Gelerntes",
+          flush=True)
+    return added
+
+
+def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str] | None = None,
+               name: str | None = None) -> Path | None:
     """Setup.exe (Inno Setup). with_data: Benutzerdaten IN die Setup.exe (eine einzige Datei);
     pull: Modellliste - die Setup.exe bietet am Schluss an, sie aus dem Internet zu laden."""
     sys.path.insert(0, str(ROOT))
@@ -279,7 +303,7 @@ def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str]
     if pull:
         from app.llm.modelpack import write_list
         extra += [f"/DModelList={write_list(pull, work / 'ki-modelle.txt')}", f"/DModelNames={', '.join(pull)}"]
-    name = f"Rechnungs-Sortierer-Setup_{version()}_{variant}" + ("_mit-Daten" if with_data else "")
+    name = name or f"Rechnungs-Sortierer-Setup_{version()}_{variant}" + ("_mit-Daten" if with_data else "")
     with still_running("Inno Setup packt die Setup.exe (kann einige Minuten dauern)", every=20):
         run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DVariant={variant}", f"/DOutDir={DIST}",
              f"/DOutName={name}", *extra, str(ROOT / "packaging" / "setup.iss")])
@@ -311,9 +335,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ziel", help="Paket (ZIP) und Setup zusaetzlich in diesen Ordner kopieren")
     ap.add_argument("--daten", action="store_true", help="Benutzerdaten mitnehmen (ins Paket, neben die Setup.exe)")
     ap.add_argument("--modelle", nargs="+", metavar="MODELL", help="diese KI-Modelle (Ollama) mitnehmen")
+    ap.add_argument("--download", action="store_true",
+                    help="Download-Version (GitHub): Setup ohne Benutzerdaten, nur Profil 'Standard', "
+                         f"KI-Modell {', '.join(DOWNLOAD_MODELS)} wird beim Setup aus dem Internet geladen")
     ap.add_argument("--modelle-internet", action="store_true",
                     help="mit --modelle: nicht mitnehmen, sondern auf dem neuen Rechner aus dem Internet laden")
     args = ap.parse_args(argv)
+    if args.download:
+        if args.daten:
+            raise SystemExit("FEHLER: --download nimmt keine Benutzerdaten mit (ohne --daten aufrufen)")
+        args.setup, args.modelle, args.modelle_internet = True, list(DOWNLOAD_MODELS), True
     DIST.mkdir(exist_ok=True)
     sys.path.insert(0, str(ROOT))
     from app.build_check import iss_problems
@@ -337,10 +368,12 @@ def main(argv: list[str] | None = None) -> int:
             add_tesseract(out)
     step("Gebautes Programm kurz testen")
     smoke_test(out)
+    if args.download:
+        prepare_download(out)
     print(f"Programmordner: {out}")
     if args.setup:                                  # Setup: EINE Datei (Programm + Daten), Modelle daneben
         step("Setup.exe erstellen" + (" (mit Benutzerdaten)" if args.daten else ""))
-        setup = make_setup(out, args.variante, args.daten, pull)
+        setup = make_setup(out, args.variante, args.daten, pull, DOWNLOAD_NAME if args.download else None)
         pkg = None
         if not setup:
             step("ZIP-Paket erstellen (ohne Setup)")

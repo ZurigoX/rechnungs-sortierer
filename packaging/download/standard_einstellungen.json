@@ -1,0 +1,19 @@
+{
+  "_hinweis": "Download-Version: wird beim allerersten Start zu settings.json (nur wenn es noch keine gibt).",
+  "aktives_profil": "Standard",
+  "start_profil": "Standard",
+  "ki_modus": "auto",
+  "ollama_model": "qwen3.5:4b",
+  "ollama_vision_model": "qwen3.5:4b",
+  "profile": {
+    "Standard": {
+      "eingang": "%USERPROFILE%\\Documents\\Rechnungs-Sortierer\\Eingang",
+      "archiv": "%USERPROFILE%\\Documents\\Rechnungs-Sortierer\\Archiv",
+      "unbekannt": "%USERPROFILE%\\Documents\\Rechnungs-Sortierer\\Unbekannt",
+      "empfaenger": [
+        {"name": "Empfänger (Namen eintragen)",
+         "ablage": "%USERPROFILE%\\Documents\\Rechnungs-Sortierer\\Ablage"}
+      ]
+    }
+  }
+}

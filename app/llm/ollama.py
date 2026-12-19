@@ -495,3 +495,63 @@ def processor_info(settings: Settings, timeout: int = 5) -> str:
             return f"{m['name']} laeuft nur auf der CPU (keine GPU genutzt) - langsam"
         return f"{m['name']} laeuft {share:.0%} auf der GPU, Rest auf der CPU (Grafikspeicher zu klein)"
     return ""
+
+
+# ---------------------------------------------------------------- Modelle hinzufuegen / entfernen (KI-Menue)
+MODEL_NAME = re.compile(r"^[\w.\-]+(?:/[\w.\-]+)*(?::[\w.\-]+)?$")
+SUGGESTED = ["qwen3.5:4b", "qwen3.5:9b", "gemma3:4b", "qwen2.5vl:7b", "qwen2.5:7b"]
+
+
+def pull_model(settings: Settings, name: str, progress=None, cancelled=lambda: False,
+               timeout: int = 60) -> tuple[bool, str]:
+    """Modell ueber die Ollama-API laden (wie 'ollama pull'). progress(status, fertig_bytes, gesamt_bytes).
+    Liefert (ok, Meldung). Abbrechen: cancelled() -> True (der Download bleibt bei Ollama angefangen)."""
+    name = (name or "").strip()
+    if not MODEL_NAME.match(name):
+        return False, f"Ungültiger Modellname: {name!r}"
+    req = urllib.request.Request(settings.ollama_url.rstrip("/") + "/api/pull",
+                                 data=json.dumps({"model": name, "stream": True}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    last = ""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for raw in resp:
+                if cancelled():
+                    return False, f"{name}: abgebrochen"
+                try:
+                    msg = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    continue
+                if msg.get("error"):
+                    return False, f"{name}: {msg['error']}"
+                last = msg.get("status", last)
+                if progress:
+                    progress(last, int(msg.get("completed") or 0), int(msg.get("total") or 0))
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode("utf-8")).get("error", "")
+        except Exception:
+            detail = ""
+        return False, f"{name}: {detail or e}"
+    except (urllib.error.URLError, OSError) as e:
+        return False, f"Ollama nicht erreichbar unter {settings.ollama_url} ({e})"
+    ok = last == "success"
+    return ok, f"{name}: geladen" if ok else f"{name}: unvollständig ({last or 'keine Antwort'})"
+
+
+def delete_model(settings: Settings, name: str, timeout: int = 30) -> tuple[bool, str]:
+    """Modell aus Ollama entfernen (wie 'ollama rm'). Liefert (ok, Meldung)."""
+    name = (name or "").strip()
+    if not MODEL_NAME.match(name):
+        return False, f"Ungültiger Modellname: {name!r}"
+    req = urllib.request.Request(settings.ollama_url.rstrip("/") + "/api/delete",
+                                 data=json.dumps({"model": name}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            pass
+    except urllib.error.HTTPError as e:
+        return False, f"{name}: " + ("nicht gefunden" if e.code == 404 else str(e))
+    except (urllib.error.URLError, OSError) as e:
+        return False, f"Ollama nicht erreichbar unter {settings.ollama_url} ({e})"
+    return True, f"{name}: entfernt"

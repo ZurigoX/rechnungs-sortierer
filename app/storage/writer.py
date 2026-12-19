@@ -12,6 +12,7 @@ Sicherheitsregeln:
 from __future__ import annotations
 
 import csv
+import os
 import re
 import hashlib
 from dataclasses import dataclass
@@ -320,6 +321,45 @@ class Writer:
         self._log("archiviert", source, src_sha, "", target, src_sha)
         return WriteResult("archiviert", target)
 
+    def remove_pages(self, archived: Path, pages: list[int], ref: str) -> WriteResult:
+        """Geloeschte Seiten (1-basiert) aus dem archivierten Original nehmen und daneben als eigene PDF
+        '<Name>__geloescht_S3+5__zu_<Dokument>.pdf' ablegen (mit Vermerk, zu welchem Dokument sie gehoerten).
+        Rueckgaengig (undo) setzt die Seiten wieder an ihre alte Stelle."""
+        import pymupdf as fitz
+        archived = Path(archived)
+        try:
+            src = fitz.open(archived)
+        except Exception as e:
+            return WriteResult("Fehler", None, f"Seiten loeschen: {type(e).__name__}: {e}")
+        try:
+            n = len(src)
+            pages = sorted({p for p in pages if 1 <= p <= n})
+            if not pages or len(pages) >= n:
+                return WriteResult("uebersprungen", None, "keine (oder alle) Seiten zu loeschen")
+            nums = "+".join(str(p) for p in pages)
+            safe_ref = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", ref or "")[:80].strip(" ._") or "Dokument"
+            out_path = _free_name(archived.with_name(f"{archived.stem}__geloescht_S{nums}__zu_{safe_ref}.pdf"))
+            gone = fitz.open()
+            for p in pages:
+                gone.insert_pdf(src, from_page=p - 1, to_page=p - 1)
+            gone.set_metadata({"title": f"Gelöschte Seiten {', '.join(map(str, pages))} aus {archived.name}",
+                               "subject": f"Gehörten zu Dokument: {ref}",
+                               "keywords": f"geloescht; original={archived.name}; seiten={nums}; dokument={ref}",
+                               "creator": "Rechnungs-Sortierer"})
+            gone.save(out_path, garbage=3, deflate=True)
+            gone.close()
+            keep = [i for i in range(n) if i + 1 not in pages]
+            src.select(keep)
+            tmp = archived.with_name(archived.name + ".tmp")
+            src.save(tmp, garbage=3, deflate=True)
+        except Exception as e:
+            return WriteResult("Fehler", None, f"Seiten loeschen: {type(e).__name__}: {e}")
+        finally:
+            src.close()
+        os.replace(tmp, archived)
+        self._log("seiten geloescht", archived, "", nums, out_path, _sha(out_path))
+        return WriteResult("abgelegt", out_path, f"Seiten {nums} gelöscht (archiviert als {out_path.name})")
+
     def _log(self, action: str, source: Path, src_sha: str, pages: str, target: Path, target_sha: str) -> None:
         new = not self.protocol.exists()
         with open(self.protocol, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as fh:
@@ -399,6 +439,26 @@ def _attempt(op, path: Path, ask, msgs: list[str]) -> bool:
             return False
 
 
+def _reinsert_pages(archived: Path, gone: Path, pages: list[int]) -> None:
+    """Gegenstueck zu Writer.remove_pages: Seiten aus 'gone' an ihre alten Nummern zurueck."""
+    import pymupdf as fitz
+    with fitz.open(archived) as rest, fitz.open(gone) as g:
+        total = len(rest) + len(g)
+        out = fitz.open()
+        r = k = 0
+        for no in range(1, total + 1):
+            if no in pages and k < len(g):
+                out.insert_pdf(g, from_page=k, to_page=k)
+                k += 1
+            else:
+                out.insert_pdf(rest, from_page=r, to_page=r)
+                r += 1
+        tmp = archived.with_name(archived.name + ".tmp")
+        out.save(tmp, garbage=3, deflate=True)
+        out.close()
+    os.replace(tmp, archived)
+
+
 def undo(protocol: Path, ask=None) -> list[str]:
     """Einen Ablage-Lauf rueckgaengig machen. Liefert Meldungen.
 
@@ -424,6 +484,17 @@ def undo(protocol: Path, ask=None) -> list[str]:
         return (row["Quelle"], row["Ziel"], row["Seiten"]) not in done
 
     skipped = 0
+    for row in reversed(rows):                       # geloeschte Seiten wieder ins archivierte Original
+        if row["Aktion"] != "seiten geloescht" or not pending(row):
+            continue
+        arch, gone = Path(row["Quelle"]), Path(row["Ziel"])
+        try:
+            _reinsert_pages(arch, gone, [int(x) for x in row["Seiten"].split("+") if x])
+            gone.unlink()
+            msgs.append(f"Seiten {row['Seiten']} wieder in {arch.name}")
+            mark(row)
+        except Exception as e:
+            msgs.append(f"Seiten {row['Seiten']} nicht zurückgesetzt ({type(e).__name__}: {e}); liegen in {gone}")
     for row in reversed(rows):                       # Originale zuerst zurueckholen
         if row["Aktion"] != "archiviert" or not pending(row):
             continue

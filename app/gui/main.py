@@ -537,6 +537,12 @@ class MainWindow(QMainWindow):
         self.act_new = QAction("Neue Dateien erkennen", self)
         self.act_new.setToolTip("PDFs, die seit dem Erkennen in den Eingang gelegt wurden, dazunehmen")
         tb.addAction(self.act_new)
+        self.act_reread = QAction("Neu einlesen", self)
+        self.act_reread.setToolTip("Ausgeblendete (und zum Löschen vorgemerkte) Seiten, Dokumente und Dateien "
+                                   "dieses Profils wieder in die Liste holen")
+        self.act_reread.triggered.connect(lambda: self.reread_hidden())
+        self.act_reread.setEnabled(False)
+        tb.addAction(self.act_reread)
         self.chk_auto = QCheckBox("automatisch")
         self.chk_auto.setToolTip("Neue PDFs im Eingang selbst erkennen (Ordner wird überwacht)")
         self.chk_auto.setChecked(bool(self.session.settings.neue_automatisch))
@@ -584,6 +590,19 @@ class MainWindow(QMainWindow):
         m_lists.addAction("Gelerntes zurücksetzen…", self.reset_learned).setToolTip(
             "Gelernte Regeln, IBAN, Logos, KI-Beispiele, Tabellenvorlagen löschen – ganz oder für einen "
             "Lieferanten, mit Sicherung")
+        m_lists.addSeparator()
+        sh = m_lists.addMenu("Gelerntes teilen")
+        sh.setToolTipsVisible(True)
+        sh.addAction("Mein Gelerntes teilen (exportieren)…", lambda: self.share_learned()).setToolTip(
+            "Schreibt einen Beitrag (nur Allgemeines: Lieferanten, Regeln, Lagen, Logos, Typen … – ohne IBAN, "
+            "Namen, Adressen, Pfade) in einen gemeinsamen Ordner")
+        sh.addAction("Gelerntes anderer zusammenführen…", lambda: self.merge_learned()).setToolTip(
+            "Beiträge aus einem Ordner übernehmen; je Eintrag gilt, was die meisten gelernt haben")
+        self.act_git_share = sh.addAction("Mein Gelerntes an Git senden", lambda: self.send_learned_to_git())
+        self.act_git_share.setToolTip("Nur in der Entwicklungsumgebung: Beitrag nach gemeinsam/beitraege "
+                                      "schreiben, committen und pushen")
+        from app import shared
+        self.act_git_share.setVisible(shared.git_repo() is not None)
         m_lists.addSeparator()
         m_lists.addAction("Empfänger und Profile…", self.manage_profiles)
         self._build_ki_menu(mb.addMenu("&KI"))
@@ -989,7 +1008,12 @@ class MainWindow(QMainWindow):
         sc.activated.connect(lambda: self.copy_doc_path())
         self.view.contextRequested.connect(self._view_menu)
         self.sc_delete = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self.table,
-                                   activated=lambda: self.delete_doc())
+                                   activated=lambda: self.hide_item("dokument", delete=True))
+        self.sc_hide = QShortcut(QKeySequence("Ctrl+H"), self.table, activated=lambda: self.hide_item("dokument"))
+        self.sc_hide.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.table.setAcceptDrops(True)                 # Dateien/Ordner auf die Liste ziehen
+        self.table.viewport().setAcceptDrops(True)
+        self.table.viewport().installEventFilter(self)
         self.sc_delete.setContext(Qt.ShortcutContext.WidgetShortcut)   # nur in der Liste (nicht beim Tippen)
         QShortcut(QKeySequence("Ctrl+Up"), self.table, activated=lambda: self.move_doc(-1))
         QShortcut(QKeySequence("Ctrl+Down"), self.table, activated=lambda: self.move_doc(+1))
@@ -1142,6 +1166,201 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.save_state()
         return msgs
+
+    # ------------------------------------------------------------ Ausblenden / Loeschen vormerken
+    def _update_reread(self) -> None:
+        c = self.session.hidden_count()
+        hidden = c["dateien"] + c["seiten"]
+        dels = c["loeschen_dateien"] + c["loeschen_seiten"]
+        parts = ([f"{hidden} ausgeblendet"] if hidden else []) + ([f"{dels} zum Löschen"] if dels else [])
+        self.act_reread.setText("Neu einlesen" + (f" ({', '.join(parts)})" if parts else ""))
+        self.act_reread.setEnabled(bool(hidden or dels))
+
+    def hide_item(self, what: str = "dokument", row: int | None = None, page: int | None = None,
+                  delete: bool = False) -> list[str]:
+        """Seite / Dokument / ganze Datei ausblenden bzw. zum Loeschen vormerken (je Profil, Strg+Z)."""
+        self._commit_pending()
+        row = self._row_or_current(row)
+        if row < 0 or (self.thread and self.thread.isRunning()):
+            return []
+        if page is None:
+            page = self.page_index if row == self.current() else 0
+        try:
+            msgs = self.session.hide(row, what, page=page, delete=delete)
+        except (ValueError, IndexError) as e:
+            self.say(f"⚠ {e}")
+            return []
+        self.say("\n".join(msgs))
+        self._after_list_change(row)
+        return msgs
+
+    def reread_hidden(self, include_deleted: bool | None = None) -> list[Path]:
+        """Knopf 'Neu einlesen': Ausgeblendetes zurueckholen (ganze Dateien werden neu erkannt)."""
+        if self.thread and self.thread.isRunning():
+            self.say("Bitte warten, bis das Erkennen fertig ist.")
+            return []
+        c = self.session.hidden_count()
+        if not any(c.values()):
+            self.say("Nichts ausgeblendet.")
+            return []
+        if include_deleted is None:
+            include_deleted = True
+            if c["loeschen_dateien"] or c["loeschen_seiten"]:
+                B = QMessageBox.StandardButton
+                ans = QMessageBox.question(
+                    self, "Neu einlesen",
+                    f"Auch die zum Löschen vorgemerkten ({c['loeschen_dateien']} Datei(en), "
+                    f"{c['loeschen_seiten']} Seite(n)) zurückholen?\n\nNein: nur Ausgeblendetes zurückholen.",
+                    B.Yes | B.No | B.Cancel, B.No)
+                if ans == B.Cancel:
+                    return []
+                include_deleted = ans == B.Yes
+        row = self.current()
+        files = self.session.reread_hidden(include_deleted)
+        self.say("Neu einlesen: Ausgeblendetes wieder in der Liste" + (
+            f", {len(files)} Datei(en) werden neu erkannt" if files else "") + ".")
+        self._after_list_change(max(row, 0))
+        if files:
+            self.analyze_new(files)
+        return files
+
+    def _after_list_change(self, row: int) -> None:
+        self.model.refresh()
+        self._start = []
+        self.page_index = 0
+        self.rebuild_preview()
+        if self.session.docs:
+            new = min(row, len(self.session.docs) - 1)
+            self.table.selectRow(new)
+            self.show_doc(new)
+        else:
+            self.show_doc(-1)
+        self._update_undo()
+        self._update_title()
+        self._update_reread()
+        self.save_state()
+
+    # ------------------------------------------------------------ Gelerntes teilen / zusammenfuehren
+    def _share_dir(self, title: str) -> Path | None:
+        from PySide6.QtWidgets import QFileDialog
+        from app import shared
+        st = self.session.settings
+        start = getattr(st, "gemeinsam_ordner", "") or str(shared.default_folder() or "")
+        folder = QFileDialog.getExistingDirectory(self, title, start)
+        if not folder:
+            return None
+        self._save_setting(gemeinsam_ordner=folder)
+        return Path(folder)
+
+    @_guarded("Gelerntes teilen")
+    def share_learned(self, folder: Path | None = None) -> Path | None:
+        from app import shared
+        folder = folder or self._share_dir("Gemeinsamer Ordner für Beiträge (z. B. Netzlaufwerk oder Git-Repo)")
+        if folder is None:
+            return None
+        out, n, dropped = shared.export(folder)
+        self.say(f"Gelerntes geteilt: {out} – {n} Einträge" + (
+            f", {dropped} mit persönlichen Angaben (Name/Adresse/IBAN) weggelassen" if dropped else ""))
+        return out
+
+    @_guarded("Gelerntes zusammenführen")
+    def merge_learned(self, folder: Path | None = None, confirm: bool = True) -> dict | None:
+        from app import shared
+        folder = folder or self._share_dir("Ordner mit Beiträgen (*.json) anderer Benutzer")
+        if folder is None:
+            return None
+        p = shared.plan([folder])
+        if not p["beitraege"]:
+            self.say(f"Keine Beiträge in {folder}.")
+            return p
+        if not p["eintraege"]:
+            self.say(f"Gelerntes zusammengeführt: {p['beitraege']} Beitrag/Beiträge – nichts Neues.")
+            return p
+        if confirm and QMessageBox.question(
+                self, "Gelerntes zusammenführen",
+                shared.describe(p) + "\n\nÜbernehmen? (Vorher wird gesichert; zurück: Listen › Gelerntes "
+                "zurücksetzen › Sicherung zurückspielen.)") != QMessageBox.StandardButton.Yes:
+            return None
+        self.session.checkpoint("Gelerntes zusammenführen")
+        res = shared.merge([folder])
+        self.session.reload_lists()
+        self._refresh_choices()
+        self.say(shared.describe(res) + f"\nSicherung: {res['sicherung']}")
+        self._update_undo()
+        return res
+
+    @_guarded("An Git senden")
+    def send_learned_to_git(self, confirm: bool = True, runner=None) -> bool:
+        from app import shared
+        repo = shared.git_repo()
+        if repo is None:
+            self.say("Nur in der Entwicklungsumgebung (Ordner mit .git und installiertem git).")
+            return False
+        if confirm and QMessageBox.question(
+                self, "Gelerntes an Git senden",
+                f"Mein Gelerntes (ohne IBAN, Namen, Adressen, Pfade) nach\n{repo / 'gemeinsam' / 'beitraege'}\n"
+                "schreiben und nur diese Datei committen und pushen?\n\n"
+                "git add · git commit · git pull --rebase --autostash · git push") != QMessageBox.StandardButton.Yes:
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok = shared.send_to_git(runner=runner, log=self.say)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.say("An Git gesendet." if ok else "⚠ Senden an Git fehlgeschlagen (siehe oben).")
+        return ok
+
+    # ------------------------------------------------------------ Dateien auf die Liste ziehen
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        try:
+            vp = self.table.viewport()
+        except (AttributeError, RuntimeError):
+            return False
+        if obj is vp and ev.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if ev.mimeData().hasUrls():
+                ev.acceptProposedAction()
+                return True
+        if obj is vp and ev.type() == QEvent.Type.Drop and ev.mimeData().hasUrls():
+            paths = [Path(u.toLocalFile()) for u in ev.mimeData().urls() if u.isLocalFile()]
+            ev.acceptProposedAction()
+            self.add_dropped(paths)
+            return True
+        return super().eventFilter(obj, ev)
+
+    @_guarded("Dateien hinzufügen")
+    def add_dropped(self, paths: list[Path], wait: bool = False) -> list[Path]:
+        """Auf die Liste gezogene Dateien/Ordner erkennen und einreihen. Sie bleiben an ihrem Ort; beim Ablegen
+        werden sie wie Dateien aus dem Eingang archiviert."""
+        from app import cli
+        from app.formats import is_supported
+        if self.thread and self.thread.isRunning():
+            self.say("Bitte warten, bis das Erkennen fertig ist – dann nochmals hineinziehen.")
+            return []
+        found: list[Path] = []
+        skipped = 0
+        for p in paths:
+            try:
+                got = cli.collect_pdfs(p, True) if p.is_dir() else ([p] if p.is_file() and is_supported(p) else [])
+            except OSError:
+                got = []
+            found += got
+            if not got:
+                skipped += 1
+        if skipped:
+            self.say(f"{skipped} hineingezogene(s) Element(e) übersprungen (keine unterstützte Datei).")
+        hidden = self.session.hidden_files | self.session.delete_files
+        if any(f in hidden for f in found):
+            self.say("Ausgeblendete Dateien kommen mit «Neu einlesen» zurück.")
+        known = set(self.session.known_files())
+        new = [f for f in dict.fromkeys(found) if f not in known]
+        if not new:
+            if found:
+                self.say("Die Datei(en) sind schon in der Liste.")
+            return []
+        self.say(f"Hineingezogen: {len(new)} Datei(en)")
+        self.analyze_new(new, wait=wait)
+        return new
 
     # ------------------------------------------------------------ Schliessen
     def _ask_file_on_close(self) -> bool:
@@ -3303,8 +3522,22 @@ class MainWindow(QMainWindow):
         m.addAction("Zielordner aller Dokumente öffnen", lambda: self.open_all_target_dirs())
         m.addAction("Abgelegtes PDF stempeln…", lambda: self.stamp_any_pdf())
         m.addSeparator()
-        a = m.addAction("Dokument löschen…  (Entf)", lambda: self.delete_doc(row))
-        a.setEnabled(not (self.thread and self.thread.isRunning()))
+        busy = bool(self.thread and self.thread.isRunning())
+        if dd.filed:
+            a = m.addAction("Abgelegtes Dokument löschen…", lambda: self.delete_doc(row))
+            a.setEnabled(not busy)
+        else:
+            pg = self.page_index + 1 if row == self.current() else 1
+            sub = m.addMenu("Ausblenden (Neu einlesen holt es zurück)")
+            sub.addAction(f"Seite {pg} dieses Dokuments", lambda: self.hide_item("seite", row))
+            sub.addAction("Dokument  (Strg+H)", lambda: self.hide_item("dokument", row))
+            sub.addAction("Ganze Datei", lambda: self.hide_item("datei", row))
+            sub2 = m.addMenu("Löschen (beim Ablegen)")
+            sub2.addAction(f"Seite {pg} dieses Dokuments", lambda: self.hide_item("seite", row, delete=True))
+            sub2.addAction("Dokument  (Entf)", lambda: self.hide_item("dokument", row, delete=True))
+            sub2.addAction("Ganze Datei", lambda: self.hide_item("datei", row, delete=True))
+            for x in (sub, sub2):
+                x.setEnabled(not busy)
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------ Datei ausserhalb der App
@@ -3438,6 +3671,12 @@ class MainWindow(QMainWindow):
             a.setEnabled(k > 0 and not d.filed)
             b = m.addAction("⤒ Dieses Dokument an das vorherige anhängen", lambda: self.merge_doc(row))
             b.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
+            m.addSeparator()
+            c = m.addAction("Diese Seite ausblenden", lambda: self.hide_item("seite", row, page=k))
+            e = m.addAction("Diese Seite löschen (beim Ablegen)",
+                            lambda: self.hide_item("seite", row, page=k, delete=True))
+            for x in (c, e):
+                x.setEnabled(not d.filed and not (self.thread and self.thread.isRunning()))
         m.exec(gpos)
 
     # ------------------------------------------------------------ Listen und Erklaerung
@@ -3540,6 +3779,10 @@ class MainWindow(QMainWindow):
         self.act_ki_context.setToolTip("Kontextlänge (num_ctx): wie viel Text+Bild die KI auf einmal sieht.\n"
                                        "Grösser = vollständiger, aber mehr Arbeitsspeicher und langsamer.")
         m.addAction("Verbindung testen", self.test_ki)
+        m.addAction("Modell hinzufügen (herunterladen)…", lambda: self.add_ki_model()).setToolTip(
+            "Ein KI-Modell bei Ollama laden (wie 'ollama pull'), z. B. qwen3.5:4b – mit Fortschritt")
+        m.addAction("Modell entfernen…", lambda: self.remove_ki_model()).setToolTip(
+            "Ein installiertes KI-Modell aus Ollama löschen (wie 'ollama rm'); gibt Speicherplatz frei")
         m.addAction("KI-Modelle vergleichen…", self.compare_ki).setToolTip(
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
         m.addAction("Modell-Bewertungen…", self.ki_ratings).setToolTip(
@@ -3581,6 +3824,91 @@ class MainWindow(QMainWindow):
         if hasattr(self, "act_ki_logos"):
             self.act_ki_logos.setChecked(bool(getattr(st, "ki_logos_lernen", True)))
             self.act_ki_logos.setText("Logos lernen, wenn KI-Bild und Regeln einig sind")
+
+    def add_ki_model(self, name: str | None = None, wait: bool = False):
+        """KI > Modell hinzufügen: Modell bei Ollama laden (im Hintergrund, mit Fortschritt)."""
+        from PySide6.QtWidgets import QInputDialog, QProgressDialog
+        from app.llm import ollama
+        if name is None:
+            name, ok = QInputDialog.getItem(
+                self, "KI-Modell hinzufügen",
+                "Name des Modells (aus ollama.com/library, z. B. qwen3.5:4b):", ollama.SUGGESTED, 0, True)
+            if not ok:
+                return None
+        name = (name or "").strip()
+        if not ollama.MODEL_NAME.match(name):
+            self.warn("KI-Modell hinzufügen", f"Ungültiger Modellname: {name!r}")
+            return None
+        st = self.session.settings
+        dlg = QProgressDialog(f"{name} wird geladen …", "Abbrechen", 0, 1000, self)
+        dlg.setWindowTitle("KI-Modell hinzufügen")
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+
+        class Pull(QThread):
+            step = Signal(str, int, int)
+            result = Signal(bool, str)
+
+            def run(job):
+                ok, msg = ollama.pull_model(st, name, progress=lambda s, a, b: job.step.emit(s, a, b),
+                                            cancelled=dlg.wasCanceled)
+                job.result.emit(ok, msg)
+
+        def step(status: str, done: int, total: int) -> None:
+            if total:
+                dlg.setValue(int(done * 1000 / total))
+                dlg.setLabelText(f"{name}: {status}\n{done / 1e9:.2f} von {total / 1e9:.2f} GB")
+            else:
+                dlg.setLabelText(f"{name}: {status}")
+
+        def finished(ok: bool, msg: str) -> None:
+            dlg.close()
+            self.say(("✔ " if ok else "⚠ ") + msg)
+            if ok:
+                self._update_ki_menu()
+                self.say("Einstellen: KI › Textmodell / Bildmodell.")
+            self._pull_result = (ok, msg)
+
+        job = Pull(self)
+        job.step.connect(step)
+        job.result.connect(finished)
+        self._pull_job = job
+        self.say(f"KI-Modell wird geladen: {name}")
+        job.start()
+        if wait:
+            job.wait()
+            QApplication.processEvents()
+        return job
+
+    def remove_ki_model(self, name: str | None = None, confirm: bool = True) -> bool:
+        """KI > Modell entfernen (ollama rm)."""
+        from PySide6.QtWidgets import QInputDialog
+        from app.llm import ollama
+        st = self.session.settings
+        if name is None:
+            try:
+                models = ollama.list_models(st)
+            except ollama.OllamaUnavailable as e:
+                self.warn("KI-Modell entfernen", str(e))
+                return False
+            if not models:
+                self.say("Keine KI-Modelle installiert.")
+                return False
+            name, ok = QInputDialog.getItem(self, "KI-Modell entfernen", "Welches Modell löschen?", models, 0, False)
+            if not ok:
+                return False
+        used = [w for w, m in (("Textmodell", st.ollama_model), ("Bildmodell", st.ollama_vision_model)) if m == name]
+        if confirm:
+            text = f"KI-Modell «{name}» aus Ollama löschen?"
+            if used:
+                text += f"\n\nEs ist als {' und '.join(used)} eingestellt – danach bitte ein anderes wählen."
+            text += "\n\nNeu laden: KI › Modell hinzufügen."
+            if QMessageBox.question(self, "KI-Modell entfernen", text) != QMessageBox.StandardButton.Yes:
+                return False
+        ok, msg = ollama.delete_model(st, name)
+        self.say(("✔ " if ok else "⚠ ") + msg + (f" – war als {' und '.join(used)} eingestellt" if ok and used else ""))
+        return ok
 
     def choose_ki_timeout(self, seconds: int | None = None) -> int | None:
         """KI > Zeitlimit pro Anfrage (Sekunden, 10 bis 3600)."""
@@ -3990,13 +4318,27 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Ablegen / Rueckgaengig
     @_guarded("Ablegen")
     @_timed_method("Ablegen")
-    def file_checked(self) -> None:
+    def file_checked(self, confirm_delete: bool = True) -> None:
         self._commit_pending()
         n = sum(1 for d in self.session.docs if d.checked and not d.filed)
-        if not n:
-            self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter).")
+        c = self.session.hidden_count()
+        dels = c["loeschen_dateien"] + c["loeschen_seiten"]
+        if not n and not c["loeschen_dateien"]:
+            self.say("Nichts abzulegen: Dokumente zuerst abhaken (✓ oder Strg+Enter)."
+                     + (f" ({c['loeschen_seiten']} Seite(n) zum Löschen vorgemerkt – sie werden gelöscht, sobald "
+                        "die übrigen Dokumente ihrer Datei abgelegt sind.)" if c["loeschen_seiten"] else ""))
             return
-        self.begin(f"Ablegen: {n} Dokument(e)")
+        if dels and confirm_delete:
+            text = "Beim Ablegen wird auch gelöscht:\n"
+            if c["loeschen_dateien"]:
+                text += f"\n• {c['loeschen_dateien']} Datei(en) – in den Papierkorb (Netzlaufwerk: _Geloescht)"
+            if c["loeschen_seiten"]:
+                text += (f"\n• {c['loeschen_seiten']} Seite(n) – beim Archivieren aus dem Original genommen und "
+                         "daneben als eigene PDF abgelegt (Name sagt, zu welchem Dokument sie gehörten)")
+            text += "\n\nRückgängig (Strg+Z) holt alles zurück. Fortfahren?"
+            if QMessageBox.question(self, "Ablegen und löschen", text) != QMessageBox.StandardButton.Yes:
+                return
+        self.begin(f"Ablegen: {n} Dokument(e)" + (f", {dels} Löschung(en)" if dels else ""))
         sel = self.current()
         sel_doc = self.session.docs[sel] if 0 <= sel < len(self.session.docs) else None
         before = {d.uid for d in self.session.docs if d.status == "Fehler"}
@@ -4096,6 +4438,8 @@ class MainWindow(QMainWindow):
         label = self.session.undo_label()
         self.act_undo.setEnabled(bool(label))
         self.act_undo.setToolTip(f"Rückgängig: {label} (Strg+Z)" if label else "Nichts rückgängig zu machen")
+        if hasattr(self, "act_reread"):
+            self._update_reread()
 
     # ------------------------------------------------------------ Fenster merken
     @staticmethod
@@ -4279,12 +4623,16 @@ def main(argv: list[str] | None = None) -> int:
     from app.gui.hangwatch import HangWatch
     debuglog.init_from_settings()
     watch = HangWatch().start()              # haengt der Start oder spaeter die Oberflaeche: haenger.log
+    from app import defaults, shared
+    first = [m for m in (defaults.apply_first_start(), shared.first_start_import()) if m]  # neue Installation
     try:
         w = MainWindow(profile=args.profil, use_ocr=not args.no_ocr, ablage=args.ablage)
     except KeyError:
         QMessageBox.critical(None, "Profil", f"Profil '{args.profil or Settings.load().aktives_profil}' gibt es nicht.")
         return 2
     w.attach_hangwatch(watch)
+    for m in first:
+        w.say(m)
     w.act_debug.setChecked(debuglog.enabled())
     w.show()
     from PySide6.QtCore import QTimer

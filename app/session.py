@@ -228,6 +228,11 @@ class Session:
         self._rot: dict[Path, dict[int, int]] = {}  # quer/kopfueber gescannt: Seite -> Drehung (Grad)
         self.filed_docs: list[Doc] = []             # abgelegt und aus der Liste genommen (Oberflaeche)
         self.not_ready: dict[Path, tuple | None] = {}  # ohne Seiten gelesen (noch geschrieben?): Datei -> Stand
+        # Ausblenden / Loeschen (je Profil, mit der Liste gespeichert; 'Neu einlesen' holt Ausgeblendetes zurueck)
+        self.hidden_files: set[Path] = set()        # ganze Dateien ausgeblendet
+        self.hidden_pages: set[tuple[Path, int]] = set()   # einzelne Seiten (auch ganze Dokumente) ausgeblendet
+        self.delete_files: set[Path] = set()        # beim Ablegen in den Papierkorb
+        self.delete_pages: dict[tuple[Path, int], str] = {}  # beim Archivieren aus dem Original; -> Dokument
 
     # ------------------------------------------------------------ Auswahl
     def recipients(self) -> list[str]:
@@ -398,6 +403,15 @@ class Session:
                 status(f"{pdf.name}: Dokument {i} von {len(segs)} wird erkannt ({pg}){ki_note}")
             r = self._analyze(pages, seg, i, layout=layout, logos=logos, page_image=image)
             out.append(self._doc_from_row([Part(pdf, seg.page_from, seg.page_to)], r))
+        hidden = {n for f, n in self.hidden_pages if f == pdf}
+        if hidden:                                        # ausgeblendete Seiten bleiben weg
+            keep = []
+            for d in out:
+                rest = [pg for pg in d.pages if pg[1] not in hidden]
+                if rest:
+                    d.parts = self._parts_of(rest)
+                    keep.append(d)
+            out = keep
         return out
 
     def logos_for(self, pdf: Path, page_no: int, read_text: bool = False) -> list:
@@ -583,7 +597,8 @@ class Session:
 
         Abgelegte Originale, die danach aus dem Eingang verschwunden sind (archiviert oder weggenommen), gehoeren
         nicht mehr dazu: legt man dieselbe Datei wieder in den Eingang, wird sie erneut erkannt."""
-        out = set(self.pages) | set(self._restored_files)
+        out = set(self.pages) | set(self._restored_files) | self.hidden_files | self.delete_files
+        out |= {f for f, _ in self.hidden_pages}
         for d in self.docs + self.filed_docs:
             for p in d.parts:
                 if not d.filed or p.pdf not in self._forgotten:
@@ -744,7 +759,12 @@ class Session:
                     + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
                 })
             rot = {str(k): {str(n): g for n, g in v.items()} for k, v in self._rot.items() if str(k) in files}
+            hide = {"dateien": sorted(str(f) for f in self.hidden_files),
+                    "seiten": sorted([str(f), n] for f, n in self.hidden_pages),
+                    "loeschen_dateien": sorted(str(f) for f in self.delete_files),
+                    "loeschen_seiten": sorted([str(f), n, ref] for (f, n), ref in self.delete_pages.items())}
             data = {"version": self.STATE_VERSION, "profil": self.profile.name, "drehung": rot,
+                    "ausgeblendet": hide,
                     "eingang": str(self.input_dir) if self.input_dir else "",
                     "gespeichert": datetime.now().isoformat(timespec="seconds"), "dateien": files, "dokumente": docs}
             p = self.state_path()
@@ -806,6 +826,7 @@ class Session:
                         self._rot[Path(k)] = {int(n): int(g) for n, g in v.items()}
                 except (TypeError, ValueError, AttributeError):
                     pass
+            self._load_hidden(data.get("ausgeblendet") or {})
             docs = []
             for raw in data.get("dokumente") or []:
                 try:
@@ -837,7 +858,8 @@ class Session:
             self.errors.clear()
             self._restored_files = unchanged
             self.replan()
-            return [f for f in in_input if f not in unchanged]
+            hidden = self.hidden_files | self.delete_files | {f for f, _ in self.hidden_pages}
+            return [f for f in in_input if f not in unchanged and f not in hidden]
 
     # ------------------------------------------------------------ Ziel berechnen
     def replan(self) -> None:
@@ -944,7 +966,7 @@ class Session:
             except OSError:
                 pass
         self.undo_stack.append({"label": label, "kind": kind, "docs": [self._snap(d) for d in self.docs],
-                                "files": files, "protocol": None})
+                                "files": files, "protocol": None, "hide": self._hide_snapshot()})
         del self.undo_stack[:-self.UNDO_MAX]
 
     def undo_label(self) -> str:
@@ -986,6 +1008,8 @@ class Session:
                 except OSError:
                     pass
             self.reload_lists()
+        if e.get("hide"):
+            self._hide_restore(e["hide"])
         self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
         back = {d.uid for d in self.docs}
         self.filed_docs = [d for d in self.filed_docs if d.uid not in back]
@@ -1274,7 +1298,7 @@ class Session:
         """Dokumente ablegen (Standard: alle abgehakten). Danach vollstaendig abgelegte Originale archivieren."""
         todo = [i for i in (indices if indices is not None else range(len(self.docs)))
                 if (indices is not None or self.docs[i].checked) and not self.docs[i].filed]
-        if not todo:
+        if not todo and not (indices is None and self.delete_files):
             return ["Nichts abzulegen (Dokumente zuerst abhaken)."]
         msgs = []
         missing = {r.ablage for r in self.profile.empfaenger if r.ablage and not Path(r.ablage).is_dir()}
@@ -1330,6 +1354,8 @@ class Session:
                         + (f" -> {d.path}" if d.path else ""))
         if archive:
             msgs += self._archive(writer)
+        if indices is None:
+            msgs += self._delete_marked_files()
         if writer.protocol.exists():
             self.last_protocol = writer.protocol
             self.undo_stack[-1]["protocol"] = writer.protocol
@@ -1445,6 +1471,185 @@ class Session:
         del self.docs[i]
         self.replan()
         return msgs or [f"Aus der Liste entfernt: {d.label}"]
+
+    # ------------------------------------------------------------ Ausblenden und Loeschen vormerken
+    def _hide_snapshot(self) -> dict:
+        return {"hf": set(self.hidden_files), "hp": set(self.hidden_pages), "df": set(self.delete_files),
+                "dp": dict(self.delete_pages)}
+
+    def _hide_restore(self, snap: dict) -> None:
+        self.hidden_files, self.hidden_pages = set(snap["hf"]), set(snap["hp"])
+        self.delete_files, self.delete_pages = set(snap["df"]), dict(snap["dp"])
+
+    def _load_hidden(self, raw: dict) -> None:
+        def paths(key):
+            return {Path(x) for x in raw.get(key) or [] if isinstance(x, str) and x}
+        self.hidden_files, self.delete_files = paths("dateien"), paths("loeschen_dateien")
+        self.hidden_pages = set()
+        for item in raw.get("seiten") or []:
+            try:
+                self.hidden_pages.add((Path(item[0]), int(item[1])))
+            except (TypeError, ValueError, IndexError):
+                pass
+        self.delete_pages = {}
+        for item in raw.get("loeschen_seiten") or []:
+            try:
+                self.delete_pages[(Path(item[0]), int(item[1]))] = str(item[2])
+            except (TypeError, ValueError, IndexError):
+                pass
+
+    def hidden_count(self) -> dict:
+        """Wie viel ausgeblendet bzw. zum Loeschen vorgemerkt ist."""
+        del_pages = {k for k in self.delete_pages if k[0] not in self.delete_files}
+        only_hidden = {k for k in self.hidden_pages if k not in self.delete_pages and k[0] not in self.hidden_files}
+        return {"dateien": len(self.hidden_files - self.delete_files), "seiten": len(only_hidden),
+                "loeschen_dateien": len(self.delete_files), "loeschen_seiten": len(del_pages)}
+
+    def _drop_pages(self, gone: set[tuple[Path, int]]) -> int:
+        """Seiten aus den offenen Dokumenten nehmen; leere Dokumente fallen weg. Liefert Anzahl entfernter Dok."""
+        removed, keep = 0, []
+        for d in self.docs:
+            if d.filed or not any(pg in gone for pg in d.pages):
+                keep.append(d)
+                continue
+            rest = [pg for pg in d.pages if pg not in gone]
+            if not rest:
+                removed += 1
+                continue
+            d.parts = self._parts_of(rest)
+            d.checked = False
+            for k in [k for k in d.tables if k in gone]:
+                d.tables.pop(k, None)
+            keep.append(d)
+        self.docs = keep
+        return removed
+
+    def _file_pages(self, f: Path) -> set[tuple[Path, int]]:
+        """Alle bekannten Seiten einer Datei (aus den Dokumenten der Liste und dem Seiten-Speicher)."""
+        out = {pg for d in self.docs for pg in d.pages if pg[0] == f}
+        out |= {(f, k + 1) for k in range(len(self.pages.get(f) or []))}
+        return out
+
+    def hide(self, i: int, what: str = "dokument", page: int | None = None, delete: bool = False) -> list[str]:
+        """Seite, Dokument oder ganze Datei ausblenden (delete=True: zusaetzlich zum Loeschen vormerken).
+
+        what: 'seite' (page = Seitenindex im Dokument, 0-basiert), 'dokument' oder 'datei' (Datei der Seite
+        page bzw. der ersten Seite). Ausgeblendetes kommt mit 'Neu einlesen' zurueck. Zum Loeschen
+        Vorgemerktes wird beim Ablegen ausgefuehrt: Dateien in den Papierkorb, Seiten/Dokumente beim
+        Archivieren aus dem Original genommen und daneben als eigene PDF mit Vermerk abgelegt."""
+        from app.formats import keeps_original, origin_of
+        d = self.docs[i]
+        if d.filed:
+            raise ValueError("Abgelegte Dokumente lassen sich nicht ausblenden (zuerst Rückgängig)")
+        pages = d.pages
+        k = min(max(page or 0, 0), len(pages) - 1)
+        if what == "seite":
+            chosen = [pages[k]]
+        elif what == "datei":
+            chosen = [pages[k]]
+        else:
+            chosen = list(pages)
+        files = {origin_of(f) for f, _ in chosen}
+        # Mails, Office, Bilder: nur als ganze Datei; Seiten sind dort nicht einzeln abzulegen
+        whole = what == "datei" or any(keeps_original(f) for f, _ in chosen)
+        verb = "Zum Löschen vorgemerkt" if delete else "Ausgeblendet"
+        ref = (d.target.filename if d.target else "") or d.label
+        self.checkpoint(f"{'Löschen' if delete else 'Ausblenden'}: {what} – {d.label}")
+        msgs = []
+        if whole:
+            for f in files:
+                related = {f} | {p.pdf for x in self.docs for p in x.parts if origin_of(p.pdf) == f}
+                gone = set().union(*(self._file_pages(r) for r in related))
+                self._drop_pages(gone)
+                self.hidden_files.add(f)
+                if delete:
+                    self.delete_files.add(f)
+                self.hidden_pages -= {pg for pg in self.hidden_pages if origin_of(pg[0]) == f}
+                for key in [key for key in self.delete_pages if origin_of(key[0]) == f]:
+                    self.delete_pages.pop(key, None)
+                msgs.append(f"{verb} (Datei): {f.name}")
+        else:
+            gone = set(chosen)
+            self._drop_pages(gone)
+            self.hidden_pages |= gone
+            if delete:
+                for pg in gone:
+                    self.delete_pages[pg] = ref
+            nums = ", ".join(str(n) for _, n in sorted(gone))
+            msgs.append(f"{verb}: {'Seite' if len(gone) == 1 else 'Seiten'} {nums} – {d.label}")
+            # alle Seiten einer Datei weg und nichts davon abgelegt: dann gilt es fuer die ganze Datei
+            for f in {f for f, _ in gone}:
+                if any(p.pdf == f for x in self.docs + self.filed_docs for p in x.parts):
+                    continue
+                pgs = {pg for pg in self.hidden_pages if pg[0] == f}
+                if not (self._file_pages(f) - pgs):          # keine Seite der Datei mehr in der Liste
+                    self.hidden_files.add(f)
+                    if all(pg in self.delete_pages for pg in pgs):
+                        self.delete_files.add(f)
+                    self.hidden_pages -= pgs
+                    for pg in pgs:
+                        self.delete_pages.pop(pg, None)
+        self.replan()
+        if delete:
+            msgs.append("Wird beim Ablegen der Abgehakten gelöscht (bis dahin: Neu einlesen oder Strg+Z).")
+        return msgs
+
+    def reread_hidden(self, include_deleted: bool = True) -> list[Path]:
+        """'Neu einlesen': Ausgeblendetes wieder anzeigen. Liefert die Dateien, die neu erkannt werden muessen
+        (ganze Dateien); einzelne Seiten kommen sofort als eigene Dokumente zurueck."""
+        self.checkpoint("Neu einlesen")
+        files = set(self.hidden_files) if include_deleted else set(self.hidden_files - self.delete_files)
+        pages = {pg for pg in self.hidden_pages if include_deleted or pg not in self.delete_pages}
+        self.hidden_files -= files
+        self.hidden_pages -= pages
+        if include_deleted:
+            self.delete_files -= files
+            for pg in pages:
+                self.delete_pages.pop(pg, None)
+        for f in files:                                   # ganze Datei: neu lesen und erkennen
+            self.pages.pop(f, None)
+            self._restored_files.discard(f)
+        new_docs = []
+        by_file: dict[Path, list[int]] = {}
+        for f, n in sorted(pages):
+            if f not in files:
+                by_file.setdefault(f, []).append(n)
+        for f, nums in by_file.items():
+            for part in self._parts_of([(f, n) for n in nums]):
+                try:
+                    new_docs.append(self._doc_from_row([part], self._analyze_parts([part], ki=False)))
+                except Exception as e:                    # Datei weg/kaputt: Seite bleibt eben weg
+                    self.errors.append((f, f"Seite {part.page_from}: {type(e).__name__}: {e}"))
+        for nd in new_docs:
+            self.insert_sorted([nd])
+        self.replan()
+        return sorted(files, key=natural_key)
+
+    def _delete_marked_files(self) -> list[str]:
+        """Beim Ablegen: zum Loeschen vorgemerkte ganze Dateien in den Papierkorb (bzw. '_Geloescht')."""
+        from app.storage.trash import remove
+        if not self.delete_files:
+            return []
+        entry = self.undo_stack[-1] if self.undo_stack else {}
+        entry.setdefault("deleted", [])
+        msgs = []
+        self.release_files()
+        for f in sorted(self.delete_files):
+            try:
+                if not f.exists():
+                    msgs.append(f"Zum Löschen vorgemerkt, aber nicht mehr da: {f}")
+                else:
+                    self.local.forget(f)
+                    how, moved = remove(f, self.input_dir or f.parent, remote=self.local._is_remote(f))
+                    entry["deleted"].append((f, moved))
+                    msgs.append(f"Gelöscht: {f}" + (" (Papierkorb)" if how == "papierkorb" else f" -> {moved}"))
+            except Exception as e:
+                msgs.append(f"Nicht gelöscht: {f} ({type(e).__name__}: {e})")
+                continue
+            self.delete_files.discard(f)
+            self.hidden_files.discard(f)
+            self.forget_file(f)
+        return msgs
 
     def stamp_user(self) -> str:
         """Name im Bezahlt-Stempel (Profil, allgemeine Einstellung oder Windows-Benutzer)."""
@@ -1574,7 +1779,15 @@ class Session:
             if not pdf.exists() or not docs or not all(d.filed for d in docs):
                 continue
             res = writer.archive(pdf, root)
+            gone = sorted(n for (f, n) in self.delete_pages if f == pdf)
+            if res.status == "archiviert" and gone and str(pdf).lower().endswith(".pdf"):
+                refs = list(dict.fromkeys(self.delete_pages[(pdf, n)] for n in gone))
+                r2 = writer.remove_pages(res.path, gone, " + ".join(refs))
+                msgs.append(f"Gelöschte Seiten von {pdf.name}: " + (r2.message or r2.status))
             if res.status == "archiviert":
+                for n in gone:
+                    self.delete_pages.pop((pdf, n), None)
+                self.hidden_pages = {k for k in self.hidden_pages if k[0] != pdf}
                 self.forget_file(pdf)                   # archiviert: kommt sie zurueck, ist sie wieder neu
             msgs.append(f"Original {pdf.name}: {res.status}" + (f" -> {res.path}" if res.path else "")
                         + (f" ({res.message})" if res.message else ""))

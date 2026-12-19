@@ -1,0 +1,65 @@
+# Download-Version veroeffentlichen: GitHub > Releases > "Rechnungs-Sortierer-Setup.exe".
+# Start: einen Tag v* pushen (z. B. git tag v0.9.42 && git push origin v0.9.42)
+#        oder GitHub > Actions > "Download-Version veroeffentlichen" > "Run workflow" (mit Tag-Name).
+# Inhalt: Programm (PyInstaller) mit Texterkennung, nur Profil "Standard", KI-Modell qwen3.5:4b fuer Text und
+# Bild (wird beim Setup aus dem Internet geladen - GitHub erlaubt keine Dateien ueber 2 GB), gemeinsames
+# Gelerntes aus gemeinsam/beitraege. Keine Benutzerdaten.
+name: Download-Version veroeffentlichen
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag fuer das Release (z. B. v0.9.42); leer = nur bauen, nicht veroeffentlichen"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pakete
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+      - name: Tesseract und Inno Setup
+        run: |
+          choco install tesseract -y --no-progress
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Voraussetzungen pruefen
+        run: python packaging/bauen.py pruefen
+      - name: Download-Version bauen
+        run: python packaging/bauen.py pyinstaller --download
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rechnungs-Sortierer-Download
+          path: dist/Rechnungs-Sortierer-Setup.exe
+          retention-days: 30
+      - name: Release veroeffentlichen
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          name: Rechnungs-Sortierer ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          files: dist/Rechnungs-Sortierer-Setup.exe
+          body: |
+            **Installieren:** `Rechnungs-Sortierer-Setup.exe` herunterladen und starten (keine Administratorrechte nötig).
+            Am Schluss bietet das Setup an: Ollama (KI) installieren, Tesseract installieren (falls nötig) und das
+            KI-Modell **qwen3.5:4b** (ca. 3.4 GB) laden – es ist als Text- und Bildmodell eingestellt.
+            Beim ersten Start ist ein Profil **Standard** eingerichtet (Ordner unter `Dokumente\Rechnungs-Sortierer`);
+            Namen und Ordner anpassen unter *Datei › Profile verwalten*. Handbuch in der App: *Hilfe › Handbuch* (F1).
+            Windows meldet evtl. «Der Computer wurde durch Windows geschützt»: *Weitere Informationen › Trotzdem ausführen*.

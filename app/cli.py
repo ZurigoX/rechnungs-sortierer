@@ -1049,6 +1049,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="KI-Modelle aus dem Internet laden (ollama pull)")
     ap.add_argument("--modelle-laden-liste", metavar="DATEI",
                     help="KI-Modelle aus einer Liste laden (ki-modelle.txt, vom Setup verwendet)")
+    ap.add_argument("--gelerntes-teilen", nargs="?", const="", metavar="ORDNER",
+                    help="eigenes Gelerntes (nur Allgemeines) als Beitrag in ORDNER schreiben "
+                         "(Standard: gemeinsam/beitraege im Programmordner)")
+    ap.add_argument("--gelerntes-zusammenfuehren", nargs="+", metavar="ORDNER",
+                    help="Beitraege anderer uebernehmen; je Eintrag gilt, was die meisten gelernt haben")
+    ap.add_argument("--gelerntes-an-git", action="store_true",
+                    help="Entwicklungsumgebung: Beitrag nach gemeinsam/beitraege schreiben, committen, pushen")
     ap.add_argument("--systempruefung", action="store_true",
                     help="pruefen: Texterkennung, Ollama, KI-Modelle, Ordner des Profils")
     ap.add_argument("--installieren", nargs="+", choices=["ollama", "tesseract"],
@@ -1132,6 +1139,21 @@ def main(argv: list[str] | None = None) -> int:
         items = sc.check(profile=prof)
         print(sc.text(items))
         return 0 if all(i.ok or i.warn_only for i in items) else 1
+    if args.gelerntes_teilen is not None:
+        from app import shared
+        out, n, dropped = shared.export(Path(args.gelerntes_teilen) if args.gelerntes_teilen else None)
+        print(f"Beitrag: {out} ({n} Eintraege, {dropped} persoenliche weggelassen)")
+        return 0
+    if args.gelerntes_zusammenfuehren:
+        from app import shared
+        res = shared.merge([Path(x) for x in args.gelerntes_zusammenfuehren])
+        print(shared.describe(res, limit=40))
+        if res.get("sicherung"):
+            print(f"Sicherung: {res['sicherung']}")
+        return 0
+    if args.gelerntes_an_git:
+        from app import shared
+        return 0 if shared.send_to_git() else 1
     if args.installieren:
         from app.system_check import main_install
         return main_install(args.installieren)

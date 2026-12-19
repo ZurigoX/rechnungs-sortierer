@@ -84,7 +84,7 @@ oeffnen*). Oder von Hand:
     packaging\bauen_pyinstaller.bat      (PyInstaller, Modus "ein Ordner", wenige Minuten)
     packaging\bauen_nuitka.bat           (Nuitka: Python-Code nach C uebersetzt, 20-60 Minuten)
     python packaging\bauen.py pyinstaller|nuitka [--setup] [--ohne-tesseract] [--ziel ORDNER] [--daten]
-                               [--modelle M1 M2 ...] [--modelle-internet]
+                               [--modelle M1 M2 ...] [--modelle-internet] [--download]
     python packaging\bauen.py pruefen [--ohne-iscc]
 
 `--ziel`: Setup/Paket (und Modell-ZIP) direkt dorthin schreiben; `--daten`: Benutzerdaten in die Setup.exe
@@ -151,6 +151,23 @@ Kommandozeile:
     python -m app.cli --app-export --mit-modellen qwen3.5:9b gemma3:4b
     python -m app.cli --daten-export --mit-modellen qwen3.5:9b
     python -m app.cli --modelle-import D:\rechnungs-sortierer-modelle_2026-12-18.zip
+
+### Download-Version (GitHub-Release)
+Auf GitHub unter *Releases* liegt eine fertige **`Rechnungs-Sortierer-Setup.exe`** (immer die neueste:
+`https://github.com/<besitzer>/<repo>/releases/latest/download/Rechnungs-Sortierer-Setup.exe`):
+- Programm (PyInstaller) mit Texterkennung, Handbuch und gemeinsamem Gelerntem (`gemeinsam\beitraege`),
+  **ohne** Benutzerdaten.
+- Beim ersten Start (nur wenn es noch keine Einstellungen gibt) wird aus `standard_einstellungen.json` ein Profil
+  **Standard** angelegt: Eingang, Ablage, Archiv, Unbekannt unter `%USERPROFILE%\Documents\Rechnungs-Sortierer`
+  (Ordner werden angelegt), ein Empfaenger «Empfaenger (Namen eintragen)», KI *nur wenn unsicher* mit
+  **qwen3.5:4b** als Text- **und** Bildmodell. Vorlage: `packaging\download\standard_einstellungen.json`.
+- Das Modell (ca. 3.4 GB) ist nicht in der Setup.exe (GitHub erlaubt hoechstens 2 GB je Datei): das Setup bietet
+  am Schluss an, Ollama zu installieren und `qwen3.5:4b` zu laden (Ollama wird dafuer bei Bedarf gestartet).
+
+Veroeffentlichen: Tag pushen - `git tag v0.9.42` und `git push origin v0.9.42` - oder *Actions >
+Download-Version veroeffentlichen > Run workflow* (mit Tag). Der Workflow (`.github/workflows/release.yml`)
+testet, prueft die Voraussetzungen, baut `python packaging\bauen.py pyinstaller --download` und legt die Datei
+ins Release. Lokal dasselbe: `python packaging\bauen.py pyinstaller --download` -> `dist\Rechnungs-Sortierer-Setup.exe`.
 
 ### Testen
 Vor dem Weitergeben, in dieser Reihenfolge:
@@ -227,7 +244,7 @@ Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-
 | `kategorien.json`, `dokumenttypen.json`, `lieferanten.json`, `steuer_marker.json` | Listen (Menue *Listen*) |
 | `gelernt.json`, `tabellen_vorlagen.json` | Gelerntes: Regeln, Beschriftungen, Lagen, IBAN, Logos; Spaltenvorlagen |
 | `ki_beispiele.jsonl`, `ki_bewertungen.jsonl` | KI-Beispiele aus Korrekturen; Bewertungen der KI-Vergleiche |
-| `sitzungen\<Profil>.json` | gespeicherte Liste je Profil |
+| `sitzungen\<Profil>.json` | gespeicherte Liste je Profil (mit Ausgeblendetem und zum Loeschen Vorgemerktem) |
 | `protokolle\` | Ablage-Protokolle (CSV) fuer *Rueckgaengig* auf der Kommandozeile |
 | `sortierer.db` | Verlauf/Duplikat-Erkennung |
 | `fenster.json` | Fenstergroessen und Aufteilung |
@@ -266,6 +283,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `kopie_verlauf` | | letzte 20 Ordner fuer *Zweiter Ort* |
 | `bau_setup`, `ordner_installation`, `ordner_daten` | an | *Programm bauen* mit Setup; zuletzt gewaehlte Ordner |
 | `debug_protokoll`, `systempruefung_version` | aus | Debug-Protokoll; Systempruefung fuer diese Version schon gezeigt |
+| `beitrag_id`, `gemeinsam_ordner` | (automatisch) | Gelerntes teilen: eigene Beitrags-ID; zuletzt gewaehlter gemeinsamer Ordner |
 
 ## Oberflaeche
 Start: Doppelklick auf `start_gui.bat` (oder `python -m app.gui`, optional `--profil NAME`, `--no-ocr`,
@@ -427,7 +445,8 @@ Weitere Schalter: `--rekursiv` (Unterordner, ohne `_...`), `--no-ocr` (ohne Text
 Verwaltung: `--version`, `--systempruefung`, `--installieren ollama|tesseract`, `--daten-export [ZIEL]`,
 `--daten-import ZIP`, `--app-export [ZIEL] [--ohne-daten] [--mit-modellen M …]`, `--modelle [--messungen X]`
 (Modelle mit Groesse und Bewertungen), `--modelle-import ZIP`, `--modelle-laden M …` (`ollama pull`),
-`--modelle-laden-liste ki-modelle.txt`. Im fertigen Programm statt `python -m app.cli` einfach `rs` (PyInstaller)
+`--modelle-laden-liste ki-modelle.txt`, `--gelerntes-teilen [ORDNER]`, `--gelerntes-zusammenfuehren ORDNER …`,
+`--gelerntes-an-git` (siehe *Gelerntes teilen*). Im fertigen Programm statt `python -m app.cli` einfach `rs` (PyInstaller)
 bzw. `rs.cmd` (Nuitka).
 
 ## Profile, Empfaenger und Adressen
@@ -600,17 +619,32 @@ die letzten 20 Ordner; *Ordner waehlen…* fuer einen neuen, ✕ = keine Kopie. 
 Datei; ein spaeterer Bezahlt-Stempel (Rechtsklick) stempelt sie mit. *Rueckgaengig* nach dem Ablegen
 loescht auch die Kopie (wie die Steuerkopie; nicht, wenn sie seither veraendert wurde).
 
-## Dokument loeschen
-In der Liste links: Rechtsklick > *Dokument loeschen…* oder Taste **Entf** (nur in der Liste). Nach einer
-Rueckfrage mit allen betroffenen Dateien:
-- **offenes Dokument:** Eintrag weg, das Original im Eingang wird geloescht - ausser die Datei enthaelt noch
-  weitere Dokumente der Liste (dann nur der Eintrag).
-- **abgelegtes Dokument:** die abgelegte Datei samt XML, Steuerkopie und Kopie am zweiten Ort; das archivierte
-  Original bleibt.
+## Dateien hineinziehen (Drag & Drop)
+Dateien oder ganze Ordner aus dem Explorer auf die **Liste links** ziehen: sie werden erkannt und nach
+Dateinamen eingereiht (Ordner samt Unterordnern; nicht unterstuetzte Dateien werden uebersprungen und im Log
+genannt). Die Dateien bleiben an ihrem Ort; beim Ablegen werden ihre Originale wie Dateien aus dem Eingang
+archiviert. Was schon in der Liste (oder ausgeblendet) ist, wird nicht doppelt aufgenommen.
+
+## Ausblenden und Loeschen (Seiten, Dokumente, Dateien)
+Rechtsklick in der Liste > *Ausblenden* bzw. *Loeschen (beim Ablegen)* > *Seite n dieses Dokuments* /
+*Dokument* / *Ganze Datei*; in der Vorschau Rechtsklick auf eine Seite > *Diese Seite ausblenden/loeschen*.
+Tasten in der Liste: **Strg+H** Dokument ausblenden, **Entf** Dokument zum Loeschen vormerken.
+- **Ausblenden** gilt je Profil und bleibt gespeichert (auch nach einem Neustart; neue Dateisuchen nehmen
+  ausgeblendete Dateien nicht wieder auf). Der Knopf **Neu einlesen** in der Werkzeugleiste (zeigt die Anzahl)
+  holt alles zurueck: einzelne Seiten kommen als eigene Dokumente, ganze Dateien werden neu erkannt.
+- **Loeschen** blendet sofort aus und merkt vor; ausgefuehrt wird es erst mit **Abgehakte ablegen** (vorher
+  eine Rueckfrage mit der Anzahl): ganze Dateien kommen in den Papierkorb (Netzlaufwerk: `_Geloescht\jjjj.mm.tt`).
+  Geloeschte Seiten/Dokumente werden beim Archivieren aus dem Original genommen und daneben als eigene PDF
+  abgelegt: `<Original>__geloescht_S3+5__zu_<Dokument>.pdf` - Name und PDF-Eigenschaften (Betreff, Stichwoerter)
+  sagen, zu welchem Dokument sie gehoerten. Das geschieht, sobald alle uebrigen Dokumente der Datei abgelegt
+  sind; sind alle Seiten einer Datei geloescht, wird die ganze Datei geloescht.
+- *Neu einlesen* fragt, ob auch Vorgemerktes zurueckkommen soll. **Rueckgaengig** (Strg+Z) nimmt Ausblenden,
+  Vormerken und - nach dem Ablegen - das Loeschen zurueck (Dateien aus `_Geloescht`, Seiten wieder ins Original).
+- **Abgelegtes Dokument loeschen** (Rechtsklick auf ein abgelegtes Dokument) entfernt sofort die abgelegte
+  Datei samt XML, Steuerkopie und Kopie am zweiten Ort; das archivierte Original bleibt.
 
 Geloescht wird wiederherstellbar: auf lokalen Laufwerken in den **Papierkorb**, auf Netzlaufwerken (dort gibt
 es keinen Papierkorb) in den Ordner `_Geloescht\jjjj.mm.tt` im selben Eingang bzw. in der Ablage.
-*Rueckgaengig* (Strg+Z) holt Liste und `_Geloescht`-Dateien zurueck; aus dem Papierkorb mit *Wiederherstellen*.
 
 ## Schliessen
 Sind beim Schliessen abgehakte (gepruefte) Dokumente noch nicht abgelegt, fragt die App: *Ja* = jetzt
@@ -752,6 +786,28 @@ lernt sofort, ohne abzuhaken.
 Tabellenvorlagen - alles oder nur fuer einen Lieferanten. Vorher wird nach `sicherung\gelernt-<Zeit>` im
 Datenordner kopiert; *Sicherung zurueckspielen…* oder Strg+Z holt es zurueck. Die Listen bleiben.
 Empfehlung: nicht alles loeschen, sondern gezielt den Lieferanten, bei dem die Erkennung falsch lernt.
+
+### Gelerntes teilen (viele Benutzer)
+*Listen > Gelerntes teilen*:
+- **Mein Gelerntes teilen (exportieren)…** schreibt einen **Beitrag** `<beitrag_id>.json` in einen gemeinsamen
+  Ordner (Netzlaufwerk, Git-Repo `gemeinsam\beitraege`). Erneutes Teilen ueberschreibt den eigenen Beitrag
+  (eine Stimme je Benutzer).
+  Enthalten ist nur Allgemeines: Lieferanten (weitere Namen/Webadressen, Unterordner), wenn/dann-Regeln,
+  Beschriftungen und Lagen, Logo-Fingerabdruecke, Tabellenvorlagen, Dokumenttypen, Leistungsarten/Leistungen,
+  Steuer-Marker. **Nicht** enthalten: IBAN, Empfaenger, Adressen, eigene Namen, Profile, Pfade, Einstellungen,
+  KI-Beispiele (Text echter Dokumente). Eintraege mit Name/Adresse eines Empfaengers oder einer IBAN werden
+  weggelassen (die Anzahl steht im Log).
+- **Gelerntes anderer zusammenfuehren…** liest alle Beitraege eines Ordners. Je Eintrag (z. B. «Swisscom:
+  Leistung wenn Internet») zaehlt jeder Beitrag eine Stimme, der eigene Stand auch; es gilt der Wert, den die
+  meisten haben (**haeufigstes gewinnt**, bei Gleichstand bleibt der eigene). Listen (Steuer-Marker) werden
+  vereinigt. Vorher zeigt die App, was neu ist und was sich aendert, und sichert (zurueck: *Gelerntes
+  zuruecksetzen > Sicherung zurueckspielen*; Strg+Z).
+- **Mein Gelerntes an Git senden** (nur in der Entwicklungsumgebung mit `.git` und installiertem git; auch
+  `Gelerntes_an_git.bat` bzw. `python -m app.cli --gelerntes-an-git`): Beitrag nach `gemeinsam\beitraege`
+  schreiben und nur diese Datei committen und pushen (`git add`, `git commit`, `git pull --rebase --autostash`,
+  `git push`).
+- Die **Download-Version** bringt die Beitraege aus `gemeinsam\beitraege` mit und uebernimmt sie beim ersten
+  Start (wenn noch nichts gelernt ist).
 
 ## Andere Dateitypen (Mail, Office, Text, Bild)
 Ausser PDFs werden im Eingang auch erkannt und abgelegt:
@@ -914,6 +970,13 @@ Texterkennung den Schriftzug; klappt das nicht, fragt die App das Bildmodell, we
 Beispiele mit (Few-Shot) - das wirkt sofort, ohne Neutraining. Ein-/ausschalten und loeschen im Menue *KI*.
 *Trainingsdaten exportieren…* schreibt die Beispiele als JSONL im Chat-Format; damit laesst sich ausserhalb
 der App ein Modell feinabstimmen (z.B. Unsloth, braucht eine GPU) und danach in Ollama laden.
+
+### KI-Modelle hinzufuegen und entfernen
+*KI > Modell hinzufuegen (herunterladen)…*: Namen aus ollama.com/library waehlen oder eintippen (Vorschlaege
+u. a. `qwen3.5:4b`, `qwen3.5:9b`, `gemma3:4b`, `qwen2.5vl:7b`); geladen wird ueber Ollama (wie `ollama pull`) im
+Hintergrund mit Fortschritt (GB) und *Abbrechen*. Danach unter *KI > Textmodell/Bildmodell* einstellen.
+*KI > Modell entfernen…* loescht ein installiertes Modell (wie `ollama rm`); ist es als Text- oder Bildmodell
+eingestellt, sagt die Rueckfrage das. Ollama muss laufen.
 
 ### Nur vorhandene KI-Modelle
 Ueberall, wo Modelle zur Auswahl stehen (KI fragen, KI-Modelle vergleichen, Text-/Bildmodell waehlen, Modelle

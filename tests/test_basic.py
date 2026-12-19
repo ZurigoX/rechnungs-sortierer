@@ -7535,6 +7535,8 @@ def test_handbook_dialog_navigation_and_search(tmp_path, monkeypatch):
     assert shown == list(dlg.anchors.values())
     from app.gui.handbook import markdown_safe
     assert markdown_safe("a <Lieferant> `x <y>`") == "a &lt;Lieferant> `x <y>`"
+    assert markdown_safe("```powershell\ngit clone <Adresse>\n```\nb <c>") == "```powershell\ngit clone <Adresse>\n```\nb &lt;c>"
+    assert "git clone <Adresse-des-Repos> rechnungs-sortierer" in dlg.view.toPlainText()     # PowerShell-Block
     bar = dlg.view.verticalScrollBar()
     bar.setValue(0)
     dlg.follow(QUrl("#26-fehlersuche"))
@@ -7569,3 +7571,376 @@ def test_handbook_goes_with_every_export(tmp_path, monkeypatch):
     assert any(n.endswith("_internal/app/docs/Handbuch.md") for n in zipfile.ZipFile(frozen).namelist())
     assert "Hilfe > Handbuch" in zipfile.ZipFile(frozen).read(
         next(n for n in zipfile.ZipFile(frozen).namelist() if n.endswith("LIESMICH.txt"))).decode("utf-8-sig")
+
+
+def test_hide_and_reread_pages_docs_files(tmp_path, monkeypatch):
+    """Ausblenden je Profil: Seite, Dokument, Datei; bleibt nach Neustart weg; 'Neu einlesen' holt es zurueck."""
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 9.00\n")
+    make_pdf(src / "Sammel.pdf", [sbb.format("2026-101"), sbb.format("2026-102"), sbb.format("2026-103")])
+    s = Session(use_ocr=False)
+    s.input_dir = src
+    s.analyze(s.collect(src))
+    n0 = len(s.docs)
+    labels = lambda: [d.label for d in s.docs]
+    assert "Sammel.pdf S.2" in labels()
+    s.hide(labels().index("Sammel.pdf S.2"), "seite")                    # Seite (hier = ganzes Dokument)
+    assert "Sammel.pdf S.2" not in labels() and (src / "Sammel.pdf", 2) in s.hidden_pages
+    s.hide(labels().index("Scan 2.pdf S.1"), "datei")                    # ganze Datei
+    assert not any(l.startswith("Scan 2.pdf") for l in labels()) and src / "Scan 2.pdf" in s.hidden_files
+    assert s.hidden_count() == {"dateien": 1, "seiten": 1, "loeschen_dateien": 0, "loeschen_seiten": 0}
+    assert (src / "Scan 2.pdf").exists()                                  # nur ausgeblendet
+    s.save_state()
+    s2 = Session(use_ocr=False)                                           # Neustart: bleibt ausgeblendet
+    s2.input_dir = src
+    todo = s2.restore_state()
+    assert todo == [] and len(s2.docs) == n0 - 2 and s2.hidden_files == {src / "Scan 2.pdf"}
+    assert src / "Scan 2.pdf" in s2.known_files()
+    files = s2.reread_hidden()                                            # Neu einlesen
+    assert files == [src / "Scan 2.pdf"] and "Sammel.pdf S.2" in [d.label for d in s2.docs]
+    s2.analyze(files)
+    assert len(s2.docs) == n0 and not s2.hidden_files and not s2.hidden_pages
+    s2.undo()                                                             # Strg+Z: Neu einlesen zurueck
+    assert s2.hidden_files == {src / "Scan 2.pdf"}
+    # anderes Profil sieht nichts davon (Zustand je Profil)
+    assert s2.state_path().name.endswith(".json")
+
+
+def test_delete_marked_executed_when_filing(tmp_path, monkeypatch):
+    """Loeschen = ausblenden + vormerken; beim Ablegen: Dateien in den Papierkorb, Seiten aus dem archivierten
+    Original, daneben als PDF mit Vermerk. Rueckgaengig setzt alles zurueck."""
+    import pymupdf
+    from app.session import Session
+    from app.storage import trash
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 9.00\n")
+    make_pdf(src / "Sammel.pdf", [sbb.format("2026-101"), sbb.format("2026-102")])
+    s = Session(use_ocr=False)
+    s.input_dir = src
+    s.analyze(s.collect(src))
+    labels = lambda: [d.label for d in s.docs]
+    s.hide(labels().index("Scan 2.pdf S.1"), "datei", delete=True)       # ganze Datei loeschen
+    k = labels().index("Sammel.pdf S.2")
+    ref = s.docs[k].target.filename
+    s.hide(k, "dokument", delete=True)                                    # Dokument (Seite 2) loeschen
+    assert (src / "Scan 2.pdf").exists() and (src / "Sammel.pdf").exists()   # noch nichts geloescht
+    assert s.hidden_count()["loeschen_dateien"] == 1 and s.hidden_count()["loeschen_seiten"] == 1
+    for i, d in enumerate(s.docs):
+        if d.label.startswith("Sammel.pdf"):
+            s.set_checked(i, True)
+    msgs = s.file()
+    assert not (src / "Scan 2.pdf").exists() and list((src / trash.FOLDER).rglob("Scan 2.pdf"))
+    assert any("Gelöscht" in m for m in msgs)
+    arch = list((src / "_Archiv").rglob("Sammel.pdf"))
+    assert len(arch) == 1 and len(pymupdf.open(arch[0])) == 1             # Original ohne geloeschte Seite
+    gone = list((src / "_Archiv").rglob("Sammel__geloescht_S2__zu_*.pdf"))
+    assert len(gone) == 1 and ref.rsplit(".", 1)[0][:20] in gone[0].name
+    with pymupdf.open(gone[0]) as g:
+        assert len(g) == 1 and "2026-102" in g[0].get_text() and "Gehörten zu Dokument" in g.metadata["subject"]
+    assert not s.delete_files and not s.delete_pages
+    s.undo()                                                              # alles zurueck
+    assert (src / "Sammel.pdf").exists() and (src / "Scan 2.pdf").exists() and not gone[0].exists()
+    with pymupdf.open(src / "Sammel.pdf") as d:
+        assert len(d) == 2 and "2026-102" in d[1].get_text()
+    # nur Loeschen vorgemerkt, nichts abgehakt: Ablegen loescht trotzdem
+    s3 = Session(use_ocr=False)
+    s3.input_dir = src
+    s3.analyze(s3.collect(src))
+    s3.hide([d.label for d in s3.docs].index("Scan 2.pdf S.1"), "dokument", delete=True)
+    assert src / "Scan 2.pdf" in s3.delete_files                          # einziges Dokument -> ganze Datei
+    s3.file()
+    assert not (src / "Scan 2.pdf").exists()
+
+
+def test_gui_drop_hide_delete_reread(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+    from PySide6.QtWidgets import QMessageBox
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    answers = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answers.pop(0))
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    n0 = len(w.session.docs)
+    # Drag & Drop: Datei von ausserhalb des Eingangs und ein Ordner
+    other = tmp_path / "Downloads"
+    (other / "sub").mkdir(parents=True)
+    sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
+           "Total CHF 9.00\n")
+    make_pdf(other / "Neu.pdf", [sbb.format("2026-501")])
+    make_pdf(other / "sub" / "Auch.pdf", [sbb.format("2026-502")])
+    (other / "liesmich.xyz").write_text("x")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(other / "Neu.pdf")), QUrl.fromLocalFile(str(other / "sub")),
+                  QUrl.fromLocalFile(str(other / "liesmich.xyz"))])
+    added = []
+    monkeypatch.setattr(w, "add_dropped", lambda paths: added.append(paths) or MainWindow.add_dropped(w, paths, wait=True))
+    ev = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier)
+    assert w.eventFilter(w.table.viewport(), ev) is True
+    app.processEvents()
+    labels = [d.label for d in w.session.docs]
+    assert "Neu.pdf S.1" in labels and "Auch.pdf S.1" in labels and len(labels) == n0 + 2
+    assert "übersprungen" in w.log.toPlainText()
+    assert MainWindow.add_dropped(w, [other / "Neu.pdf"]) == []          # schon da
+    # ausblenden: Dokument, dann Knopf 'Neu einlesen'
+    k = labels.index("Neu.pdf S.1")
+    w.hide_item("dokument", k)
+    assert "Neu.pdf S.1" not in [d.label for d in w.session.docs]
+    assert w.act_reread.isEnabled() and "1 ausgeblendet" in w.act_reread.text()
+    # loeschen vormerken (Entf) und ablegen: Rueckfrage zeigt die Loeschung
+    k = [d.label for d in w.session.docs].index("Auch.pdf S.1")
+    w.table.selectRow(k)
+    w.show_doc(k)
+    w.sc_delete.activated.emit()
+    assert (other / "sub" / "Auch.pdf").exists() and "zum Löschen" in w.act_reread.text()
+    answers[:] = [QMessageBox.StandardButton.No]                          # Ablegen? Nein -> nichts
+    w.file_checked()
+    assert (other / "sub" / "Auch.pdf").exists()
+    answers[:] = [QMessageBox.StandardButton.Yes]
+    w.file_checked()
+    assert not (other / "sub" / "Auch.pdf").exists()
+    answers[:] = [QMessageBox.StandardButton.Yes] * 3
+    w.undo()
+    assert (other / "sub" / "Auch.pdf").exists()
+    # Neu einlesen: mit Rueckfrage zu den vorgemerkten -> Ja holt alles
+    answers[:] = [QMessageBox.StandardButton.Yes]
+    w.reread_hidden()
+    w.thread.wait()
+    app.processEvents()
+    labels = [d.label for d in w.session.docs]
+    assert "Neu.pdf S.1" in labels and "Auch.pdf S.1" in labels and not w.act_reread.isEnabled()
+    w._closing_asked = True
+    w.close()
+
+
+def _learned_user(data_root, rules, alias=None, iban=None):
+    """Datenordner eines (nachgebauten) Benutzers mit Gelerntem."""
+    import json
+    data_root.mkdir(parents=True, exist_ok=True)
+    learned = {"Swisscom": {"Leistung": [{"wenn": "Internet", "dann": rules}],
+                            "Nummer": {"label": "Kundennummer"}}}
+    if iban:
+        learned["_iban"] = {iban: "Swisscom"}
+    (data_root / "gelernt.json").write_text(json.dumps(learned), encoding="utf-8")
+    if alias:
+        (data_root / "lieferanten.json").write_text(json.dumps({"Swisscom": {"aliase": [alias]}}), encoding="utf-8")
+
+
+def test_shared_learning_export_without_personal_and_merge_majority(tmp_path, monkeypatch):
+    import json
+    from app import shared
+    from app.recognition.learned import load_learned
+    from app.settings import Settings
+    share = tmp_path / "gemeinsam"
+    # drei andere Benutzer: zwei sagen 'Internet + TV', einer 'Internet + Festnetz'
+    for k, val in enumerate(["Internet + TV", "Internet + TV", "Internet + Festnetz"]):
+        d = tmp_path / f"user{k}"
+        monkeypatch.setenv("RS_DATA_DIR", str(d))
+        _learned_user(d, val, alias=f"Swisscom (Schweiz) AG {k}", iban="CH9300762011623852957")
+        st = Settings.load()
+        st.profile = {"P": {"empfaenger": [{"name": "Markus Zürcher", "adressen": ["Baumgartenweg 1"]}]}}
+        st.save()
+        out, n, dropped = shared.export(share)
+        raw = json.loads(out.read_text(encoding="utf-8"))
+        assert raw["format"] == shared.FORMAT and "CH93" not in out.read_text(encoding="utf-8")
+        assert not any("iban" in key for key in raw["eintraege"])
+        out2, _, _ = shared.export(share)
+        assert out2 == out                                                   # erneut teilen: gleiche Datei
+    assert len(list(share.glob("*.json"))) == 3
+    # persoenliches faellt weg: Eintrag mit Empfaengername
+    d = tmp_path / "user9"
+    monkeypatch.setenv("RS_DATA_DIR", str(d))
+    _learned_user(d, "Rechnung an Markus Zürcher")
+    st = Settings.load()
+    st.profile = {"P": {"empfaenger": [{"name": "Markus Zürcher"}]}}
+    st.save()
+    _, n9, dropped9 = shared.export(tmp_path / "andere")
+    assert dropped9 == 1
+    # ich: habe 'Internet + Festnetz' gelernt -> 1 (ich) + 1 vs. 2 -> Gleichstand: meins bleibt
+    me = tmp_path / "ich"
+    monkeypatch.setenv("RS_DATA_DIR", str(me))
+    _learned_user(me, "Internet + Festnetz")
+    p = shared.plan([share])
+    assert p["beitraege"] == 3 and "regel|Swisscom|Leistung|Internet" not in p["geaendert"]
+    assert any(k.startswith("alias|Swisscom (Schweiz) AG") for k in p["neu"])
+    # ein weiterer Benutzer mit 'Internet + TV' -> 3 gegen 2: haeufigstes gewinnt (auch gegen meins)
+    d = tmp_path / "user3"
+    monkeypatch.setenv("RS_DATA_DIR", str(d))
+    _learned_user(d, "Internet + TV")
+    shared.export(share)
+    monkeypatch.setenv("RS_DATA_DIR", str(me))
+    res = shared.merge([share])
+    assert res["sicherung"] and (res["sicherung"] / "gelernt.json").exists()
+    rules = load_learned()["Swisscom"]["Leistung"]
+    assert rules == [{"wenn": "Internet", "dann": "Internet + TV"}]
+    assert "_iban" not in load_learned()
+    sups = json.loads((me / "lieferanten.json").read_text(encoding="utf-8"))
+    assert len(sups["Swisscom"]["aliase"]) == 3
+    assert "häufigstes gewinnt" in shared.describe(res)
+    # Neue Installation: mitgeliefertes Gelerntes einmal uebernehmen
+    fresh = tmp_path / "neu"
+    monkeypatch.setenv("RS_DATA_DIR", str(fresh))
+    monkeypatch.setattr(shared, "default_folder", lambda: share)
+    assert "übernommen" in shared.first_start_import()
+    assert load_learned()["Swisscom"]["Leistung"] == [{"wenn": "Internet", "dann": "Internet + TV"}]
+    assert shared.first_start_import() == ""                                 # nur einmal
+
+
+def test_shared_learning_send_to_git(tmp_path, monkeypatch):
+    from app import shared
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    _learned_user(tmp_path / "data", "Internet + TV")
+    monkeypatch.setattr("app.settings.program_dir", lambda: repo)
+    monkeypatch.setattr(shared.shutil, "which", lambda name: "/usr/bin/git")
+    calls, log = [], []
+    assert shared.send_to_git(runner=lambda cmd: calls.append(cmd) or 0, log=log.append)
+    f = next((repo / "gemeinsam" / "beitraege").glob("*.json"))
+    assert [c[1] for c in calls] == ["add", "commit", "pull", "push"]
+    assert calls[0][-1] == f"gemeinsam/beitraege/{f.name}" and calls[1][-1] == calls[0][-1]
+    calls.clear()
+    assert not shared.send_to_git(runner=lambda cmd: calls.append(cmd) or (1 if cmd[1] == "push" else 0),
+                                  log=log.append)
+    assert "FEHLER: git push" in log[-1]
+
+
+def _pull_server(models):
+    """Nachgebautes Ollama: /api/tags, /api/pull (gestreamt), /api/delete."""
+    import http.server
+    import json as _json
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _body(self):
+            return _json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+        def _send(self, code, obj=None, lines=None):
+            body = b"".join(_json.dumps(x).encode() + b"\n" for x in lines) if lines else _json.dumps(obj or {}).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._send(200, {"models": [{"name": m} for m in sorted(models)]})
+
+        def do_POST(self):
+            req = self._body()
+            if self.path == "/api/pull":
+                if req["model"].startswith("gibtsnicht"):
+                    return self._send(200, lines=[{"status": "pulling manifest"},
+                                                  {"error": "pull model manifest: file does not exist"}])
+                models.add(req["model"])
+                return self._send(200, lines=[{"status": "pulling manifest"},
+                                              {"status": "pulling abc", "total": 3400, "completed": 1700},
+                                              {"status": "pulling abc", "total": 3400, "completed": 3400},
+                                              {"status": "success"}])
+            self._send(200, {"capabilities": ["completion", "vision"]})
+
+        def do_DELETE(self):
+            req = self._body()
+            if req["model"] in models:
+                models.discard(req["model"])
+                return self._send(200)
+            self._send(404, {"error": "model not found"})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_ki_menu_add_and_remove_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "keine-modelle"))
+    models = {"gemma3:4b"}
+    srv = _pull_server(models)
+    try:
+        from app.llm import ollama
+        from app.settings import Settings
+        st = Settings.load()
+        st.ollama_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        st.ollama_model = "gemma3:4b"
+        st.save()
+        steps = []
+        assert ollama.pull_model(st, "qwen3.5:4b", progress=lambda *a: steps.append(a)) == (True, "qwen3.5:4b: geladen")
+        assert ("pulling abc", 1700, 3400) in steps and "qwen3.5:4b" in models
+        ok, msg = ollama.pull_model(st, "gibtsnicht:1b")
+        assert not ok and "does not exist" in msg
+        assert ollama.pull_model(st, "x; rm -rf /")[0] is False
+        assert ollama.delete_model(st, "nix:1b") == (False, "nix:1b: nicht gefunden")
+        app = _qt()
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from app.gui.main import MainWindow
+        w = MainWindow(use_ocr=False)
+        assert {"Modell hinzufügen (herunterladen)", "Modell entfernen"} <= {
+            p.split(" › ")[-1].rstrip("…") for p in _menu_paths(w) if p.startswith("KI")}
+        monkeypatch.setattr(QInputDialog, "getItem", staticmethod(lambda *a, **k: ("qwen3.5:9b", True)))
+        w.add_ki_model(wait=True)
+        app.processEvents()
+        assert w._pull_result == (True, "qwen3.5:9b: geladen") and "qwen3.5:9b" in models
+        answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+        texts = []
+        monkeypatch.setattr(QMessageBox, "question", lambda s, t, text, *a, **k: texts.append(text) or answers.pop(0))
+        assert w.remove_ki_model("gemma3:4b") is False and "gemma3:4b" in models      # Nein
+        assert "als Textmodell eingestellt" in texts[0]
+        assert w.remove_ki_model("gemma3:4b") is True and "gemma3:4b" not in models
+        w.close()
+    finally:
+        srv.shutdown()
+
+
+def test_download_version_build_and_first_start(tmp_path, monkeypatch, capsys):
+    """GitHub-Download: Setup ohne Benutzerdaten, Profil 'Standard', qwen3.5:4b fuer Text und Bild."""
+    import json
+    from app import buildtools
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_iscc(cmd):
+        calls.append(cmd)
+        d = dict(a[2:].split("=", 1) for a in cmd if a.startswith("/D"))
+        assert "DataZip" not in d                                          # keine Benutzerdaten
+        assert Path(d["ModelList"]).read_text(encoding="utf-8").splitlines()[1:] == ["qwen3.5:4b"]
+        Path(d["OutDir"], d["OutName"] + ".exe").write_bytes(b"MZ setup")
+    monkeypatch.setattr(bauen, "run", fake_iscc)
+    monkeypatch.setattr(buildtools, "find_iscc", lambda: "ISCC.exe")
+    assert bauen.main(["pyinstaller", "--download"]) == 0
+    out = capsys.readouterr().out
+    assert (tmp_path / "dist" / "Rechnungs-Sortierer-Setup.exe").exists()
+    prog = tmp_path / "prog"
+    tpl = prog / "standard_einstellungen.json"
+    assert tpl.exists() and "Download-Version" in out
+    raw = json.loads(tpl.read_text(encoding="utf-8"))
+    assert raw["ollama_model"] == raw["ollama_vision_model"] == "qwen3.5:4b" and list(raw["profile"]) == ["Standard"]
+    with pytest.raises(SystemExit):
+        bauen.main(["pyinstaller", "--download", "--daten"])
+    # Workflow: Release mit fester Datei
+    wf = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "bauen.py pyinstaller --download" in wf and "dist/Rechnungs-Sortierer-Setup.exe" in wf
+    assert "contents: write" in wf and "qwen3.5:4b" in wf
+    # erster Start: Einstellungen aus der Vorlage, Ordner angelegt; zweiter Start aendert nichts
+    from app import defaults
+    from app.settings import Settings
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    msg = defaults.apply_first_start(tpl)
+    st = Settings.load()
+    assert "Profil Standard" in msg and "qwen3.5:4b" in msg
+    assert st.ollama_model == st.ollama_vision_model == "qwen3.5:4b" and st.aktives_profil == "Standard"
+    assert list(st.profile) == ["Standard"]
+    eingang = Path(st.profile["Standard"]["eingang"].replace("\\", "/"))
+    assert str(home) in str(eingang) and "%" not in st.profile["Standard"]["eingang"]
+    st.ollama_model = "eigenes:1b"
+    st.save()
+    assert defaults.apply_first_start(tpl) == "" and Settings.load().ollama_model == "eigenes:1b"
