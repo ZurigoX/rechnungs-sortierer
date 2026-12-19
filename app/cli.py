@@ -1056,6 +1056,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="Beitraege anderer uebernehmen; je Eintrag gilt, was die meisten gelernt haben")
     ap.add_argument("--gelerntes-an-git", action="store_true",
                     help="Entwicklungsumgebung: Beitrag nach gemeinsam/beitraege schreiben, committen, pushen")
+    ap.add_argument("--profile-export", nargs="+", metavar=("DATEI", "PROFIL"),
+                    help="Profile in DATEI schreiben (ohne PROFIL: alle)")
+    ap.add_argument("--profile-import", metavar="DATEI", help="Profile aus DATEI uebernehmen")
+    ap.add_argument("--konflikt", choices=["umbenennen", "ersetzen", "ueberspringen"], default="umbenennen",
+                    help="mit --profile-import: gleichnamige Profile (Standard: umbenennen)")
+    ap.add_argument("--pfad-ersetzen", dest="pfad_ersetzen", action="append", metavar="ALT=NEU", default=[],
+                    help="mit --profile-import: Pfadanfang ersetzen, z. B. --pfad-ersetzen N:\\=M:\\ (mehrfach moeglich)")
+    ap.add_argument("--datenordner", nargs="?", const="", metavar="ORDNER",
+                    help="Speicherort der Benutzerdaten anzeigen bzw. setzen (kopiert die Daten; 'standard' = "
+                         "zurueck zu %%APPDATA%%)")
     ap.add_argument("--systempruefung", action="store_true",
                     help="pruefen: Texterkennung, Ollama, KI-Modelle, Ordner des Profils")
     ap.add_argument("--installieren", nargs="+", choices=["ollama", "tesseract"],
@@ -1139,6 +1149,31 @@ def main(argv: list[str] | None = None) -> int:
         items = sc.check(profile=prof)
         print(sc.text(items))
         return 0 if all(i.ok or i.warn_only for i in items) else 1
+    if args.profile_export:
+        from app import profile_io
+        out, names = profile_io.export_profiles(Path(args.profile_export[0]), args.profile_export[1:] or None)
+        print(f"Profile exportiert ({', '.join(names)}): {out}")
+        return 0
+    if args.profile_import:
+        from app import profile_io
+        mapping = [tuple(x.split("=", 1)) for x in args.pfad_ersetzen if "=" in x]
+        rep = profile_io.import_profiles(profile_io.read_file(Path(args.profile_import)), None, args.konflikt,
+                                         mapping)
+        print(profile_io.describe(rep))
+        return 0
+    if args.datenordner is not None:
+        from app import datadir
+        from app.settings import data_dir, default_data_dir, set_data_dir
+        if not args.datenordner:
+            print(f"Benutzerdaten: {data_dir()}")
+            return 0
+        if args.datenordner.casefold() == "standard":
+            set_data_dir(None)
+            print(f"Speicherort zurueck auf den Standard: {default_data_dir()} (ab dem naechsten Start)")
+            return 0
+        pointer, n = datadir.move_to(Path(args.datenordner))
+        print(f"Speicherort: {args.datenordner} ({n} Dateien kopiert, gilt ab dem naechsten Start) - {pointer}")
+        return 0
     if args.gelerntes_teilen is not None:
         from app import shared
         out, n, dropped = shared.export(Path(args.gelerntes_teilen) if args.gelerntes_teilen else None)

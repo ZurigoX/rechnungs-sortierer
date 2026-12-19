@@ -1,5 +1,5 @@
 # Download-Version veroeffentlichen: GitHub > Releases > "Rechnungs-Sortierer-Setup.exe".
-# Start: einen Tag v* pushen (z. B. git tag v0.9.42 && git push origin v0.9.42)
+# Start: einen Tag v* pushen (z. B. git tag v1.0.0 && git push origin v1.0.0)
 #        oder GitHub > Actions > "Download-Version veroeffentlichen" > "Run workflow" (mit Tag-Name).
 # Inhalt: Programm (PyInstaller) mit Texterkennung, nur Profil "Standard", KI-Modell qwen3.5:4b fuer Text und
 # Bild (wird beim Setup aus dem Internet geladen - GitHub erlaubt keine Dateien ueber 2 GB), gemeinsames
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag fuer das Release (z. B. v0.9.42); leer = nur bauen, nicht veroeffentlichen"
+        description: "Tag fuer das Release (z. B. v1.0.0); leer = nur bauen, nicht veroeffentlichen"
         type: string
         default: ""
 

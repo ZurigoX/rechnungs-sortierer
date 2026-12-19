@@ -34,6 +34,29 @@ function Frage($text, $standard) {
     return $a.Trim().ToLower().StartsWith("j")
 }
 
+function Waehle-Datenordner {
+    # Speicherort der Benutzerdaten: bisherige Wahl (datenordner.txt) oder %APPDATA%\rechnungs-sortierer
+    $standard = Join-Path $env:APPDATA "rechnungs-sortierer"
+    $alt = Join-Path $InstallDir "datenordner.txt"
+    if (Test-Path $alt) {
+        $v = Get-Content $alt -Encoding UTF8 | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } | Select-Object -First 1
+        if ($v) { $standard = $v.Trim().Trim('"') }
+    }
+    if ($OhneFragen) { return $standard }
+    Write-Host ""
+    Write-Host "==> Speicherort der Benutzerdaten (Einstellungen, Profile, Gelerntes, Protokolle)" -ForegroundColor Cyan
+    $a = Read-Host "    Ordner [Enter = $standard]"
+    if ([string]::IsNullOrWhiteSpace($a)) { return $standard }
+    return $a.Trim().Trim('"')
+}
+
+function Schreibe-Datenordner($dir) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $zeilen = @("# Speicherort der Benutzerdaten (Rechnungs-Sortierer, bei der Installation gewaehlt)", $dir)
+    [System.IO.File]::WriteAllLines((Join-Path $InstallDir "datenordner.txt"), $zeilen, (New-Object System.Text.UTF8Encoding($true)))
+    Info "Benutzerdaten: $dir"
+}
+
 function Hat-Winget { return [bool](Get-Command winget -ErrorAction SilentlyContinue) }
 
 function Python-Version($exe, $vorArgs) {
@@ -95,6 +118,7 @@ try {
     Info "Python: $py"
 
     # ------------------------------------------------------------------ 2. Programm
+    $DataDir = Waehle-Datenordner
     Schritt "Programm kopieren"
     $update = Test-Path (Join-Path $InstallDir "app")
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -105,6 +129,7 @@ try {
     Copy-Item -Recurse -Force (Join-Path $Quelle "*") $InstallDir
     Copy-Item -Force (Join-Path $Here "uninstall.ps1") $InstallDir
     Info "Kopiert nach $InstallDir"
+    Schreibe-Datenordner $DataDir
 
     Schritt "Python-Umgebung einrichten (dauert beim ersten Mal einige Minuten)"
     $venvPy = Join-Path $InstallDir ".venv\Scripts\python.exe"

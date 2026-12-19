@@ -2,6 +2,11 @@
 $ErrorActionPreference = "Continue"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Rechnungs-Sortierer"
 $DataDir    = Join-Path $env:APPDATA "rechnungs-sortierer"
+$zeiger     = Join-Path $InstallDir "datenordner.txt"          # bei der Installation gewaehlter Speicherort
+if (Test-Path $zeiger) {
+    $v = Get-Content $zeiger -Encoding UTF8 | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } | Select-Object -First 1
+    if ($v) { $DataDir = $v.Trim().Trim('"') }
+}
 Write-Host "Rechnungs-Sortierer entfernen" -ForegroundColor Cyan
 $a = Read-Host "Programm wirklich entfernen? [j/N]"
 if (-not $a.Trim().ToLower().StartsWith("j")) { exit 0 }

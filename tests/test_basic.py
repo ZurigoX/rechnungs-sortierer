@@ -7986,3 +7986,139 @@ def test_find_iscc_prefers_real_install_over_chocolatey_shim(tmp_path, monkeypat
     monkeypatch.setattr(buildtools, "iscc_candidates", lambda: [real / "ISCC.exe"])
     inno = next(i for i in build_check.check(iscc=False) if i.name.startswith("Inno"))
     assert inno.ok and inno.detail == str(real / "ISCC.exe")
+
+
+def test_data_dir_chosen_at_setup_pointer_adopt_and_move(tmp_path, monkeypatch):
+    """Speicherort der Benutzerdaten: datenordner.txt im Programmordner (Setup), Uebernahme, Umzug."""
+    from app import datadir, settings as st_mod
+    prog = tmp_path / "Programm"
+    prog.mkdir()
+    monkeypatch.setattr(st_mod, "program_dir", lambda: prog)
+    monkeypatch.delenv("RS_DATA_DIR", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData"))
+    monkeypatch.setenv("MEINLAUFWERK", str(tmp_path / "D"))
+    default = tmp_path / "AppData" / "rechnungs-sortierer"
+    assert st_mod.data_dir() == default and st_mod.pointed_data_dir(refresh=True) is None
+    (default / "settings.json").write_text("{}", encoding="utf-8")
+    (default / "gelernt.json").write_text('{"x": 1}', encoding="utf-8")
+    # wie Inno Setup (UTF-8 mit BOM, Kommentarzeile), mit Umgebungsvariable
+    (prog / "datenordner.txt").write_bytes(b"\xef\xbb\xbf# Kommentar\r\n%MEINLAUFWERK%\\Daten \xc3\xbc\r\n")
+    target = st_mod.pointed_data_dir(refresh=True)
+    assert target is not None and target.name.endswith("Daten ü") and "%" not in str(target)
+    assert st_mod.data_dir() == target
+    msg = datadir.adopt_previous()                               # neuer Ort leer: Daten vom Standard-Ort
+    assert "übernommen" in msg and (target / "gelernt.json").read_text(encoding="utf-8") == '{"x": 1}'
+    assert (default / "gelernt.json").exists() and datadir.adopt_previous() == ""     # alter bleibt; nur einmal
+    # ANSI-Datei (aelteres Inno) wird auch gelesen
+    (prog / "datenordner.txt").write_bytes(str(tmp_path / "Ansi ä").encode("cp1252"))
+    assert st_mod.pointed_data_dir(refresh=True) == tmp_path / "Ansi ä"
+    # Umzug aus der App: kopiert, gilt ab naechstem Start; 'standard' -> Datei weg
+    (prog / "datenordner.txt").unlink()
+    st_mod.pointed_data_dir(refresh=True)
+    pointer, n = datadir.move_to(tmp_path / "Neu")
+    assert n >= 2 and (tmp_path / "Neu" / "settings.json").exists() and pointer.exists()
+    assert st_mod.pointed_data_dir() == tmp_path / "Neu" and st_mod.data_dir() == tmp_path / "Neu"
+    st_mod.set_data_dir(None)
+    assert not pointer.exists() and st_mod.data_dir() == default
+    # RS_DATA_DIR geht immer vor
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "test"))
+    assert st_mod.data_dir() == tmp_path / "test"
+
+
+def test_profiles_export_import_conflicts_paths(tmp_path, monkeypatch, capsys):
+    import json
+    from app import profile_io
+    from app.cli import main
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    abl = tmp_path / "N" / "Ablage"
+    abl.mkdir(parents=True)
+    assert main(["--profil", "Familie", "--empfaenger", "Markus Zürcher", f"ablage={abl}"]) == 0
+    assert main(["--profil", "Familie", "--einstellen", f"eingang={tmp_path / 'N' / 'Scans'}"]) == 0
+    assert main(["--profil", "Firma", "--empfaenger", "Muster AG", f"ablage={abl}"]) == 0
+    out, names = profile_io.export_profiles(tmp_path / "profile", ["Familie"])
+    assert out.suffix == ".json" and names == ["Familie"]
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    assert raw["format"] == profile_io.FORMAT and list(raw["profile"]) == ["Familie"]
+    assert main(["--profile-export", str(tmp_path / "alle.json")]) == 0
+    assert set(profile_io.read_file(tmp_path / "alle.json")) == {"Familie", "Firma"}
+    with pytest.raises(ValueError):
+        profile_io.read_file(tmp_path / "data" / "settings.json")             # falsche Datei
+    # anderer Rechner: anderer Datenordner, Pfade anders
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data2"))
+    new_root = tmp_path / "M"
+    (new_root / "Ablage").mkdir(parents=True)
+    profiles = profile_io.read_file(out)
+    rs = profile_io.roots(profiles)
+    assert rs and all(isinstance(r, str) for r in rs)
+    old_prefix = str(tmp_path / "N")
+    rep = profile_io.import_profiles(profiles, None, "umbenennen", [(old_prefix, str(new_root))])
+    assert rep["neu"] == ["Familie"]
+    st = Settings.load()
+    assert st.profile["Familie"]["empfaenger"][0]["ablage"] == str(new_root / "Ablage")
+    assert rep["fehlende_ordner"]["Familie"] == [str(new_root / "Scans")]      # Eingang gibt es noch nicht
+    assert "gibt es auf diesem Rechner nicht" in profile_io.describe(rep)
+    rep = profile_io.import_profiles(profiles, None, "umbenennen")             # nochmals: als 'Familie (2)'
+    assert rep["umbenannt"] == {"Familie": "Familie (2)"}
+    rep = profile_io.import_profiles(profiles, None, "ueberspringen")
+    assert rep["uebersprungen"] == ["Familie"]
+    rep = profile_io.import_profiles(profiles, None, "ersetzen")
+    assert rep["ersetzt"] == ["Familie"] and set(Settings.load().profile) == {"Familie", "Familie (2)"}
+    assert main(["--profile-import", str(tmp_path / "alle.json"), "--konflikt", "ueberspringen",
+                 "--pfad-ersetzen", f"{old_prefix}={new_root}"]) == 0
+    assert "Firma" in Settings.load().profile and "Übersprungen" in capsys.readouterr().out
+
+
+def test_gui_profiles_export_import_and_data_dir(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+    from app import settings as st_mod
+    from app.cli import main
+    from app.gui.main import MainWindow
+    from app.gui.profile_io_dialog import ProfileImportDialog
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    assert main(["--profil", "Zweit", "--empfaenger", "Muster AG", f"ablage={abl}"]) == 0
+    w = MainWindow(profile="P", use_ocr=False)
+    assert {"Datei › Profile exportieren…", "Datei › Profile importieren…",
+            "Datei › Speicherort der Benutzerdaten…"} <= set(_menu_paths(w))
+    out = w.export_profiles(["P", "Zweit"], tmp_path / "p.json")
+    assert out.exists() and "Profile exportiert" in w.log.toPlainText()
+    # Dialog: Auswahl, Konflikt-Modus, Pfade
+    dlg = ProfileImportDialog(w, ["P", "Zweit"], {"P"}, ["C:\\", "N:\\"])
+    assert "(gibt es schon)" in dlg.list.item(0).text() and dlg.selected() == ["P", "Zweit"]
+    dlg.check_all(False)
+    dlg.list.item(1).setCheckState(Qt.CheckState.Checked)
+    dlg.paths.item(1, 1).setText("M:\\")
+    dlg.mode.setCurrentIndex(1)
+    assert dlg.selected() == ["Zweit"] and dlg.mapping() == [("N:\\", "M:\\")] and dlg.chosen_mode() == "ersetzen"
+    warned = []
+    monkeypatch.setattr(w, "warn", lambda t, m: warned.append(m))
+    rep = w.import_profiles(out, ["P"], "umbenennen", [])
+    assert rep["umbenannt"] == {"P": "P (2)"} and "P (2)" in [w.cb_profile.itemText(k) for k in
+                                                               range(w.cb_profile.count())]
+    bad = tmp_path / "x.json"
+    bad.write_text("{}", encoding="utf-8")
+    assert w.import_profiles(bad) is None and "keine Profil-Datei" in warned[-1]
+    # Speicherort der Benutzerdaten aendern (gilt ab naechstem Start)
+    prog = tmp_path / "Programm"
+    prog.mkdir()
+    monkeypatch.setattr(st_mod, "program_dir", lambda: prog)
+    pointer = w.choose_data_dir(tmp_path / "Daten neu", confirm=False)
+    assert pointer == prog / "datenordner.txt" and (tmp_path / "Daten neu" / "settings.json").exists()
+    assert "ab dem nächsten Start" in w.log.toPlainText()
+    w.close()
+
+
+def test_setup_and_installers_ask_for_data_dir():
+    root = Path(__file__).parent.parent
+    iss = (root / "packaging" / "setup.iss").read_text(encoding="utf-8-sig")
+    assert "CreateInputDirPage(wpSelectDir" in iss and "datenordner.txt" in iss and "ssInstall" in iss
+    assert "[UninstallDelete]" in iss and "{param:DATENORDNER|" in iss
+    for name in ("install.ps1", "install_fertig.ps1"):
+        raw = (root / "app" / "installer" / name).read_bytes()
+        txt = raw.decode("utf-8-sig")
+        assert raw.startswith(b"\xef\xbb\xbf") and raw.count(b"\r\n") == raw.count(b"\n")
+        assert "Waehle-Datenordner" in txt and "Schreibe-Datenordner $DataDir" in txt
+    un = (root / "app" / "installer" / "uninstall.ps1").read_text(encoding="utf-8-sig")
+    assert "datenordner.txt" in un

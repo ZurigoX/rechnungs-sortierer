@@ -98,8 +98,8 @@ Ergebnis in `dist\`: Programmordner, ZIP mit `Installieren.bat` (kopiert nach
 Liegt ein `rechnungs-sortierer-daten_*.zip` neben der Setup-Datei, werden die Daten uebernommen.
 - PyInstaller: `Rechnungs-Sortierer.exe` (Oberflaeche) und `rs.exe` (Kommandozeile, z. B. `rs --profile`).
 - Nuitka: eine `Rechnungs-Sortierer.exe`; Kommandozeile mit `Rechnungs-Sortierer.exe cli ...` oder `rs.cmd ...`.
-- Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional) oder ein
-  Tag `v0.9.10` pushen; Setup und ZIP unter "Artifacts" herunterladen.
+- Automatisch bauen: GitHub > Actions > "Windows-Programm bauen" > Run workflow (Nuitka optional); Setup und
+  ZIP unter "Artifacts". Ein Tag `v*` baut und veroeffentlicht die Download-Version (siehe unten).
 - *Datei > Ganze App exportieren* im fertigen Programm verpackt den Programmordner selbst (+ Daten): der
   neue Rechner braucht dann weder Python noch Internet.
 Groesse etwa 250-450 MB (vor allem Qt/PySide6 und PyMuPDF). Virenscanner melden gepackte Programme
@@ -164,7 +164,7 @@ Auf GitHub unter *Releases* liegt eine fertige **`Rechnungs-Sortierer-Setup.exe`
 - Das Modell (ca. 3.4 GB) ist nicht in der Setup.exe (GitHub erlaubt hoechstens 2 GB je Datei): das Setup bietet
   am Schluss an, Ollama zu installieren und `qwen3.5:4b` zu laden (Ollama wird dafuer bei Bedarf gestartet).
 
-Veroeffentlichen: Tag pushen - `git tag v0.9.45` und `git push origin v0.9.45` - oder *Actions >
+Veroeffentlichen: Tag pushen - `git tag v1.0.0` und `git push origin v1.0.0` - oder *Actions >
 Download-Version veroeffentlichen > Run workflow* (mit Tag). Der Workflow (`.github/workflows/release.yml`)
 testet, prueft die Voraussetzungen, baut `python packaging\bauen.py pyinstaller --download` und legt die Datei
 ins Release. Lokal dasselbe: `python packaging\bauen.py pyinstaller --download` -> `dist\Rechnungs-Sortierer-Setup.exe`.
@@ -236,7 +236,15 @@ Ein Datenpaket kann auch spaeter eingespielt werden: `python -m app.cli --daten-
 (bisherige Daten werden vorher als `rechnungs-sortierer-sicherung_*.zip` gesichert).
 
 ## Datenordner (was liegt wo)
-`%APPDATA%\rechnungs-sortierer` (bzw. `RS_DATA_DIR`). *Hilfe > Über* zeigt den Pfad.
+Standard: `%APPDATA%\rechnungs-sortierer`. *Hilfe > Über* zeigt den Pfad. Reihenfolge: Umgebungsvariable
+`RS_DATA_DIR` (Tests), sonst der bei der Installation gewaehlte Ort, sonst der Standard.
+
+**Speicherort waehlen:** Das Setup hat eine eigene Seite *Speicherort der Benutzerdaten* (still:
+`Setup.exe /VERYSILENT /DATENORDNER="D:\Daten\Rechnungs-Sortierer"`), `Installieren.bat` fragt danach. Der Ort steht
+in `datenordner.txt` im Programmordner (eine Zeile, `%VARIABLEN%` erlaubt; `#` = Kommentar). Ist der neue Ort leer
+und liegen am Standard-Ort Daten, kopiert die App sie beim ersten Start hinueber (der alte Ordner bleibt).
+Spaeter aendern: *Datei > Speicherort der Benutzerdaten…* bzw. `--datenordner ORDNER` (kopiert die Daten, gilt ab
+dem naechsten Start; `--datenordner standard` = zurueck, `--datenordner` ohne Ordner zeigt ihn an).
 
 | Datei / Ordner | Inhalt |
 |---|---|
@@ -446,8 +454,20 @@ Verwaltung: `--version`, `--systempruefung`, `--installieren ollama|tesseract`, 
 `--daten-import ZIP`, `--app-export [ZIEL] [--ohne-daten] [--mit-modellen M …]`, `--modelle [--messungen X]`
 (Modelle mit Groesse und Bewertungen), `--modelle-import ZIP`, `--modelle-laden M …` (`ollama pull`),
 `--modelle-laden-liste ki-modelle.txt`, `--gelerntes-teilen [ORDNER]`, `--gelerntes-zusammenfuehren ORDNER …`,
-`--gelerntes-an-git` (siehe *Gelerntes teilen*). Im fertigen Programm statt `python -m app.cli` einfach `rs` (PyInstaller)
+`--gelerntes-an-git` (siehe *Gelerntes teilen*), `--profile-export`, `--profile-import` mit `--konflikt` und
+`--pfad-ersetzen` (siehe *Profile exportieren und importieren*), `--datenordner [ORDNER|standard]`. Im fertigen Programm statt `python -m app.cli` einfach `rs` (PyInstaller)
 bzw. `rs.cmd` (Nuitka).
+
+## Profile exportieren und importieren
+*Datei > Profile exportieren…*: Profile auswaehlen (Alle/Keine) -> `rechnungs-sortierer-profile_jjjj-mm-tt.json`
+mit Eingang, Archiv, Unbekannt, Steuerordner, Empfaengern (Ablage, weitere Namen, Adressen) und Namensvorlagen.
+Die Datei enthaelt Namen und Adressen - wie persoenliche Daten behandeln.
+*Datei > Profile importieren…*: Datei waehlen, Profile auswaehlen, bei gleichem Namen *als «Name (2)»
+dazunehmen*, *ersetzen* oder *ueberspringen*; **Pfade anpassen**: je Laufwerk/Freigabe der Datei (z. B. `N:\`,
+`\\server\share\`) den neuen Anfang auf diesem Rechner eintragen. Danach meldet die App Ordner, die es nicht
+gibt (anlegen oder unter *Profile verwalten* aendern). Kommandozeile:
+`--profile-export DATEI [PROFIL …]`, `--profile-import DATEI [--konflikt umbenennen|ersetzen|ueberspringen]
+[--pfad-ersetzen ALT=NEU …]`. Profile gehen ausserdem in jedem Benutzerdaten-Paket mit.
 
 ## Profile, Empfaenger und Adressen
 Ein Profil hat einen Eingangsordner, ein Archiv, einen Ordner fuer unbekannte Dokumente und einen oder

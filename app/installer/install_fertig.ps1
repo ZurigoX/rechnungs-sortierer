@@ -19,12 +19,36 @@ function Cli {
     if (Test-Path $rs) { & $rs @args } else { & (Join-Path $InstallDir "Rechnungs-Sortierer.exe") cli @args }
 }
 
+function Waehle-Datenordner {
+    # Speicherort der Benutzerdaten: bisherige Wahl (datenordner.txt) oder %APPDATA%\rechnungs-sortierer
+    $standard = Join-Path $env:APPDATA "rechnungs-sortierer"
+    $alt = Join-Path $InstallDir "datenordner.txt"
+    if (Test-Path $alt) {
+        $v = Get-Content $alt -Encoding UTF8 | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } | Select-Object -First 1
+        if ($v) { $standard = $v.Trim().Trim('"') }
+    }
+    if ($OhneFragen) { return $standard }
+    Write-Host ""
+    Write-Host "==> Speicherort der Benutzerdaten (Einstellungen, Profile, Gelerntes, Protokolle)" -ForegroundColor Cyan
+    $a = Read-Host "    Ordner [Enter = $standard]"
+    if ([string]::IsNullOrWhiteSpace($a)) { return $standard }
+    return $a.Trim().Trim('"')
+}
+
+function Schreibe-Datenordner($dir) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $zeilen = @("# Speicherort der Benutzerdaten (Rechnungs-Sortierer, bei der Installation gewaehlt)", $dir)
+    [System.IO.File]::WriteAllLines((Join-Path $InstallDir "datenordner.txt"), $zeilen, (New-Object System.Text.UTF8Encoding($true)))
+    Info "Benutzerdaten: $dir"
+}
+
 try {
     Write-Host "Rechnungs-Sortierer - Installation (fertiges Programm)" -ForegroundColor Green
     if (-not (Test-Path (Join-Path $Quelle "Rechnungs-Sortierer.exe"))) {
         throw "Rechnungs-Sortierer.exe fehlt im Ordner 'programm' - bitte das ganze Paket entpacken."
     }
 
+    $DataDir = Waehle-Datenordner
     Schritt "Programm kopieren"
     if (Test-Path $InstallDir) {
         Get-Process -Name "Rechnungs-Sortierer", "rs" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -35,6 +59,7 @@ try {
     Copy-Item -Recurse -Force (Join-Path $Quelle "*") $InstallDir
     Copy-Item -Force (Join-Path $Here "uninstall.ps1") $InstallDir
     Info "Nach $InstallDir"
+    Schreibe-Datenordner $DataDir
 
     Schritt "Benutzerdaten"
     $paket = Get-ChildItem -Path $PaketDir -Filter "rechnungs-sortierer-daten*.zip" -ErrorAction SilentlyContinue |

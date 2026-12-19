@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field, fields
@@ -18,17 +19,73 @@ DEFAULT_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 _DATA_DIRS: set[str] = set()
 
 
+POINTER = "datenordner.txt"          # im Programmordner: gewaehlter Speicherort der Benutzerdaten (Setup)
+_POINTERS: dict[str, Path | None] = {}
+
+
+def default_data_dir() -> Path:
+    """Standard-Speicherort: %APPDATA%\\rechnungs-sortierer (sonst ~/.rechnungs-sortierer)."""
+    if os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / APP_NAME
+    return Path.home() / f".{APP_NAME}"
+
+
+def pointer_path() -> Path:
+    return program_dir() / POINTER
+
+
+def _expand_env(text: str) -> str:
+    return re.sub(r"%(\w+)%", lambda m: os.environ.get(m.group(1), m.group(0)), os.path.expanduser(text))
+
+
+def pointed_data_dir(refresh: bool = False) -> Path | None:
+    """Speicherort aus datenordner.txt im Programmordner (beim Setup gewaehlt) oder None."""
+    p = pointer_path()
+    key = str(p)
+    if refresh or key not in _POINTERS:
+        val = None
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            raw = b""
+        text = ""
+        for enc in ("utf-8-sig", "mbcs", "cp1252", "latin-1"):
+            try:
+                text = raw.decode(enc)
+                break
+            except (UnicodeDecodeError, LookupError):
+                continue
+        line = next((ln.strip().strip('"') for ln in text.splitlines()
+                     if ln.strip() and not ln.strip().startswith("#")), "")
+        if line:
+            val = Path(_expand_env(line))
+        _POINTERS[key] = val
+    return _POINTERS[key]
+
+
+def set_data_dir(folder: str | Path | None) -> Path:
+    """Speicherort der Benutzerdaten festlegen (None/'' oder Standard: datenordner.txt entfernen).
+    Gilt ab dem naechsten Start. Liefert die Zeiger-Datei."""
+    p = pointer_path()
+    if not folder or Path(folder) == default_data_dir():
+        p.unlink(missing_ok=True)
+    else:
+        p.write_text("# Speicherort der Benutzerdaten (Rechnungs-Sortierer)\n" + str(folder) + "\n", encoding="utf-8")
+    _POINTERS.pop(str(p), None)
+    return p
+
+
 def data_dir() -> Path:
     """Datenverzeichnis (Datenbank, Einstellungen, eigener tessdata-Ordner).
 
+    Reihenfolge: Umgebungsvariable RS_DATA_DIR, beim Setup gewaehlter Ort (datenordner.txt im Programmordner),
+    sonst %APPDATA%\\rechnungs-sortierer.
     Wird sehr oft gebraucht: angelegt wird es nur beim ersten Mal (je Pfad), nicht bei jedem Aufruf."""
     override = os.environ.get("RS_DATA_DIR")
     if override:
         base = Path(override)
-    elif os.environ.get("APPDATA"):
-        base = Path(os.environ["APPDATA"]) / APP_NAME
     else:
-        base = Path.home() / f".{APP_NAME}"
+        base = pointed_data_dir() or default_data_dir()
     key = str(base)
     if key not in _DATA_DIRS or not base.is_dir():
         base.mkdir(parents=True, exist_ok=True)

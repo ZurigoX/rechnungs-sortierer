@@ -4,6 +4,7 @@
 ; Benutzerdaten: in die Setup.exe eingebettet (/DDataZip=...) oder als rechnungs-sortierer-daten_*.zip daneben.
 ; KI-Modelle: rechnungs-sortierer-modelle_*.zip daneben (zu gross fuer eine EXE) - oder mit /DModelList=...
 ; eine Liste: am Schluss bietet das Setup an, sie aus dem Internet zu laden (ollama pull).
+; Speicherort der Benutzerdaten: eigene Seite im Setup (still: /DATENORDNER=Pfad) -> {app}\datenordner.txt
 
 #ifndef SourceDir
   #define SourceDir "..\dist\Rechnungs-Sortierer"
@@ -80,7 +81,51 @@ Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""
 Filename: "{app}\Rechnungs-Sortierer.exe"; Description: "Rechnungs-Sortierer starten"; \
   Flags: nowait postinstall skipifsilent
 
+[UninstallDelete]
+Type: files; Name: "{app}\datenordner.txt"
+
 [Code]
+var
+  DataDirPage: TInputDirWizardPage;
+
+procedure InitializeWizard;
+var
+  Standard: String;
+begin
+  // eigene Seite nach der Wahl des Programmordners: Speicherort der Benutzerdaten
+  DataDirPage := CreateInputDirPage(wpSelectDir,
+    'Speicherort der Benutzerdaten',
+    'Wo sollen Einstellungen, Profile, Gelerntes und Protokolle gespeichert werden?',
+    'Standard ist der eigene Benutzerordner (AppData). Ein anderer Ort ist praktisch für die Datensicherung ' +
+    'oder ein anderes Laufwerk. Liegen am Standard-Ort schon Daten, übernimmt die App sie beim ersten Start. ' +
+    'Später ändern: in der App Datei > Speicherort der Benutzerdaten.',
+    False, '');
+  DataDirPage.Add('Ordner:');
+  Standard := GetPreviousData('Benutzerdaten', ExpandConstant('{userappdata}\rechnungs-sortierer'));
+  DataDirPage.Values[0] := ExpandConstant('{param:DATENORDNER|' + Standard + '}');
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'Benutzerdaten', DataDirPage.Values[0]);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Lines: TArrayOfString;
+begin
+  // vor dem Kopieren festhalten: die Schritte danach (Daten/Modelle uebernehmen) nutzen schon diesen Ort
+  if CurStep = ssInstall then
+  begin
+    ForceDirectories(ExpandConstant('{app}'));
+    ForceDirectories(DataDirPage.Values[0]);
+    SetArrayLength(Lines, 2);
+    Lines[0] := '# Speicherort der Benutzerdaten (Rechnungs-Sortierer, beim Setup gewaehlt)';
+    Lines[1] := DataDirPage.Values[0];
+    SaveStringsToUTF8File(ExpandConstant('{app}\datenordner.txt'), Lines, False);
+  end;
+end;
+
 var
   DataZipPath: String;
 

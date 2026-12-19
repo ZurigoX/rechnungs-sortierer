@@ -567,11 +567,17 @@ class MainWindow(QMainWindow):
         m_file = mb.addMenu("&Datei")
         self.act_profiles = m_file.addAction("Profile verwalten…")
         self.act_profiles.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        m_file.addAction("Profile exportieren…", lambda: self.export_profiles()).setToolTip(
+            "Gewählte Profile (Ordner, Empfänger, Namensvorlagen) in eine Datei schreiben")
+        m_file.addAction("Profile importieren…", lambda: self.import_profiles()).setToolTip(
+            "Profile aus einer Datei übernehmen – mit Auswahl, gleichnamige umbenennen/ersetzen, Pfade anpassen")
         m_file.addSeparator()
         self.act_app_export = m_file.addAction("Ganze App exportieren (für anderen Rechner)…")
         self.act_data_export = m_file.addAction("Nur Benutzerdaten exportieren…")
         self.act_data_import = m_file.addAction("Benutzerdaten importieren…")
         self.act_models_import = m_file.addAction("KI-Modelle importieren…")
+        m_file.addAction("Speicherort der Benutzerdaten…", lambda: self.choose_data_dir()).setToolTip(
+            "Wo Einstellungen, Profile, Gelerntes und Protokolle liegen – ändern kopiert die Daten dorthin")
         m_file.addSeparator()
         self._build_menu(m_file)
         m_file.addSeparator()
@@ -1935,6 +1941,91 @@ class MainWindow(QMainWindow):
             new_input = Path(self.session.profile.eingang) if self.session.profile.eingang else None
             if new_input and (old_input is None or Path(old_input) != new_input):
                 self.set_input(new_input, previous=old_input)     # Eingang geaendert: gleich lesen
+
+    # ------------------------------------------------------------ Profile exportieren / importieren
+    @_guarded("Profile exportieren")
+    def export_profiles(self, names: list[str] | None = None, target: Path | None = None) -> Path | None:
+        from PySide6.QtWidgets import QFileDialog
+        from app import profile_io
+        from app.gui.profile_io_dialog import ProfileExportDialog
+        st = Settings.load()
+        all_names = sorted(st.profile or {}, key=str.casefold)
+        if not all_names:
+            self.say("Es gibt noch keine Profile.")
+            return None
+        if names is None:
+            dlg = ProfileExportDialog(self, all_names)
+            if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.selected():
+                return None
+            names = dlg.selected()
+        if target is None:
+            import time
+            start = str(Path(self._last_folder("daten") or Path.home()) / f"rechnungs-sortierer-profile_{time.strftime('%Y-%m-%d')}.json")
+            path, _ = QFileDialog.getSaveFileName(self, "Profile speichern", start, "Profile (*.json)")
+            if not path:
+                return None
+            target = Path(path)
+        out, done = profile_io.export_profiles(target, names, st)
+        self._remember_folder("daten", out.parent)
+        self.say(f"Profile exportiert ({', '.join(done)}): {out}")
+        return out
+
+    @_guarded("Profile importieren")
+    def import_profiles(self, source: Path | None = None, names: list[str] | None = None,
+                        mode: str | None = None, mapping: list | None = None) -> dict | None:
+        from PySide6.QtWidgets import QFileDialog
+        from app import profile_io
+        from app.gui.profile_io_dialog import ProfileImportDialog
+        if source is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Profile importieren", self._last_folder("daten"),
+                                                  "Profile (*.json)")
+            if not path:
+                return None
+            source = Path(path)
+        try:
+            profiles = profile_io.read_file(source)
+        except ValueError as e:
+            self.warn("Profile importieren", f"{source}\n\n{e}")
+            return None
+        existing = set(Settings.load().profile or {})
+        if names is None:
+            dlg = ProfileImportDialog(self, sorted(profiles, key=str.casefold), existing, profile_io.roots(profiles))
+            if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.selected():
+                return None
+            names, mode, mapping = dlg.selected(), dlg.chosen_mode(), dlg.mapping()
+        rep = profile_io.import_profiles(profiles, names, mode or "umbenennen", mapping or [])
+        self._remember_folder("daten", source.parent)
+        text = profile_io.describe(rep)
+        self.say("Profile importiert:\n" + text)
+        keep = self.session.profile.name
+        self._reload_session(keep if keep in (Settings.load().profile or {}) else None)
+        if rep["fehlende_ordner"]:
+            self.warn("Profile importiert", text + "\n\nOrdner anlegen oder Pfade ändern: Datei › Profile verwalten.")
+        return rep
+
+    # ------------------------------------------------------------ Speicherort der Benutzerdaten
+    @_guarded("Speicherort der Benutzerdaten")
+    def choose_data_dir(self, folder: Path | None = None, confirm: bool = True):
+        from PySide6.QtWidgets import QFileDialog
+        from app import datadir
+        from app.settings import data_dir, default_data_dir
+        cur = data_dir()
+        if folder is None:
+            path = QFileDialog.getExistingDirectory(
+                self, f"Speicherort der Benutzerdaten (jetzt: {cur})", str(cur.parent))
+            if not path:
+                return None
+            folder = Path(path)
+        if confirm and QMessageBox.question(
+                self, "Speicherort der Benutzerdaten",
+                f"Benutzerdaten (Einstellungen, Profile, Gelerntes, Protokolle) künftig hier speichern?\n\n{folder}"
+                f"\n\nDie Daten werden von\n{cur}\nhierher kopiert (der alte Ordner bleibt). Gilt ab dem nächsten "
+                f"Start der App. Standard wäre: {default_data_dir()}") != QMessageBox.StandardButton.Yes:
+            return None
+        pointer, n = datadir.move_to(folder)
+        self.say(f"Speicherort der Benutzerdaten: {folder} ({n} Dateien kopiert; gilt ab dem nächsten Start). "
+                 f"Festgehalten in {pointer}.")
+        return pointer
 
     def _last_folder(self, kind: str) -> str:
         """Zuletzt gewaehlter Ordner ('installation' oder 'daten'), sofern es ihn noch gibt."""
@@ -4623,8 +4714,9 @@ def main(argv: list[str] | None = None) -> int:
     from app.gui.hangwatch import HangWatch
     debuglog.init_from_settings()
     watch = HangWatch().start()              # haengt der Start oder spaeter die Oberflaeche: haenger.log
-    from app import defaults, shared
-    first = [m for m in (defaults.apply_first_start(), shared.first_start_import()) if m]  # neue Installation
+    from app import datadir, defaults, shared
+    first = [m for m in (datadir.adopt_previous(), defaults.apply_first_start(), shared.first_start_import())
+             if m]                                                         # neue Installation / neuer Speicherort
     try:
         w = MainWindow(profile=args.profil, use_ocr=not args.no_ocr, ablage=args.ablage)
     except KeyError:

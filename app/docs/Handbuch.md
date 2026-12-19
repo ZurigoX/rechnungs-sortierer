@@ -335,6 +335,17 @@ geschrieben ist. Ist das Laufwerk nicht verbunden, meldet die App den Ordner, st
 Dateien kommen dort in `_Geloescht\jjjj.mm.tt` (Netzlaufwerke haben keinen Papierkorb).
 
 ## 23. Daten sichern und auf einen anderen Rechner umziehen
+**Profile allein weitergeben:** *Datei › Profile exportieren…* (Profile auswählen) schreibt eine Datei; auf dem
+anderen Rechner *Datei › Profile importieren…*: Profile auswählen, festlegen, was mit gleichnamigen geschieht
+(dazunehmen als «Name (2)», ersetzen, überspringen) und **Pfade anpassen** – z. B. `N:\` → `M:\`, wenn das
+Netzlaufwerk dort einen anderen Buchstaben hat. Fehlende Ordner meldet die App danach. Die Datei enthält Namen und
+Adressen der Empfänger.
+
+**Speicherort der Benutzerdaten:** Das Setup fragt danach (Seite *Speicherort der Benutzerdaten*, Standard
+`%APPDATA%\rechnungs-sortierer`), ebenso `Installieren.bat`. Später ändern: *Datei › Speicherort der
+Benutzerdaten…* – die Daten werden dorthin kopiert, der neue Ort gilt ab dem nächsten Start. Gut z. B. für einen
+Ordner, der täglich gesichert wird. Nicht für mehrere Benutzer gleichzeitig denselben Ordner verwenden.
+
 - **Datei › Nur Benutzerdaten exportieren…** schreibt `rechnungs-sortierer-daten_jjjj-mm-tt.zip`: Einstellungen,
   Profile, Listen, Gelerntes, Vorlagen, Protokolle, KI-Beispiele und -Bewertungen. Wenn Modelle installiert
   sind, fragt die App, welche KI-Modelle mitkommen (mit Grösse und Bewertungen, sortierbar, *Alle*/*Keine*).
@@ -396,8 +407,8 @@ python packaging\bauen.py pyinstaller --setup     # Setup.exe in dist\
 python packaging\bauen.py pyinstaller --download  # wie die GitHub-Download-Version
 
 # 4. Download-Version auf GitHub veröffentlichen (baut GitHub selbst)
-git tag v0.9.45
-git push origin v0.9.45
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 Meldet `Activate.ps1` «Die Ausführung von Skripts ist auf diesem System deaktiviert», einmal

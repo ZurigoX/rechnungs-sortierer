@@ -31,3 +31,6 @@ rechnungs-sortierer-daten*.zip
 
 # Gemeinsames Gelerntes (Beitraege, ohne persoenliche Angaben) gehoert ins Repo
 !gemeinsam/beitraege/*.json
+
+# gewaehlter Speicherort der Benutzerdaten (je Rechner)
+datenordner.txt
