@@ -48,12 +48,37 @@ def can_build() -> tuple[bool, str]:
     return True, ""
 
 
-def find_iscc() -> str | None:
-    """Inno Setup Compiler (ISCC.exe) oder None."""
+def iscc_candidates() -> list[Path]:
+    """Uebliche Installationsorte von Inno Setup 6 (ISCC.exe)."""
     cands = [Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"), Path(r"C:\Program Files\Inno Setup 6\ISCC.exe")]
     if os.environ.get("LOCALAPPDATA"):
         cands.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Inno Setup 6" / "ISCC.exe")
-    return shutil.which("ISCC") or next((str(p) for p in cands if p.exists()), None)
+    return cands
+
+
+def find_iscc() -> str | None:
+    """Inno Setup Compiler (ISCC.exe) oder None.
+
+    Zuerst die echte Installation (dort liegt auch Languages\\German.isl), erst dann PATH - dort steht z. B.
+    bei Chocolatey nur ein Starter (C:\\ProgramData\\Chocolatey\\bin\\ISCC.exe) ohne Sprachdateien daneben."""
+    for p in iscc_candidates():
+        try:
+            if p.exists():
+                return str(p)
+        except OSError:
+            continue
+    return shutil.which("ISCC")
+
+
+def iscc_language(iscc: str, name: str = "German.isl") -> Path | None:
+    """Sprachdatei von Inno Setup suchen: neben ISCC.exe oder in einer der ueblichen Installationen."""
+    for d in [Path(iscc).parent] + [c.parent for c in iscc_candidates()]:
+        try:
+            if (d / "Languages" / name).is_file():
+                return d / "Languages" / name
+        except OSError:
+            continue
+    return None
 
 
 def build_command(variant: str, setup: bool, target: str | Path | None = None, with_data: bool = False,

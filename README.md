@@ -164,7 +164,7 @@ Auf GitHub unter *Releases* liegt eine fertige **`Rechnungs-Sortierer-Setup.exe`
 - Das Modell (ca. 3.4 GB) ist nicht in der Setup.exe (GitHub erlaubt hoechstens 2 GB je Datei): das Setup bietet
   am Schluss an, Ollama zu installieren und `qwen3.5:4b` zu laden (Ollama wird dafuer bei Bedarf gestartet).
 
-Veroeffentlichen: Tag pushen - `git tag v0.9.43` und `git push origin v0.9.43` - oder *Actions >
+Veroeffentlichen: Tag pushen - `git tag v0.9.44` und `git push origin v0.9.44` - oder *Actions >
 Download-Version veroeffentlichen > Run workflow* (mit Tag). Der Workflow (`.github/workflows/release.yml`)
 testet, prueft die Voraussetzungen, baut `python packaging\bauen.py pyinstaller --download` und legt die Datei
 ins Release. Lokal dasselbe: `python packaging\bauen.py pyinstaller --download` -> `dist\Rechnungs-Sortierer-Setup.exe`.

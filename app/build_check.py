@@ -204,10 +204,11 @@ def check(iscc: bool = True, want_setup: bool = True) -> list[Item]:
     out.append(Item("Setup-Skript (setup.iss)", not probs, "keine Fehler gefunden" if not probs else "; ".join(probs)))
     exe = find_iscc()
     if exe:
-        lang = Path(exe).parent / "Languages" / "German.isl"
-        out.append(Item("Inno Setup 6 (für die Setup.exe)", lang.exists(), exe if lang.exists() else
-                        f"{exe} – Sprachdatei German.isl fehlt (Inno Setup neu installieren)"))
-        if iscc and lang.exists() and not probs:
+        from app.buildtools import iscc_language
+        lang = iscc_language(exe)
+        out.append(Item("Inno Setup 6 (für die Setup.exe)", lang is not None, exe if lang else
+                        f"{exe} – Sprachdatei Languages\\German.isl nicht gefunden (Inno Setup neu installieren)"))
+        if iscc and lang and not probs:
             ok, msg = iscc_test_compile(exe)
             out.append(Item("Setup probeweise übersetzen", ok, msg))
     else:

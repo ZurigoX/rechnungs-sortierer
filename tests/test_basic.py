@@ -7958,3 +7958,27 @@ def test_download_version_build_and_first_start(tmp_path, monkeypatch, capsys):
     st.ollama_model = "eigenes:1b"
     st.save()
     assert defaults.apply_first_start(tpl) == "" and Settings.load().ollama_model == "eigenes:1b"
+
+
+def test_find_iscc_prefers_real_install_over_chocolatey_shim(tmp_path, monkeypatch):
+    """GitHub-Lauf 2026.12.19: ISCC im PATH war nur der Chocolatey-Starter (ohne Languages\\German.isl)."""
+    from app import build_check, buildtools
+    shim = tmp_path / "Chocolatey" / "bin"
+    shim.mkdir(parents=True)
+    (shim / "ISCC.exe").write_bytes(b"MZ")
+    real = tmp_path / "Inno Setup 6"
+    (real / "Languages").mkdir(parents=True)
+    (real / "ISCC.exe").write_bytes(b"MZ")
+    (real / "Languages" / "German.isl").write_text("x")
+    monkeypatch.setattr(buildtools.shutil, "which", lambda name: str(shim / "ISCC.exe"))
+    monkeypatch.setattr(buildtools, "iscc_candidates", lambda: [real / "ISCC.exe"])
+    assert buildtools.find_iscc() == str(real / "ISCC.exe")
+    assert buildtools.iscc_language(str(shim / "ISCC.exe")) == real / "Languages" / "German.isl"
+    monkeypatch.setattr(buildtools, "iscc_candidates", lambda: [tmp_path / "fehlt" / "ISCC.exe"])
+    assert buildtools.find_iscc() == str(shim / "ISCC.exe")                 # nur der Starter: trotzdem nehmen
+    assert buildtools.iscc_language(str(shim / "ISCC.exe")) is None
+    inno = next(i for i in build_check.check(iscc=False) if i.name.startswith("Inno"))
+    assert not inno.ok and "German.isl" in inno.detail
+    monkeypatch.setattr(buildtools, "iscc_candidates", lambda: [real / "ISCC.exe"])
+    inno = next(i for i in build_check.check(iscc=False) if i.name.startswith("Inno"))
+    assert inno.ok and inno.detail == str(real / "ISCC.exe")
