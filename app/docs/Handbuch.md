@@ -396,8 +396,8 @@ python packaging\bauen.py pyinstaller --setup     # Setup.exe in dist\
 python packaging\bauen.py pyinstaller --download  # wie die GitHub-Download-Version
 
 # 4. Download-Version auf GitHub veröffentlichen (baut GitHub selbst)
-git tag v0.9.42
-git push origin v0.9.42
+git tag v0.9.43
+git push origin v0.9.43
 ```
 
 Meldet `Activate.ps1` «Die Ausführung von Skripts ist auf diesem System deaktiviert», einmal

@@ -4619,7 +4619,7 @@ def test_gui_file_list_copy_open_and_dialog_geometry(tmp_path, monkeypatch):
     path = str(w.session.docs[1].parts[0].pdf)
     assert w.copy_doc_path() == path and QApplication_clip() == path
     w.table.doubleClicked.emit(w.model.index(1, 2))
-    assert opened == [path]
+    assert [Path(p) for p in opened] == [Path(path)]           # Windows: QUrl liefert C:/... mit /
     # Listenfenster: Groesse/Position bleiben
     d1 = ListsDialog([abl])
     remember_geometry(d1, "listen")
@@ -6102,6 +6102,7 @@ def test_gui_paid_calendar_pick_position_hint_dialog(tmp_path, monkeypatch):
 def test_delete_doc_from_list_and_disk_with_undo(tmp_path, monkeypatch):
     from app.session import Session
     from app.storage import trash
+    monkeypatch.setattr(trash, "_recycle", lambda path: False)      # wie Netzlaufwerk: _Geloescht (auch Windows)
     abl, src = _session_setup(tmp_path, monkeypatch)
     sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
            "Total CHF 9.00\n")
@@ -7398,15 +7399,25 @@ def test_build_check_items_and_fake_iscc(tmp_path, monkeypatch):
     from app import build_check
     monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
     # nachgebautes ISCC: scheitert, sobald Daten mitkommen (wie ein Fehler in einem #ifdef-Zweig)
-    fake = tmp_path / "ISCC"
-    fake.write_text("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in /DDataZip=*) "
-                    "echo 'Error on line 52 in setup.iss: Column 1: Unknown identifier'; exit 2;; esac; done\n"
-                    "exit 0\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    ok, msg = build_check.iscc_test_compile(str(fake))
+    import os
+    import sys
+
+    def fake_iscc(body: str) -> str:
+        script = tmp_path / "iscc_fake.py"
+        script.write_text(body, encoding="utf-8")
+        if os.name == "nt":
+            starter = tmp_path / "ISCC.cmd"
+            starter.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            starter = tmp_path / "ISCC"
+            starter.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+            starter.chmod(starter.stat().st_mode | stat.S_IEXEC)
+        return str(starter)
+    fake = fake_iscc("import sys\nif any(a.startswith('/DDataZip=') for a in sys.argv):\n"
+                     "    print('Error on line 52 in setup.iss: Column 1: Unknown identifier'); sys.exit(2)\n")
+    ok, msg = build_check.iscc_test_compile(fake)
     assert not ok and "line 52" in msg and "mit Daten" in msg
-    fake.write_text("#!/bin/sh\nexit 0\n")
-    assert build_check.iscc_test_compile(str(fake))[0]
+    assert build_check.iscc_test_compile(fake_iscc("pass\n"))[0]
     items = build_check.check(iscc=False)
     names = {i.name for i in items}
     assert {"Windows", "Python", "Pakete (requirements.txt)", "Setup-Skript (setup.iss)", "Bau-Dateien (packaging\\)",
@@ -7614,6 +7625,7 @@ def test_delete_marked_executed_when_filing(tmp_path, monkeypatch):
     import pymupdf
     from app.session import Session
     from app.storage import trash
+    monkeypatch.setattr(trash, "_recycle", lambda path: False)      # wie Netzlaufwerk: _Geloescht (auch Windows)
     abl, src = _session_setup(tmp_path, monkeypatch)
     sbb = ("SBB AG\nRechnung\nHerr\nMarkus Zürcher\nRechnungsnummer: {}\nRechnungsdatum: 01.12.2026\n"
            "Total CHF 9.00\n")
@@ -7661,6 +7673,8 @@ def test_gui_drop_hide_delete_reread(tmp_path, monkeypatch):
     from PySide6.QtGui import QDropEvent
     from PySide6.QtWidgets import QMessageBox
     from app.gui.main import MainWindow
+    from app.storage import trash
+    monkeypatch.setattr(trash, "_recycle", lambda path: False)      # wie Netzlaufwerk: _Geloescht (auch Windows)
     abl, src = _session_setup(tmp_path, monkeypatch)
     answers = []
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answers.pop(0))

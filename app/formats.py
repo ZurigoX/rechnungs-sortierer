@@ -758,6 +758,7 @@ def _html_mail_pdf(info: "MailInfo", title: str, out: Path) -> bool:
     Breite Mails (Newsletter-Layout 600-800 px) bekommen breitere Seiten, damit nichts abgeschnitten wird.
     Liefert False, wenn die Darstellung nicht gelingt (dann Text-Vorschau).
     """
+    import io
     try:
         expected = set(_words(html_to_text(info.html)))
         best = None
@@ -765,9 +766,11 @@ def _html_mail_pdf(info: "MailInfo", title: str, out: Path) -> bool:
             archive = pymupdf.Archive()
             css, body = _clean_html(info.html, info.inline, archive)
             doc_html = f"{css}{_mail_header_html(info, title)}<div>{body}</div>"
-            tmp = out.with_suffix(f".{width}.pdf")
+            # im Speicher schreiben: unter Windows hielt der DocumentWriter die Zwischendatei noch offen, das
+            # Umbenennen scheiterte und die Mail kam ohne Bilder als reine Text-Vorschau
+            buf = io.BytesIO()
             story = pymupdf.Story(html=doc_html, archive=archive)
-            writer = pymupdf.DocumentWriter(str(tmp))
+            writer = pymupdf.DocumentWriter(buf)
             rect = pymupdf.Rect(0, 0, width, width * 1.414)
             where = rect + (36, 36, -36, -36)
             more, pages = True, 0
@@ -778,27 +781,23 @@ def _html_mail_pdf(info: "MailInfo", title: str, out: Path) -> bool:
                 writer.end_page()
                 pages += 1
             writer.close()
-            with pymupdf.open(str(tmp)) as d:
+            data = buf.getvalue()
+            with pymupdf.open(stream=data, filetype="pdf") as d:
                 got = set(_words(" ".join(p.get_text() for p in d)))
                 right = max((w[2] for p in d for w in p.get_text("words")), default=0)
             share = len(expected & got) / max(len(expected), 1)
             if right > width - 40:                     # Text reicht bis an den Rand: evtl. abgeschnitten
                 share -= 0.05
             if best is None or share > best[0]:
-                if best:
-                    best[1].unlink(missing_ok=True)
-                best = (share, tmp)
-            else:
-                tmp.unlink(missing_ok=True)
+                best = (share, data)
             if share >= 0.97:                          # alles sichtbar
                 break
         if best is None or best[0] < 0.6:
-            if best:
-                best[1].unlink(missing_ok=True)
             return False
-        os.replace(best[1], out)
+        out.write_bytes(best[1])
         return True
-    except Exception:
+    except Exception as e:
+        debuglog.log("HTML-Mail nicht darstellbar", fehler=f"{type(e).__name__}: {e}")
         return False
 
 
