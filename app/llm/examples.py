@@ -45,7 +45,8 @@ def _save(items: list[dict]) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in items[-MAX_EXAMPLES:]),
                    encoding="utf-8")
-    tmp.replace(p)
+    from app.fsutil import replace
+    replace(tmp, p)
 
 
 def add(text: str, values: dict, detected: dict | None = None) -> bool:

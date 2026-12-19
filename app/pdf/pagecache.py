@@ -71,7 +71,8 @@ def _write(key: str | None, data: dict) -> None:
     tmp = p.with_suffix(".tmp")
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, p)
+        from app.fsutil import replace
+        replace(tmp, p)
     except OSError:
         pass
 

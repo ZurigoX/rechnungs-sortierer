@@ -772,7 +772,8 @@ class Session:
                 tmp = p.with_suffix(".tmp")
                 tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
                 import os
-                os.replace(tmp, p)
+                from app.fsutil import replace
+                replace(tmp, p)
             except OSError:
                 return None
             return p

@@ -49,7 +49,8 @@ def _save(items: list[dict]) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in items[-MAX:]), encoding="utf-8")
-    tmp.replace(p)
+    from app.fsutil import replace
+    replace(tmp, p)
 
 
 def make(run: str, document: str, model: str, variant: str, fields: dict[str, str], seconds: float | None,

@@ -8122,3 +8122,27 @@ def test_setup_and_installers_ask_for_data_dir():
         assert "Waehle-Datenordner" in txt and "Schreibe-Datenordner $DataDir" in txt
     un = (root / "app" / "installer" / "uninstall.ps1").read_text(encoding="utf-8-sig")
     assert "datenordner.txt" in un
+
+
+def test_replace_retries_when_windows_locks_target(tmp_path, monkeypatch):
+    """GitHub-Lauf 2026.12.19: WinError 5 beim Ersetzen von lieferanten.json (Datei gerade von anderem Thread
+    gelesen). Ersetzen versucht es nochmals; geht es gar nicht, wird direkt geschrieben."""
+    import os as _os
+    from app import fsutil, lists
+    target = tmp_path / "lieferanten.json"
+    target.write_text("alt", encoding="utf-8")
+    real = _os.replace
+    fails = [3]
+
+    def flaky(a, b):
+        if fails[0]:
+            fails[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real(a, b)
+    monkeypatch.setattr(fsutil.os, "replace", flaky)
+    lists._write(target, {"Swisscom": {}})
+    assert '"Swisscom"' in target.read_text(encoding="utf-8") and fails[0] == 0
+    monkeypatch.setattr(fsutil.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "nein")))
+    monkeypatch.setattr(fsutil.time, "sleep", lambda s: None)
+    fsutil.write_text(target, "neu")
+    assert target.read_text(encoding="utf-8") == "neu" and not list(tmp_path.glob("*.tmp"))

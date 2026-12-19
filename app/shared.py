@@ -224,7 +224,8 @@ def export(folder: Path | None = None, settings=None) -> tuple[Path, int, int]:
     out = folder / f"{cid}.json"
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(out)
+    from app.fsutil import replace
+    replace(tmp, out)
     return out, len(entries), dropped
 
 
