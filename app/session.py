@@ -360,6 +360,83 @@ class Session:
         """Seiten dieser Datei, die beim Lesen gedreht wurden {Seite: Grad}."""
         return dict(self._rot.get(Path(pdf), {}))
 
+    @staticmethod
+    def _turn_words(words, delta: int, w: float, h: float) -> list:
+        """Woerter einer Seite (Breite w, Hoehe h) mit der Seite um delta Grad im Uhrzeigersinn drehen."""
+        from app.pdf.tables import Word
+        out = []
+        for x in words:
+            if delta == 90:
+                out.append(Word(h - x.y1, x.x0, h - x.y0, x.x1, x.text))
+            elif delta == 270:
+                out.append(Word(x.y0, w - x.x1, x.y1, w - x.x0, x.text))
+            elif delta == 180:
+                out.append(Word(w - x.x1, h - x.y1, w - x.x0, h - x.y0, x.text))
+            else:
+                out.append(x)
+        return out
+
+    def _apply_rotation(self, pdf: Path, no: int, deg: int) -> None:
+        """Seite no der Datei auf deg Grad (gegenueber dem Original) drehen: Vorschau/Ablage ueber die gedrehte
+        Kopie; gemerkte Woerter (Scans) werden mitgedreht, damit Markieren und Positionen stimmen."""
+        import pymupdf
+        from app.pdf import pagecache
+        pdf = Path(pdf)
+        cur = self._rot.get(pdf, {}).get(no, 0)
+        deg %= 360
+        delta = (deg - cur) % 360
+        if not delta:
+            return
+        with pymupdf.open(str(self.local_path(pdf))) as doc:      # Groesse so, wie die Seite jetzt steht
+            r = doc[no - 1].rect
+        key = (pdf, no)
+        words = self._words.get(key)
+        if words is None:
+            words = pagecache.load_words(pdf, no, self.settings, self.use_ocr)
+        rots = dict(self._rot.get(pdf, {}))
+        if deg:
+            rots[no] = deg
+        else:
+            rots.pop(no, None)
+        if rots:
+            self._rot[pdf] = rots
+        else:
+            self._rot.pop(pdf, None)
+        for cache in (self._sizes,):
+            cache.pop(key, None)
+        pages = self.pages.get(pdf)
+        if pages and len(pages) >= no:
+            pages[no - 1].rotate = deg
+            pagecache.save_pages(pdf, self.settings, self.use_ocr, pages)
+        if words is not None:
+            turned = self._turn_words(words, delta, r.width, r.height)
+            self._words[key] = turned
+            if pages and len(pages) >= no and pages[no - 1].words is not None:
+                pages[no - 1].words = turned
+            if self.needs_ocr_words(pdf, no):
+                pagecache.save_words(pdf, no, self.settings, self.use_ocr, turned)
+        else:
+            self._words.pop(key, None)
+
+    def rotate(self, i: int, delta: int, page: int | None = None) -> list[str]:
+        """Seite (page = Index im Dokument) bzw. ganzes Dokument (page=None) um delta Grad im Uhrzeigersinn
+        drehen (90, 180, 270). Das Original bleibt; Vorschau und abgelegte Datei sind gedreht. Strg+Z."""
+        from app.formats import keeps_original
+        d = self.docs[i]
+        if d.filed:
+            raise ValueError("Abgelegte Dokumente lassen sich nicht mehr drehen (zuerst Rückgängig)")
+        pages = list(d.pages) if page is None else [d.pages[min(max(page, 0), len(d.pages) - 1)]]
+        pages = [(f, n) for f, n in pages if not keeps_original(f)]
+        if not pages:
+            raise ValueError("Nur PDF-Seiten lassen sich drehen (Mail, Office, Bild: Original bleibt)")
+        delta %= 360
+        self.checkpoint("Seite drehen" if len(pages) == 1 else "Dokument drehen")
+        for f, n in pages:
+            self._apply_rotation(f, n, self._rot.get(Path(f), {}).get(n, 0) + delta)
+            d.tables.pop((f, n), None)                    # Spaltenlinien gelten fuer die alte Lage
+        what = f"Seite {pages[0][1]}" if len(pages) == 1 else f"{len(pages)} Seiten"
+        return [f"{what} von {d.label} um {delta}° gedreht."]
+
     def _note_rotations(self, pdf: Path, pages) -> None:
         rots = {p.number: p.rotate for p in pages if getattr(p, "rotate", 0)}
         if rots:
@@ -967,7 +1044,8 @@ class Session:
             except OSError:
                 pass
         self.undo_stack.append({"label": label, "kind": kind, "docs": [self._snap(d) for d in self.docs],
-                                "files": files, "protocol": None, "hide": self._hide_snapshot()})
+                                "files": files, "protocol": None, "hide": self._hide_snapshot(),
+                                "rot": {f: dict(v) for f, v in self._rot.items()}})
         del self.undo_stack[:-self.UNDO_MAX]
 
     def undo_label(self) -> str:
@@ -1011,6 +1089,11 @@ class Session:
             self.reload_lists()
         if e.get("hide"):
             self._hide_restore(e["hide"])
+        if "rot" in e:                                   # Drehung zuruecksetzen (Woerter mitdrehen)
+            for f in set(self._rot) | set(e["rot"]):
+                for no in set(self._rot.get(f, {})) | set(e["rot"].get(f, {})):
+                    if self._rot.get(f, {}).get(no, 0) != e["rot"].get(f, {}).get(no, 0):
+                        self._apply_rotation(f, no, e["rot"].get(f, {}).get(no, 0))
         self.docs = [still_filed.get(d.uid) or self._snap(d) for d in e["docs"]]
         back = {d.uid for d in self.docs}
         self.filed_docs = [d for d in self.filed_docs if d.uid not in back]

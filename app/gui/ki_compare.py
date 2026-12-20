@@ -173,6 +173,11 @@ class KiCompareDialog(QDialog):
         hb.addWidget(b_all)
         hb.addWidget(b_none)
         left.addLayout(hb)
+        self.btn_default = QPushButton("Als Standard merken")
+        self.btn_default.setToolTip("Die angekreuzten Modelle sind künftig bei «KI fragen» angekreuzt "
+                                    "(auch: KI › KI fragen: Standard-Modelle…)")
+        self.btn_default.clicked.connect(self.remember_default)
+        left.addWidget(self.btn_default)
         left.addWidget(QLabel("Variante"))
         left.addWidget(self.variant)
         left.addWidget(self.btn_start)
@@ -258,8 +263,10 @@ class KiCompareDialog(QDialog):
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Unchecked)
             self.models.addItem(it)
+        standard = [m for m in (getattr(st, "ki_fragen_standard", None) or []) if m in self.vision]
         remembered = [m for m in (getattr(st, "ki_fragen_modelle", None) or []) if m in self.vision]
-        wanted = remembered or [m for m in (st.ollama_vision_model, st.ollama_model) if m in self.vision][:1]
+        wanted = (standard or remembered
+                  or [m for m in (st.ollama_vision_model, st.ollama_model) if m in self.vision][:1])
         for k in range(self.models.count()):
             if self.models.item(k).data(Qt.ItemDataRole.UserRole) in wanted:
                 self.models.item(k).setCheckState(Qt.CheckState.Checked)
@@ -269,6 +276,18 @@ class KiCompareDialog(QDialog):
         hidden = hidden_text()
         self.status.setText((f"{self.models.count()} Modelle installiert." if self.models.count()
                              else "Keine Modelle installiert (ollama pull …).") + (f"\n{hidden}" if hidden else ""))
+
+    def remember_default(self) -> list[str]:
+        """Angekreuzte Modelle als Standard fuer 'KI fragen' speichern."""
+        from app.settings import Settings
+        models = self.chosen()
+        st = Settings.load()
+        st.ki_fragen_standard = list(models)
+        st.save()
+        self.session.settings.ki_fragen_standard = list(models)
+        self.status.setText("Standard für «KI fragen»: " + (", ".join(models) if models else "(keiner – zuletzt "
+                                                              "gewählte)"))
+        return models
 
     def _check_all(self, on: bool) -> None:
         for k in range(self.models.count()):
@@ -423,7 +442,19 @@ class KiCompareDialog(QDialog):
         vals = self.chosen_values()
         if vals:
             self.applyValues.emit(vals)
+            self.current.update(vals)                  # bewertet wird gegen die uebernommenen (richtigen) Werte
+        self._auto_save()
         self.accept()
+
+    def _auto_save(self) -> int:
+        """Beim Uebernehmen und Schliessen die Bewertungen dieses Laufs selbst speichern (ersetzt eine schon
+        gespeicherte Bewertung desselben Laufs)."""
+        if not self.results or not self.run_id:
+            return 0
+        try:
+            return self.save_ratings()
+        except Exception:                              # nie das Schliessen verhindern
+            return 0
 
     def _remember_choice(self, models: list[str], variant: str) -> None:
         from app.settings import Settings
@@ -468,6 +499,7 @@ class KiCompareDialog(QDialog):
 
     def reject(self) -> None:
         self._stop_worker()
+        self._auto_save()
         super().reject()
 
     def accept(self) -> None:

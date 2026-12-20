@@ -129,6 +129,31 @@ def _join_spaced(line: str) -> str:
     return _SPACED.sub(lambda m: m.group(0).replace(" ", ""), line)
 
 
+def text_rotation(page) -> int:
+    """Seite mit Textebene, aber quer/kopfueber (z. B. Scan, den der Scanner schon erkannt hat): aus der
+    Schreibrichtung der Zeilen, wie weit (Grad, Uhrzeigersinn) die Seite gedreht werden muss. 0 = aufrecht."""
+    votes: dict[int, int] = {}
+    try:
+        for b in page.get_text("dict").get("blocks", []):
+            for line in b.get("lines", []):
+                n = sum(len(s.get("text", "").strip()) for s in line.get("spans", []))
+                if not n:
+                    continue
+                c, s = line.get("dir", (1, 0))
+                deg = 0 if c > 0.7 else 180 if c < -0.7 else 90 if s < -0.7 else 270 if s > 0.7 else None
+                if deg is not None:
+                    votes[deg] = votes.get(deg, 0) + n
+    except Exception:
+        return 0
+    total = sum(votes.values())
+    if total < 20:
+        return 0
+    deg, n = max(votes.items(), key=lambda kv: kv[1])
+    if deg == 0 or n < 0.6 * total:
+        return (360 - page.rotation) % 360 if page.rotation and votes.get(0, 0) >= 0.6 * total else 0
+    return (deg - page.rotation) % 360
+
+
 def read_pdf(path: str | Path, settings: Settings | None = None,
              use_ocr: bool = True, progress=None) -> list[PageContent]:
     """Text aller Seiten (bei Bedarf per Texterkennung). progress(seite, seiten) nach jeder Seite."""
@@ -155,7 +180,8 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
             text = ""
         if len(text.strip()) >= settings.min_text_chars:
-            pages.append(PageContent(page.number + 1, text, "text"))
+            rot = text_rotation(page) if getattr(settings, "ocr_drehen", True) else 0
+            pages.append(PageContent(page.number + 1, text, "text", None, rot))
             continue
         if not use_ocr:
             pages.append(PageContent(page.number + 1, text, "empty" if not text.strip() else "text"))

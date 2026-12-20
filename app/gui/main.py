@@ -715,9 +715,19 @@ class MainWindow(QMainWindow):
         self.btn_merge.setToolTip("Dieses Dokument an das vorherige anhängen - auch aus einer anderen Scan-Datei")
         self.btn_split = QPushButton("✂ Ab hier trennen")
         self.btn_split.setToolTip("Ab der angezeigten Seite ein neues Dokument beginnen")
+        self.btn_rot_l = QPushButton("⟲")
+        self.btn_rot_l.setToolTip("Angezeigte Seite 90° nach links drehen (Strg+Umschalt+L)\n"
+                                  "Rechtsklick in der Vorschau: 180° oder ganzes Dokument")
+        self.btn_rot_r = QPushButton("⟳")
+        self.btn_rot_r.setToolTip("Angezeigte Seite 90° nach rechts drehen (Strg+Umschalt+R)\n"
+                                  "Rechtsklick in der Vorschau: 180° oder ganzes Dokument")
+        for b in (self.btn_rot_l, self.btn_rot_r):
+            b.setMaximumWidth(40)
         tools = QHBoxLayout()
         tools.addWidget(self.btn_merge)
         tools.addWidget(self.btn_split)
+        tools.addWidget(self.btn_rot_l)
+        tools.addWidget(self.btn_rot_r)
         tools.addWidget(self.lbl_page, 1)
         mid = QWidget()
         ml = QVBoxLayout(mid)
@@ -1040,6 +1050,10 @@ class MainWindow(QMainWindow):
         self.btn_ok.clicked.connect(self.check_and_next)
         self.btn_merge.clicked.connect(self.merge)
         self.btn_split.clicked.connect(self.split_here)
+        self.btn_rot_l.clicked.connect(lambda: self.rotate_page(270))
+        self.btn_rot_r.clicked.connect(lambda: self.rotate_page(90))
+        QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=lambda: self.rotate_page(270))
+        QShortcut(QKeySequence("Ctrl+Shift+R"), self, activated=lambda: self.rotate_page(90))
         self.btn_again.clicked.connect(self.reanalyze)
         self.model.checkedChanged.connect(self._update_title)
         self.model.checkedChanged.connect(self._say_learned)
@@ -3708,6 +3722,30 @@ class MainWindow(QMainWindow):
         self.say("Zusammengeführt.")
         self._update_undo()
 
+    def rotate_page(self, delta: int, row: int | None = None, page: int | None = -1) -> list[str]:
+        """Seite drehen (page=-1: angezeigte Seite, None: ganzes Dokument). Strg+Z nimmt es zurueck."""
+        row = self._row_or_current(row)
+        if row < 0 or (self.thread and self.thread.isRunning()):
+            return []
+        if page == -1:
+            page = self.page_index if row == self.current() else 0
+        try:
+            msgs = self.session.rotate(row, delta, page)
+        except (ValueError, IndexError, OSError) as e:
+            self.say(f"⚠ {e}")
+            return []
+        keep = self.page_index
+        self.say("\n".join(msgs))
+        self._start = []
+        self.rebuild_preview()
+        self.show_doc(row)
+        if page is not None:
+            self.page_index = keep
+            self.goto_page(keep)
+        self._update_undo()
+        self.save_state()
+        return msgs
+
     def split_here(self) -> None:
         row = self.current()
         try:
@@ -3944,6 +3982,16 @@ class MainWindow(QMainWindow):
             b = m.addAction("⤒ Dieses Dokument an das vorherige anhängen", lambda: self.merge_doc(row))
             b.setEnabled(row > 0 and not d.filed and not self.session.docs[row - 1].filed)
             m.addSeparator()
+            busy = bool(self.thread and self.thread.isRunning())
+            for label, deg, whole in (("⟳ Seite 90° nach rechts drehen", 90, False),
+                                      ("⟲ Seite 90° nach links drehen", 270, False),
+                                      ("Seite 180° drehen (kopfüber)", 180, False),
+                                      ("Ganzes Dokument 90° nach rechts drehen", 90, True),
+                                      ("Ganzes Dokument 180° drehen", 180, True)):
+                a = m.addAction(label, lambda deg=deg, whole=whole: self.rotate_page(
+                    deg, row, None if whole else k))
+                a.setEnabled(not d.filed and not busy)
+            m.addSeparator()
             c = m.addAction("Diese Seite ausblenden", lambda: self.hide_item("seite", row, page=k))
             e = m.addAction("Diese Seite löschen (beim Ablegen)",
                             lambda: self.hide_item("seite", row, page=k, delete=True))
@@ -4057,6 +4105,8 @@ class MainWindow(QMainWindow):
             "Ein installiertes KI-Modell aus Ollama löschen (wie 'ollama rm'); gibt Speicherplatz frei")
         m.addAction("KI-Modelle vergleichen…", self.compare_ki).setToolTip(
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
+        m.addAction("KI fragen: Standard-Modelle…", lambda: self.choose_ki_default_models()).setToolTip(
+            "Welche Modelle bei «KI fragen» von Anfang an angekreuzt sind")
         m.addAction("Modell-Bewertungen…", self.ki_ratings).setToolTip(
             "Gespeicherte Bewertungen: je Modell der Durchschnitt aus den letzten X")
         m.addSeparator()
@@ -4181,6 +4231,37 @@ class MainWindow(QMainWindow):
         ok, msg = ollama.delete_model(st, name)
         self.say(("✔ " if ok else "⚠ ") + msg + (f" – war als {' und '.join(used)} eingestellt" if ok and used else ""))
         return ok
+
+    def choose_ki_default_models(self, models: list[str] | None = None) -> list[str] | None:
+        """KI > KI fragen: Standard-Modelle (angekreuzt beim Oeffnen von 'KI fragen')."""
+        from app.llm import ollama
+        st = self.session.settings
+        if models is None:
+            try:
+                names = ollama.list_models(st)
+            except ollama.OllamaUnavailable as e:
+                self.warn("KI fragen: Standard-Modelle", str(e))
+                return None
+            if not names:
+                self.say("Keine KI-Modelle installiert (KI › Modell hinzufügen).")
+                return None
+            from app.gui.profile_io_dialog import _Choose
+            dlg = _Choose(self, "KI fragen: Standard-Modelle",
+                          "Diese Modelle sind bei «KI fragen» von Anfang an angekreuzt. Keines angekreuzt = wie bisher "
+                          "die zuletzt gewählten.", names)
+            have = set(getattr(st, "ki_fragen_standard", None) or [])
+            if have:
+                for k in range(dlg.list.count()):
+                    it = dlg.list.item(k)
+                    it.setCheckState(Qt.CheckState.Checked if it.data(Qt.ItemDataRole.UserRole) in have
+                                     else Qt.CheckState.Unchecked)
+            dlg.finish()
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            models = dlg.selected()
+        self._save_setting(ki_fragen_standard=list(models))
+        self.say("KI fragen – Standard-Modelle: " + (", ".join(models) if models else "keine (zuletzt gewählte)"))
+        return list(models)
 
     def choose_ki_timeout(self, seconds: int | None = None) -> int | None:
         """KI > Zeitlimit pro Anfrage (Sekunden, 10 bis 3600)."""

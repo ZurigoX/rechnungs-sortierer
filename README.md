@@ -313,6 +313,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `ollama_timeout`, `ollama_kontext` | 120, 16384 | Zeitlimit je Anfrage (s), Kontextlaenge (Menue *KI*) |
 | `ki_beispiele`, `ki_logos_lernen`, `lernen_beim_pruefen` | an | aus Korrekturen lernen; Logos lernen, wenn KI und Regeln einig; beim Abhaken lernen |
 | `ki_fragen_modelle`, `ki_fragen_variante` | | zuletzt gewaehlte Modelle/Variante bei *KI fragen* |
+| `ki_fragen_standard` | leer | bei *KI fragen* standardmaessig angekreuzte Modelle (*KI > KI fragen: Standard-Modelle…*) |
 | `ollama_modelle_ordner` | leer | Ordner der Ollama-Modelle, falls nicht automatisch gefunden |
 | `ki_export_messungen`, `ki_export_art` | 20, `datei` | Modelle mitnehmen: Durchschnitt ueber X Messungen; als Datei oder `internet` |
 | `ablage_vorlage`, `name_lang`, `name_kurz`, `dateiname` | siehe *Ordner und Dateinamen* | Vorlagen fuer Ordner und Dateinamen |
@@ -656,8 +657,19 @@ Seite). Liegt die Seite quer oder auf dem Kopf, wird das Bild vor der Texterkenn
 wird dadurch erst richtig gelesen. Vorschau, Markieren im PDF, Stempel und das abgelegte PDF sind aufrecht
 (verlustfrei: nur die Drehangabe der Seite wird gesetzt). Das Original im Eingang bleibt unveraendert; die
 gedrehte Arbeitskopie liegt im Datenordner unter `gedreht\`. Braucht `osd.traineddata` (beim Windows-Installer
-von Tesseract dabei). Ausschalten: `"ocr_drehen": false` in `settings.json`. Nicht erkannt werden Seiten mit
-eigener Textebene (vom Scanner schon per OCR gelesen) - die gelten als Text-PDF.
+von Tesseract dabei). Ausschalten: `"ocr_drehen": false` in `settings.json`.
+
+Ab 1.2.0 auch fuer **Seiten mit eigener Textebene** (vom Scanner schon per OCR gelesen - vorher blieben die
+quer): die Lage kommt aus der Schreibrichtung der Textzeilen (sofort, ohne Texterkennung; auch eine falsch
+gesetzte Drehangabe der Seite wird korrigiert). Ist sich Tesseract bei Scans unsicher (Sicherheit 0.3 bis 1),
+wird nachgeprueft, ob die gedrehte Seite deutlich besser lesbar ist, statt die Drehung zu verwerfen. Schon
+gelesene Dateien werden einmal neu gelesen (Seiten-Zwischenspeicher Version 2). Das Debug-Protokoll zeigt je Seite
+«Lage-Erkennung (OSD)» mit Drehung und Sicherheit.
+
+**Von Hand drehen:** Knoepfe **⟲** / **⟳** ueber der Vorschau (Strg+Umschalt+L / Strg+Umschalt+R) drehen die
+angezeigte Seite um 90°; Rechtsklick in der Vorschau: Seite 180°, ganzes Dokument 90° oder 180°. Erkannte Woerter
+(Markieren im PDF) drehen mit, Spaltenlinien der Positionen dieser Seite werden verworfen. Original bleibt
+unveraendert, abgelegt wird aufrecht; Strg+Z nimmt es zurueck. Nur PDF-Seiten (nicht Mail/Office/Bild).
 
 ## Nach dem Ablegen / Zielordner oeffnen
 - **Abgelegte ausblenden** (Haken in der Werkzeugleiste, Standard ein): nach dem Ablegen verschwinden die
@@ -1097,6 +1109,11 @@ Im Fenster *KI-Modelle vergleichen* nach dem Lauf je Modell optional eine Note (
 *Bewertung speichern*. Gespeichert werden je Modell und Variante (Bild/Text): Treffer gegenueber der Maske,
 die einzelnen Felder, Dauer und Note (`ki_bewertungen.jsonl` im Datenordner). Nochmals speichern im selben
 Lauf ersetzt, zaehlt nicht doppelt. **Vorher die Maske korrigieren** - sie ist der Massstab.
+Ab 1.2.0 speichert die App die Bewertungen beim **Uebernehmen** und beim **Schliessen** selbst (gleicher Lauf:
+ersetzt). Beim Uebernehmen gilt als Massstab die Maske mit den uebernommenen Werten.
+
+**Standard-Modelle fuer *KI fragen*:** *KI > KI fragen: Standard-Modelle…* (oder im Fenster *Als Standard merken*):
+diese Modelle sind beim Oeffnen angekreuzt (`ki_fragen_standard`); ohne Standard wie bisher die zuletzt gewaehlten.
 
 *Auswertung…* (oder Menue *KI > Modell-Bewertungen…*): je Modell der Durchschnitt aus den **letzten X**
 Bewertungen (einstellbar, 0 = alle) - Treffer %, Note, Sekunden und die Trefferquote je Feld; beste zuerst,

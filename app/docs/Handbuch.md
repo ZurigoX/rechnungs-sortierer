@@ -113,6 +113,9 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 - **⤒ Zusammenführen:** hängt das Dokument an das vorherige – auch aus einer anderen Scan-Datei. Gut, wenn ein
   Blatt in einem zweiten Scan gelandet ist.
 - **✂ Ab hier trennen:** ab der angezeigten Seite beginnt ein neues Dokument.
+- **Drehen:** Quer oder kopfüber gescannte Seiten richtet die App selbst auf. Wenn nicht: **⟲ / ⟳** über der
+  Vorschau drehen die angezeigte Seite um 90° (Strg+Umschalt+L / R); Rechtsklick in der Vorschau dreht um 180°
+  oder das ganze Dokument. Abgelegt wird aufrecht, das Original bleibt; Strg+Z nimmt es zurück.
 - **Reihenfolge:** Strg+↑/↓ verschiebt ein Dokument, Strg+Umschalt+↑/↓ eine ganze Datei.
 - **Hineinziehen:** Dateien oder ganze Ordner aus dem Explorer auf die Liste links ziehen – sie werden erkannt und
   eingereiht. Die Dateien bleiben, wo sie sind; beim Ablegen werden sie wie Scans aus dem Eingang archiviert.
@@ -176,6 +179,10 @@ eines oder mehrere Modelle. In der Tabelle je Feld den gewünschten Vorschlag an
 behalten, dann *Übernehmen*. Grün = gleich wie jetzt, rot = anders. Angeboten werden nur Modelle, die auf
 diesem Rechner installiert sind. Die KI ist langsamer als die normale Erkennung (Sekunden bis Minuten).
 
+Welche Modelle beim Öffnen angekreuzt sind, legt **KI › KI fragen: Standard-Modelle…** fest (oder im Fenster
+*Als Standard merken*). Wählt man unten je Modell eine Note, wird die Bewertung beim Übernehmen und beim
+Schliessen automatisch gespeichert.
+
 ## 13. Mails, Office-Dateien und Fotos
 Ausser PDFs werden auch `.eml`/`.msg` (jeder Anhang einzeln), Word/Excel/PowerPoint, Textdateien und Fotos
 erkannt und abgelegt. Abgelegt wird das Original unter dem neuen Namen. Zusammenführen und Trennen geht nur
@@ -192,6 +199,7 @@ bei PDFs.
 | F2 / Doppelklick | Wert in der Liste ändern |
 | Entf | Dokument zum Löschen vormerken (in der Liste; gelöscht wird beim Ablegen) |
 | Strg+H | Dokument ausblenden (in der Liste) |
+| Strg+Umschalt+L / R | angezeigte Seite 90° nach links / rechts drehen |
 | Strg+↑ / Strg+↓ | Dokument nach oben/unten |
 | Strg+Umschalt+↑ / ↓ | ganze Datei nach oben/unten |
 | Strg+Umschalt+C | Pfad kopieren |

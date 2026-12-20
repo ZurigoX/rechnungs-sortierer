@@ -8502,3 +8502,156 @@ def test_gitattributes_pins_line_endings():
     for rule in ("*.ps1 text eol=crlf", "*.bat text eol=crlf", "*.iss text eol=crlf", "*.py   text eol=lf",
                  "*.ico binary"):
         assert rule in ga
+
+
+def test_rotation_from_text_layer_and_unsure_osd(tmp_path, monkeypatch):
+    """Scans, die der Scanner schon mit Textebene liefert, wurden nicht gedreht (Lage-Erkennung nur bei Seiten
+    ohne Text). Jetzt: Schreibrichtung der Textebene; unsichere OSD wird nachgeprueft statt verworfen."""
+    import pymupdf
+    from app.pdf import ocr
+    from app.pdf.reader import read_pdf, text_rotation
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    line = "Rechnung Nummer 2026-123 Swisscom Schweiz AG Total CHF 89.00"
+    for r, want in ((0, 0), (90, 90), (180, 180), (270, 270)):
+        doc = pymupdf.open()
+        p = doc.new_page()
+        for k in range(4):
+            p.insert_text((300, 200 + 30 * k) if r in (0, 180) else (200 + 30 * k, 400), line, fontsize=10,
+                          rotate=r)
+        assert text_rotation(p) == want, r
+        doc.save(str(tmp_path / f"t{r}.pdf"))
+        st = Settings.load()
+        assert read_pdf(tmp_path / f"t{r}.pdf", st, use_ocr=False)[0].rotate == want
+    doc = pymupdf.open()                                           # aufrechter Text, Seite aber mit /Rotate 90
+    p = doc.new_page()
+    for k in range(3):
+        p.insert_text((60, 80 + 20 * k), line, fontsize=10)
+    p.set_rotation(90)
+    assert text_rotation(p) == 270                                  # 90 + 270 = wieder aufrecht
+    st.ocr_drehen = False
+    assert read_pdf(tmp_path / "t90.pdf", st, use_ocr=False)[0].rotate == 0
+    # unsichere OSD (Sicherheit 0.5): nur drehen, wenn die gedrehte Seite deutlich besser lesbar ist
+    import pytesseract
+    st = Settings.load()
+    st.tesseract_cmd = "tesseract"
+    monkeypatch.setattr(pytesseract, "image_to_osd", lambda *a, **k: {"rotate": 90, "orientation_conf": 0.5})
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: True)
+    assert ocr.detect_rotation(object(), st) == 90
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: False)
+    assert ocr.detect_rotation(object(), st) == 0
+    monkeypatch.setattr(pytesseract, "image_to_osd", lambda *a, **k: {"rotate": 180, "orientation_conf": 0.1})
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: True)
+    assert ocr.detect_rotation(object(), st) == 0                   # viel zu unsicher
+
+
+def test_manual_rotate_page_and_document_with_undo(tmp_path, monkeypatch):
+    import pymupdf
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    i = 0
+    d = s.docs[i]
+    f, no = d.pages[0]
+    with pymupdf.open(str(s.local_path(f))) as doc:
+        w0, h0 = doc[no - 1].rect.width, doc[no - 1].rect.height
+    s._words[(f, no)] = [__import__("app.pdf.tables", fromlist=["Word"]).Word(10, 20, 60, 30, "Rechnung")]
+    msgs = s.rotate(i, 90, 0)
+    assert "um 90° gedreht" in msgs[0] and s.rotations(f) == {no: 90}
+    with pymupdf.open(str(s.local_path(f))) as doc:
+        assert doc[no - 1].rotation == 90 and abs(doc[no - 1].rect.width - h0) < 1
+    wd = s._words[(f, no)][0]
+    assert (wd.x0, wd.y0, wd.x1, wd.y1) == (h0 - 30, 10, h0 - 20, 60)  # Wort mitgedreht
+    s.rotate(i, 270, 0)                                              # wieder zurueck
+    assert s.rotations(f) == {} and s._words[(f, no)][0].x0 == 10
+    s.rotate(i, 180, None)                                           # ganzes Dokument
+    assert all(s.rotations(pf).get(n) == 180 for pf, n in d.pages)
+    s.undo()
+    assert s.rotations(f) == {} and abs(s._words[(f, no)][0].y0 - 20) < 0.01
+    s.rotate(i, 90, 0)
+    s.set_checked(i, True)
+    s.file()
+    with pymupdf.open(str(s.docs[i].path)) as out:                 # gedreht abgelegt, Original unveraendert
+        assert out[0].rotation == 90
+    with pymupdf.open(str(next((src / "_Archiv").rglob(f.name)))) as orig:
+        assert orig[no - 1].rotation == 0
+    with pytest.raises(ValueError):
+        s.rotate(i, 90, 0)                                           # abgelegt: nicht mehr
+
+
+def test_gui_rotate_buttons(tmp_path, monkeypatch):
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(0)
+    w.show_doc(0)
+    f, no = w.session.docs[0].pages[0]
+    w.btn_rot_r.click()
+    assert w.session.rotations(f) == {no: 90} and "gedreht" in w.log.toPlainText()
+    w.btn_rot_l.click()
+    assert w.session.rotations(f) == {}
+    assert w.btn_rot_l.toolTip().startswith("Angezeigte Seite 90° nach links")
+    w._closing_asked = True
+    w.close()
+
+
+def test_ki_ask_default_models_and_ratings_saved_automatically(tmp_path, monkeypatch):
+    """KI fragen: Standard-Modelle (Einstellung); Bewertungen werden beim Uebernehmen und Schliessen gespeichert -
+    beim Uebernehmen gegen die uebernommenen Werte."""
+    app = _qt()
+    import time
+    from PySide6.QtCore import Qt
+    from app.gui.main import MainWindow
+    from app.llm import ratings
+    from app.settings import Settings
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    srv = _FakeOllama(lambda req: {"dokumenttyp": "Rechnung", "ersteller": "SBB" if "3.5" in req["model"] else "Swisscom",
+                                   "leistung": "", "kategorie": "ÖV", "nummer": "", "datum": "", "betrag": "",
+                                   "sicherheit": 0.7}, models=("qwen2.5:7b", "qwen3.5:9b", "gemma3:4b"))
+    try:
+        _ki_settings(srv.url, vision="")
+        w = MainWindow(profile="P", use_ocr=False)
+        assert "KI › KI fragen: Standard-Modelle…" in _menu_paths(w)
+        assert w.choose_ki_default_models(["qwen3.5:9b", "gemma3:4b"]) == ["qwen3.5:9b", "gemma3:4b"]
+        assert Settings.load().ki_fragen_standard == ["qwen3.5:9b", "gemma3:4b"]
+        w.session.input_dir = src
+        w.run(wait=True)
+        w.table.selectRow(1)
+        w.show_doc(1)
+        dlg = w._make_compare_dialog(1)
+        assert sorted(dlg.chosen()) == ["gemma3:4b", "qwen3.5:9b"]          # Standard angekreuzt
+        dlg._check_all(False)
+        dlg.models.item(0).setCheckState(Qt.CheckState.Checked)
+        assert dlg.remember_default() == [dlg.models.item(0).data(Qt.ItemDataRole.UserRole)]
+        assert Settings.load().ki_fragen_standard == dlg.chosen()
+        dlg._check_all(True)
+
+        def run(d):
+            d.start()
+            end = time.time() + 15
+            while time.time() < end and d.worker.isRunning():
+                app.processEvents()
+                time.sleep(0.05)
+            app.processEvents()
+        run(dlg)
+        assert ratings.load() == []
+        dlg.reject()                                                       # Schliessen: gespeichert
+        assert len(ratings.load()) == 3
+        dlg2 = w._make_compare_dialog(1)
+        dlg2._check_all(True)
+        run(dlg2)
+        col = next(k + 1 for k, (name, tm, im) in enumerate(dlg2.jobs) if "3.5" in tm)
+        dlg2.pick("Lieferant", col)                                       # 'SBB' uebernehmen
+        dlg2.apply()
+        rs = ratings.load()
+        assert len(rs) == 6
+        last = {e["modell"]: e for e in rs if e["lauf"] == dlg2.run_id}
+        assert last["qwen3.5:9b"]["felder"]["Lieferant"] == "gleich"      # gegen den uebernommenen Wert
+        assert last["qwen2.5:7b"]["felder"]["Lieferant"] == "anders"
+        w.close()
+    finally:
+        srv.close()

@@ -165,6 +165,34 @@ def detect_rotation(image, settings: Settings, min_conf: float = 1.0) -> int:
         osd = _with_tessdata(tessdata_for(settings, "osd"), lambda: pytesseract.image_to_osd(
             image, config=cfg, output_type=pytesseract.Output.DICT))
         rot, conf = int(osd.get("rotate", 0)) % 360, float(osd.get("orientation_conf", 0))
-    except Exception:                       # zu wenig Text, OSD-Daten fehlen, ...
+    except Exception as e:                  # zu wenig Text, OSD-Daten fehlen, ...
+        from app import debuglog
+        debuglog.log("Lage-Erkennung (OSD) nicht moeglich", fehler=f"{type(e).__name__}: {str(e)[:200]}")
         return 0
-    return rot if rot in (90, 180, 270) and conf >= min_conf else 0
+    from app import debuglog
+    debuglog.log("Lage-Erkennung (OSD)", drehen=rot, sicherheit=round(conf, 2))
+    if rot not in (90, 180, 270):
+        return 0
+    if conf >= min_conf:
+        return rot
+    if conf >= 0.3 and _reads_better(image, rot, settings):   # unsicher: nachpruefen statt verwerfen
+        return rot
+    return 0
+
+
+def _reads_better(image, rot: int, settings: Settings) -> bool:
+    """Bei unsicherer Lage-Erkennung: liest die Texterkennung die gedrehte Seite deutlich besser?
+    (Anzahl sicher erkannter Woerter, auf halber Groesse - schnell)."""
+    try:
+        import pytesseract
+        small = image.reduce(2) if min(image.size) > 1200 else image
+
+        def good(img) -> int:
+            data = _with_tessdata(tessdata_for(settings), lambda: pytesseract.image_to_data(
+                img, lang=settings.ocr_languages, output_type=pytesseract.Output.DICT))
+            return sum(1 for t, c in zip(data["text"], data["conf"])
+                       if t.strip() and len(t.strip()) > 2 and float(c) >= 70)
+        now, turned = good(small), good(small.rotate(-rot, expand=True))
+    except Exception:
+        return False
+    return turned >= 5 and turned > 1.5 * now
