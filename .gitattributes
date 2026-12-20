@@ -1,0 +1,23 @@
+# Zeilenenden fest einstellen - unabhaengig von der Git-Einstellung des Rechners (core.autocrlf)
+* text=auto
+
+# Windows-Skripte brauchen CRLF (PowerShell/Eingabeaufforderung, Inno Setup)
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.iss text eol=crlf
+
+# Python, Markdown, JSON, YAML: LF
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.txt  text eol=lf
+
+# Binaerdateien nie umwandeln
+*.ico binary
+*.png binary
+*.pdf binary
+*.zip binary
+*.exe binary
+*.traineddata binary

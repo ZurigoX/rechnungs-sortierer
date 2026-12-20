@@ -5960,8 +5960,9 @@ def test_paid_stamp_finds_free_place_on_scans_images_and_drawings(tmp_path):
     # Scan ohne Textebene: oben links und oben rechts beschrieben -> nicht dorthin
     doc = _scan_page(tmp_path, [((40, 60), "LOGO LINKS GROSS", 20), ((380, 60), "Absender rechts", 20)])
     r = stamp.apply(doc, "2026.12.24", "X")
-    assert r.free and r.where not in ("oben rechts", "oben links") and r.rect.y0 > 100
-    # Bild oben rechts, Linie oben links -> unten rechts
+    # moeglichst oben: gleich unter der beschriebenen Zeile, nicht unten auf der Seite
+    assert r.free and 62 <= r.rect.y0 < 200 and r.where.startswith("freie Stelle oben")
+    # Bild oben rechts, Linie oben links -> moeglichst weit oben daneben/darunter (nicht unten)
     doc = pymupdf.open()
     page = doc.new_page()
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
@@ -5969,12 +5970,14 @@ def test_paid_stamp_finds_free_place_on_scans_images_and_drawings(tmp_path):
     page.insert_image(pymupdf.Rect(420, 20, 580, 80), pixmap=pix)
     page.draw_line((20, 40), (250, 40), color=(0, 0, 0), width=1)
     r = stamp.apply(doc, "2026.12.24")
-    assert r.where == "unten rechts" and r.free
+    assert r.free and r.rect.y0 < 200 and "oben" in r.where
+    assert not r.rect.intersects(pymupdf.Rect(420, 20, 580, 80)) and not r.rect.intersects(pymupdf.Rect(19, 39, 251, 41))
     # OCR-Woerter als weitere Hindernisse (falls das Pixelbild nichts zeigt)
     doc = pymupdf.open()
     doc.new_page()
     ocr = [pymupdf.Rect(400, 30, 560, 50), pymupdf.Rect(30, 30, 200, 50)]
-    assert stamp.apply(doc, "2026.12.24", extra=ocr).where == "unten rechts"
+    r = stamp.apply(doc, "2026.12.24", extra=ocr)
+    assert r.free and r.rect.y0 < 200 and not any(r.rect.intersects(o) for o in ocr)
     # ganz voll: Ecke mit Hinweis
     doc = pymupdf.open()
     page = doc.new_page()
@@ -8438,3 +8441,64 @@ def test_gui_update_token_and_build_embeds_token(tmp_path, monkeypatch, capsys):
     assert "github_pat_ci" in tok and "Achtung" in tok and "HINWEIS: Update-Token" in capsys.readouterr().out
     wf = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "secrets.RS_UPDATE_TOKEN" in wf
+
+
+
+def test_paid_stamp_searches_from_top_left_to_right(tmp_path):
+    """Issue 2026.12.20: Stempel moeglichst oben; Suche von oben nach unten, je Zeile von links nach rechts."""
+    import pymupdf
+    from app.pdf import stamp
+    doc = pymupdf.open()
+    page = doc.new_page()                                               # leer: ganz oben links
+    r = stamp.apply(doc, "2026.12.24")
+    assert r.rect.y0 <= 40 and r.rect.x0 <= 40 and r.where == "freie Stelle oben links"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((30, 50), "Firma Muster AG, Bahnhofstrasse 1", fontsize=11)   # oben links belegt
+    r = stamp.apply(doc, "2026.12.24")
+    assert r.rect.y0 < 60 and r.rect.x0 > 200                           # gleiche Hoehe, weiter rechts
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y in range(40, 300, 14):                                        # ganze obere Haelfte voll Text
+        page.insert_text((20, y), "Zeile " * 20, fontsize=11)
+    r = stamp.apply(doc, "2026.12.24")
+    assert r.free and r.rect.y0 > 290                                   # erste freie Stelle darunter
+    assert all(not r.rect.intersects(pymupdf.Rect(w[:4])) for w in doc[0].get_text("words")
+               if w[4].startswith("Zeile"))
+
+
+def test_filed_docs_leave_list_and_stay_away_after_restart(tmp_path, monkeypatch):
+    """Issue 2026.12.20: abgelegte Dokumente blieben in der Liste (u. a. aus einer gespeicherten Liste, in der sie
+    noch standen)."""
+    import json
+    app = _qt()
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    n0 = len(w.session.docs)
+    w.session.set_checked(0, True)
+    w.session.set_checked(1, True)
+    w.file_checked()
+    assert len(w.session.docs) == n0 - 2 and not any(d.filed for d in w.session.docs)
+    state = json.loads(w.session.state_path().read_text(encoding="utf-8"))
+    assert len(state["dokumente"]) == n0 - 2                      # gleich gespeichert, nicht erst beim Schliessen
+    # Haken aus: bleiben, mit Hinweis; Haken wieder an: sofort weg
+    w.chk_hide_filed.setChecked(False)
+    k = next(i for i, d in enumerate(w.session.docs) if not d.filed)
+    w.session.set_checked(k, True)
+    w.file_checked()
+    assert any(d.filed for d in w.session.docs) and "«Abgelegte ausblenden»" in w.log.toPlainText()
+    w.chk_hide_filed.setChecked(True)
+    assert not any(d.filed for d in w.session.docs)
+    w._closing_asked = True
+    w.close()
+
+
+def test_gitattributes_pins_line_endings():
+    root = Path(__file__).parent.parent
+    ga = (root / ".gitattributes").read_text(encoding="utf-8")
+    for rule in ("*.ps1 text eol=crlf", "*.bat text eol=crlf", "*.iss text eol=crlf", "*.py   text eol=lf",
+                 "*.ico binary"):
+        assert rule in ga

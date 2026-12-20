@@ -157,20 +157,27 @@ def _corners(page, w: float, h: float) -> dict[str, pymupdf.Rect]:
             "unten links": pymupdf.Rect(r.x0 + MARGIN, r.y1 - MARGIN - h, r.x0 + MARGIN + w, r.y1 - MARGIN)}
 
 
-def _candidates(page, w: float, h: float):
-    """Ecken zuerst, dann am oberen und unteren Rand entlang, dann die ganze Seite (von oben)."""
+def _where(page, c) -> str:
     r = page.rect
-    for name, c in _corners(page, w, h).items():
-        yield name, c
+    cy, cx = (c.y0 + c.y1) / 2 - r.y0, (c.x0 + c.x1) / 2 - r.x0
+    v = "oben" if cy < r.height / 3 else ("unten" if cy > r.height * 2 / 3 else "Mitte")
+    hz = "links" if cx < r.width / 3 else ("rechts" if cx > r.width * 2 / 3 else "Mitte")
+    return f"freie Stelle {v} {hz}" if v != hz else "freie Stelle Mitte"
+
+
+def _candidates(page, w: float, h: float):
+    """Moeglichst oben: von oben nach unten, jede Zeile von links nach rechts (Issue 2026.12.20)."""
+    r = page.rect
     m, step = MARGIN / 2, 12.0
-    xs = [r.x1 - m - w - k * step for k in range(int(max(0.0, r.width - 2 * m - w) / step) + 1)]
-    for y in (r.y0 + m, r.y1 - m - h):
-        for x in xs:
-            yield "freie Stelle", pymupdf.Rect(x, y, x + w, y + h)
+    xs = [r.x0 + m + k * step for k in range(int(max(0.0, r.width - 2 * m - w) / step) + 1)]
+    right = r.x1 - m - w
+    if xs and right - xs[-1] > 1:                     # auch ganz rechts buendig probieren
+        xs.append(right)
     y = r.y0 + m
-    while y + h <= r.y1 - m:
+    while y + h <= r.y1 - m + 0.01:
         for x in xs:
-            yield "freie Stelle", pymupdf.Rect(x, y, x + w, y + h)
+            c = pymupdf.Rect(x, y, x + w, y + h)
+            yield _where(page, c), c
         y += step
 
 
@@ -243,8 +250,9 @@ class _Ink:
 
 
 def place(page, w: float, h: float, position: str = "automatisch", extra=()) -> Placement:
-    """Ort fuer den Stempel. position: 'automatisch' (freie Stelle suchen), eine Ecke, oder 'x,y' (Punkte,
-    linke obere Ecke - in der Vorschau gewaehlt)."""
+    """Ort fuer den Stempel. position: 'automatisch' (freie Stelle suchen: von oben nach unten, jede Zeile von
+    links nach rechts - also moeglichst oben), eine Ecke, oder 'x,y' (Punkte, linke obere Ecke - in der Vorschau
+    gewaehlt)."""
     pos = (position or "automatisch").strip()
     m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", pos)
     if m:

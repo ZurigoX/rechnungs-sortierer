@@ -621,7 +621,8 @@ Die zweite Zeile ist der Windows-Benutzer (`USERNAME`). Anderer Name: `--einstel
 
 **Ort:** *automatisch* (Standard) sucht eine Stelle, unter der nichts Sichtbares liegt - geprueft am Pixelbild
 der Seite (auch Scans ohne Textebene, Logos, Bilder, Linien) und an Text, OCR-Woertern, Bildern und
-Zeichnungen: zuerst die vier Ecken, dann am oberen/unteren Rand entlang, dann irgendwo. Gibt es keinen
+Zeichnungen: **moeglichst oben** - gesucht wird von oben nach unten, jede Zeile von links nach rechts (die erste
+freie Stelle gilt; ab 1.1.2, vorher zuerst die Ecken). Gibt es keinen
 freien Platz, kommt der Stempel in die Ecke, die am wenigsten verdeckt, und im Logfenster steht ein Hinweis.
 Je Dokument waehlbar unter *Ort* (Ecke) oder mit *PDF* daneben eine Stelle auf Seite 1 in der Vorschau
 markieren. Standard fuer alle: `--einstellen stempel_ort="unten rechts"`.

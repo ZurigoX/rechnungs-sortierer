@@ -144,7 +144,8 @@ Im Feld **Bezahlt** ein Datum eintragen (`2026.12.24`, `24.12.2026`, `25. Dezemb
 *Heute* drücken oder mit *PDF* aus dem Dokument holen. Steht im Dokument «dankend erhalten am …», schlägt die
 App das Datum vor. Beim Ablegen kommt auf Seite 1 ein roter Stempel «Bezahlt: jjjj.mm.tt» mit Ihrem Namen.
 
-Der Stempel sucht sich eine freie Stelle. Unter *Ort* lässt sich eine Ecke wählen oder mit *PDF* eine Stelle
+Der Stempel sucht sich eine freie Stelle, möglichst weit oben: von oben nach unten, jede Zeile von links nach
+rechts. Unter *Ort* lässt sich eine Ecke wählen oder mit *PDF* eine Stelle
 markieren. Bereits abgelegte PDFs: Rechtsklick › *Bezahlt-Stempel…* (auch entfernen). Der Stempel ist eine
 Anmerkung, die Seite selbst bleibt unverändert.
 

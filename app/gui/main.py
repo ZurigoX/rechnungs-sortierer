@@ -1848,6 +1848,7 @@ class MainWindow(QMainWindow):
         else:
             self.show_doc(-1)
         self._update_title()
+        self.save_state()                         # sonst kamen sie nach einem Neustart aus der alten Liste zurueck
         self.say(f"{n} abgelegte(s) Dokument(e) aus der Liste genommen.")
 
     @_guarded("Bezahlt-Stempel")
@@ -2928,6 +2929,10 @@ class MainWindow(QMainWindow):
 
     @_timed_method("Gespeicherte Liste anzeigen")
     def _show_restored(self, pending: list) -> None:
+        if getattr(self.session.settings, "abgelegte_ausblenden", True):
+            n = self.session.drop_filed()             # gespeicherte Liste mit abgelegten (aeltere Versionen)
+            if n:
+                self.say(f"{n} abgelegte(s) Dokument(e) aus der gespeicherten Liste genommen.")
         self.model.refresh()
         self._start = []
         self.rebuild_preview()
@@ -4626,7 +4631,15 @@ class MainWindow(QMainWindow):
         row = self.current()
         if row >= 0:
             self.show_doc(row)
-        if getattr(self.session.settings, "abgelegte_ausblenden", True):
+        debuglog.log("Nach dem Ablegen", abgelegte_ausblenden=getattr(self.session.settings, "abgelegte_ausblenden",
+                                                                      True),
+                     abgelegt_in_liste=sum(1 for d in self.session.docs if d.filed),
+                     erkennen_laeuft=bool(self.thread and self.thread.isRunning()))
+        if not getattr(self.session.settings, "abgelegte_ausblenden", True):
+            if any(d.filed for d in self.session.docs):
+                self.say("ℹ Abgelegte Dokumente bleiben in der Liste, weil der Haken «Abgelegte ausblenden» "
+                         "(Werkzeugleiste) aus ist.")
+        else:
             if sel_doc is not None and sel_doc.filed:           # gewaehltes abgelegt: das naechste offene
                 later = [d for d in self.session.docs[sel + 1:] if not d.filed]
                 sel_doc = later[0] if later else None
