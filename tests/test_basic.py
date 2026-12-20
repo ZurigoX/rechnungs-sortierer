@@ -8146,3 +8146,295 @@ def test_replace_retries_when_windows_locks_target(tmp_path, monkeypatch):
     monkeypatch.setattr(fsutil.time, "sleep", lambda s: None)
     fsutil.write_text(target, "neu")
     assert target.read_text(encoding="utf-8") == "neu" and not list(tmp_path.glob("*.tmp"))
+
+
+def test_ocr_uses_folder_with_all_languages_not_partial_own(tmp_path, monkeypatch):
+    """Neuer Rechner 2026.12.20: im eigenen tessdata-Ordner lag nur ein Teil der Sprachen (aus dem Datenpaket),
+    die Erkennung nahm trotzdem diesen Ordner ('Failed loading language deu'), die Systempruefung war gruen.
+    Ausserdem landeten unter Windows die Anfuehrungszeichen von --tessdata-dir im Pfad."""
+    import os as _os
+    import shutil as _sh
+    from app.pdf import ocr
+    from app.settings import Settings
+    from app import system_check
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    inst = tmp_path / "Tesseract-OCR"
+    (inst / "tessdata").mkdir(parents=True)
+    for l in ("deu", "eng", "osd"):
+        (inst / "tessdata" / f"{l}.traineddata").write_bytes(b"x")
+    (inst / "tesseract.exe").write_bytes(b"MZ")
+    st = Settings.load()
+    st.tesseract_cmd = str(inst / "tesseract.exe")
+    st.ocr_languages = "deu+eng"
+    own = st.tessdata_dir
+    (own / "osd.traineddata").write_bytes(b"x")                       # nur ein Teil im eigenen Ordner
+    assert ocr.tessdata_for(st) is None                               # -> Sprachdaten der Installation
+    assert ocr.tessdata_for(st, "osd") == own
+    (own / "deu.traineddata").write_bytes(b"x")
+    (own / "eng.traineddata").write_bytes(b"x")
+    assert ocr.tessdata_for(st) == own                                # alles da -> eigener Ordner
+    seen = []
+    assert ocr._with_tessdata(own, lambda: seen.append(_os.environ.get("TESSDATA_PREFIX")) or 7) == 7
+    assert seen == [str(own)] and "TESSDATA_PREFIX" not in _os.environ   # wieder weg
+    assert ocr._tess_config(st) == ""                                  # kein '--tessdata-dir "..."' mehr
+    # Systempruefung prueft den Ordner, den die Erkennung nimmt
+    (own / "deu.traineddata").unlink()
+    (own / "eng.traineddata").unlink()
+    (inst / "tessdata" / "deu.traineddata").unlink()
+    monkeypatch.setattr(system_check, "tesseract_langs", lambda exe, folder, timeout=15: None)
+    item = system_check.check(st, ping_ollama=False)[0]
+    assert not item.ok and "deu" in item.detail and item.install == "tesseract"
+    # echtes Tesseract (wenn vorhanden): Erkennung klappt trotz unvollstaendigem eigenem Ordner
+    real = _sh.which("tesseract")
+    if real:
+        from PIL import Image, ImageDraw
+        st.tesseract_cmd = real
+        img = Image.new("L", (600, 120), 255)
+        ImageDraw.Draw(img).text((10, 40), "Rechnung 12345", fill=0)
+        img = img.resize((1800, 360))
+        text, words = ocr.ocr_image_data(img, st, language="eng")
+        assert "12345" in text.replace(" ", "")
+        langs = system_check.tesseract_langs(real, None)
+        assert langs is None or "eng" in langs
+
+
+def test_install_keep_or_overwrite_user_data(tmp_path, monkeypatch, capsys):
+    """Setup/Installieren.bat: vorhandene Benutzerdaten behalten oder alles ueberschreiben (vorher gesichert)."""
+    import zipfile
+    from app.cli import main
+    from app.datenpaket import export_data
+    old = tmp_path / "alt"
+    monkeypatch.setenv("RS_DATA_DIR", str(old))
+    old.mkdir()
+    (old / "settings.json").write_text('{"ki_modus": "immer"}', encoding="utf-8")
+    (old / "gelernt.json").write_text('{"Alt": {}}', encoding="utf-8")
+    pkg = export_data(tmp_path / "paket.zip")
+    cur = tmp_path / "rechnungs-sortierer"
+    monkeypatch.setenv("RS_DATA_DIR", str(cur))
+    cur.mkdir()
+    (cur / "settings.json").write_text('{"ki_modus": "aus"}', encoding="utf-8")
+    (cur / "nur_hier.json").write_text("{}", encoding="utf-8")
+    assert main(["--daten-import", str(pkg)]) == 0                       # Standard: Paket-Dateien drueber
+    assert (cur / "nur_hier.json").exists() and "immer" in (cur / "settings.json").read_text(encoding="utf-8")
+    assert main(["--daten-import", str(pkg), "--ersetzen"]) == 0         # alles ueberschreiben
+    assert not (cur / "nur_hier.json").exists() and (cur / "gelernt.json").exists()
+    backups = sorted(tmp_path.glob("rechnungs-sortierer-sicherung_*.zip"))
+    assert backups and "nur_hier.json" in zipfile.ZipFile(backups[0]).namelist()
+    assert "ersetzt" in capsys.readouterr().out
+    assert main(["--daten-zuruecksetzen"]) == 0                          # ohne Paket: neu beginnen
+    assert not any(cur.iterdir())
+    assert len(list(tmp_path.glob("rechnungs-sortierer-sicherung_*.zip"))) >= 2
+    root = Path(__file__).parent.parent
+    iss = (root / "packaging" / "setup.iss").read_text(encoding="utf-8-sig")
+    for needed in ("CreateInputOptionPage(DataDirPage.ID", "function ShouldSkipPage", "Check: ImportData",
+                   "Check: ResetData", "--daten-zuruecksetzen", "{code:ImportMode}", "{param:BENUTZERDATEN|"):
+        assert needed in iss
+    for name in ("install.ps1", "install_fertig.ps1"):
+        txt = (root / "app" / "installer" / name).read_text(encoding="utf-8-sig")
+        assert "Frage-Benutzerdaten $DataDir" in txt and "--ersetzen" in txt and "--daten-zuruecksetzen" in txt
+
+
+class _FakeResp:
+    def __init__(self, body: bytes, headers=None):
+        import io
+        self._b = io.BytesIO(body)
+        self.headers = headers or {"Content-Length": str(len(body))}
+
+    def read(self, n=-1):
+        return self._b.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_updater_latest_compare_download(tmp_path):
+    import hashlib
+    import json
+    import urllib.error
+    from app import updater
+    assert updater.parse_version("v1.0.2") == (1, 0, 2) and updater.parse_version("1.0 (x)") == (1, 0, 0)
+    assert updater.is_newer("v1.0.3", "1.0.2 (2026-12-20)") and not updater.is_newer("v1.0.2", "1.0.2 (2026-12-20)")
+    assert not updater.is_newer("v0.9.45", "1.0.2") and not updater.is_newer("nightly", "1.0.2")
+    body = b"MZ" + b"x" * 5000
+    rel_json = {"tag_name": "v1.0.3", "name": "Rechnungs-Sortierer v1.0.3", "body": "Neu: Update-Knopf",
+                "html_url": "https://github.com/ZurigoX/rechnungs-sortierer/releases/tag/v1.0.3",
+                "assets": [{"name": "Rechnungs-Sortierer-Setup.exe", "size": len(body),
+                            "browser_download_url": "https://example.invalid/setup.exe",
+                            "digest": "sha256:" + hashlib.sha256(body).hexdigest()}]}
+    seen = []
+
+    def opener(req, timeout=0):
+        seen.append(req.full_url)
+        if "api.github.com" in req.full_url:
+            return _FakeResp(json.dumps(rel_json).encode())
+        return _FakeResp(body)
+    rel = updater.latest("ZurigoX/rechnungs-sortierer", opener=opener)
+    assert seen[0] == "https://api.github.com/repos/ZurigoX/rechnungs-sortierer/releases/latest"
+    assert rel.tag == "v1.0.3" and rel.size == len(body) and rel.notes == "Neu: Update-Knopf"
+    steps = []
+    out = updater.download(rel, tmp_path, progress=lambda a, b: steps.append((a, b)), opener=opener)
+    assert out.read_bytes() == body and steps[-1] == (len(body), len(body)) and not list(tmp_path.glob("*.part"))
+    rel.digest = "sha256:" + "0" * 64                                   # falsche Pruefsumme
+    with pytest.raises(updater.UpdateError, match="Prüfsumme"):
+        updater.download(rel, tmp_path / "b", opener=opener)
+    with pytest.raises(updater.UpdateError, match="Abgebrochen"):
+        updater.download(rel, tmp_path / "c", opener=opener, cancelled=lambda: True)
+    args = updater.installer_args(out, tmp_path / "Daten")
+    assert "/BENUTZERDATEN=behalten" in args and f"/DATENORDNER={tmp_path / 'Daten'}" in args
+
+    def missing(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+    with pytest.raises(updater.UpdateError, match="Kein veröffentlichtes Release"):
+        updater.latest("ZurigoX/rechnungs-sortierer", opener=missing)
+    rel_json["assets"] = []
+    with pytest.raises(updater.UpdateError, match="fehlt Rechnungs-Sortierer-Setup.exe"):
+        updater.latest("ZurigoX/rechnungs-sortierer", opener=opener)
+    with pytest.raises(updater.UpdateError, match="Ungültiges Repo"):
+        updater.latest("kein repo")
+
+
+def test_gui_update_button_download_and_start_setup(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from app import updater
+    from app.gui import main as gm
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    rel = updater.Release(tag="v9.9.9", version=(9, 9, 9), name="v9.9.9", notes="Neu", url="https://x.invalid",
+                          asset_url="https://x.invalid/s.exe", size=10, digest="")
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None: rel)
+    setup = tmp_path / "Rechnungs-Sortierer-Setup_v9.9.9.exe"
+    setup.write_bytes(b"MZ")
+    monkeypatch.setattr(updater, "download", lambda r, folder=None, progress=None, cancelled=None: setup)
+    started = []
+    monkeypatch.setattr(updater, "start_installer", lambda s, d: started.append((s, d)))
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: started.append("quit")))
+    monkeypatch.setattr("app.settings.is_frozen", lambda: True)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Yes)
+    w = gm.MainWindow(use_ocr=False)
+    assert "Hilfe › Nach Updates suchen…" in _menu_paths(w) and not w.act_update_tb.isVisible()
+    # beim Start: still suchen -> Knopf erscheint (einmal am Tag)
+    w.auto_update_check()
+    w._update_job.wait()
+    app.processEvents()
+    assert w.act_update_tb.text() == "⬆ Update v9.9.9" and "Neue Version auf GitHub" in w.log.toPlainText()
+    assert w.session.settings.update_letzte_pruefung
+    w._update_job = None
+    w.auto_update_check()                                        # heute schon geprueft: nichts
+    assert w._update_job is None
+    # Knopf: herunterladen, App schliessen, Setup mit 'Benutzerdaten behalten' starten
+    monkeypatch.setattr(w, "close", lambda: True)
+    w.check_update()
+    w._update_get.wait()
+    app.processEvents()
+    assert started and started[0][0] == setup and started[-1] == "quit"
+    # Python-Version: nur Release-Seite anbieten
+    opened = []
+    monkeypatch.setattr("app.settings.is_frozen", lambda: False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl", lambda url: opened.append(url.toString()))
+    assert w.offer_update(rel) is None and opened == ["https://x.invalid"]
+    # aktuell / Fehler
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None: (_ for _ in ()).throw(
+        updater.UpdateError("Keine Verbindung zu GitHub")))
+    warned = []
+    monkeypatch.setattr(w, "warn", lambda t, m: warned.append(m))
+    w._update_rel = None
+    w.check_update(wait=True)
+    app.processEvents()
+    assert warned and "Keine Verbindung" in warned[0]
+
+
+def test_updater_private_repo_with_token(tmp_path, monkeypatch):
+    """Privates Repo: Token im Kopf der API-Anfragen; Datei ueber die API, Weiterleitung OHNE Token."""
+    import json
+    import urllib.error
+    from email.message import Message
+    from app import secret, updater
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("RS_GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr("app.settings.program_dir", lambda: tmp_path / "prog")
+    (tmp_path / "prog").mkdir()
+    assert updater.token() == "" and updater.token_source() == ""
+    (tmp_path / "prog" / "update_token.txt").write_text("# Kommentar\ngithub_pat_beim_bauen\n", encoding="utf-8")
+    assert updater.token() == "github_pat_beim_bauen" and "update_token.txt" in updater.token_source()
+    monkeypatch.setenv("RS_GITHUB_TOKEN", "github_pat_env")
+    assert updater.token() == "github_pat_env"
+    st = Settings.load()
+    st.update_token = secret.protect("github_pat_app")
+    st.save()
+    assert updater.token() == "github_pat_app" and st.update_token != "github_pat_app"   # nicht im Klartext
+    assert secret.unprotect("dpapi:kaputt") == "" and secret.protect("") == ""
+    body = b"MZ" + b"y" * 3000
+    rel_json = {"tag_name": "v2.0.0", "html_url": "https://github.com/x/y/releases/tag/v2.0.0",
+                "assets": [{"name": updater.ASSET, "size": len(body),
+                            "url": "https://api.github.com/repos/x/y/releases/assets/42",
+                            "browser_download_url": "https://github.com/x/y/releases/download/v2.0.0/s.exe"}]}
+    calls = []
+
+    def opener(req, timeout=0):
+        h = {k.lower(): v for k, v in req.header_items()}
+        calls.append((req.full_url, h.get("authorization"), h.get("accept")))
+        if req.full_url.endswith("/releases/latest"):
+            if h.get("authorization") != "Bearer github_pat_app":
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", Message(), None)
+            return _FakeResp(json.dumps(rel_json).encode())
+        if req.full_url.endswith("/assets/42"):
+            hdr = Message()
+            hdr["Location"] = "https://objects.githubusercontent.com/signiert?x=1"
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", hdr, None)
+        if "objects.githubusercontent.com" in req.full_url:
+            return _FakeResp(body)
+        raise AssertionError(req.full_url)
+    rel = updater.latest("x/y", opener=opener)
+    assert calls[0][1] == "Bearer github_pat_app" and rel.api_asset_url.endswith("/assets/42")
+    out = updater.download(rel, tmp_path / "dl", opener=opener)
+    assert out.read_bytes() == body
+    api_call = next(c for c in calls if c[0].endswith("/assets/42"))
+    store_call = next(c for c in calls if "objects.githubusercontent" in c[0])
+    assert api_call[1] == "Bearer github_pat_app" and api_call[2] == "application/octet-stream"
+    assert store_call[1] is None                                           # Token nicht an den Speicher
+    with pytest.raises(updater.UpdateError, match="Privates Repo"):
+        updater.latest("x/y", opener=opener, tok="")
+
+    def denied(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 401, "Bad credentials", Message(), None)
+    with pytest.raises(updater.UpdateError, match="lehnt den Token ab"):
+        updater.latest("x/y", opener=denied)
+
+
+def test_gui_update_token_and_build_embeds_token(tmp_path, monkeypatch, capsys):
+    app = _qt()
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from app import secret, updater
+    from app.gui.main import MainWindow
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("RS_GITHUB_TOKEN", raising=False)
+    w = MainWindow(use_ocr=False)
+    assert "Hilfe › Update-Zugang (GitHub-Token)…" in _menu_paths(w)
+    rel = updater.Release(tag="v2.0.0", version=(2, 0, 0), name="", notes="", url="", asset_url="", size=1)
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None, tok=None: rel)
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("github_pat_123", True)))
+    assert w.set_update_token() is True
+    raw = Settings.load().update_token
+    assert raw and "github_pat_123" not in raw and secret.unprotect(raw) == "github_pat_123"
+    assert "neuestes Release v2.0.0" in w.log.toPlainText()
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None, tok=None: (_ for _ in ()).throw(
+        updater.UpdateError("GitHub lehnt den Token ab")))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    assert w.set_update_token("falsch") is False and secret.unprotect(Settings.load().update_token) == "github_pat_123"
+    assert w.set_update_token("", test=False) is True and Settings.load().update_token == ""
+    w.close()
+    # Bauen: Token aus RS_UPDATE_TOKEN ins Programm
+    bauen = _bauen_module(monkeypatch, tmp_path)
+    monkeypatch.setenv("RS_UPDATE_TOKEN", "github_pat_ci")
+    assert bauen.main(["pyinstaller"]) == 0
+    tok = (tmp_path / "prog" / "update_token.txt").read_text(encoding="utf-8")
+    assert "github_pat_ci" in tok and "Achtung" in tok and "HINWEIS: Update-Token" in capsys.readouterr().out
+    wf = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "secrets.RS_UPDATE_TOKEN" in wf

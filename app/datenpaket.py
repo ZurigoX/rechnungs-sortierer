@@ -51,14 +51,39 @@ def _backup_current(dst: Path) -> Path | None:
     if not files:
         return None
     backup = dst.parent / f"{dst.name}-sicherung_{datetime.now():%Y-%m-%d_%H%M%S}.zip"
+    k = 2
+    while backup.exists():                               # gleiche Sekunde: fruehere Sicherung nicht ueberschreiben
+        backup = backup.with_name(f"{dst.name}-sicherung_{datetime.now():%Y-%m-%d_%H%M%S}_{k}.zip")
+        k += 1
     with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
             z.write(p, p.relative_to(dst).as_posix())
     return backup
 
 
-def import_data(package: Path) -> list[str]:
-    """Datenpaket einspielen (vorhandene Daten werden vorher gesichert). Liefert Meldungen."""
+def _clear(dst: Path) -> None:
+    """Inhalt des Datenordners entfernen (nach der Sicherung)."""
+    import shutil
+    for p in list(dst.iterdir()):
+        try:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+        except OSError:
+            pass
+
+
+def reset_data() -> list[str]:
+    """Benutzerdaten zuruecksetzen (Setup: 'alles ueberschreiben' ohne mitgelieferte Daten): vorher sichern,
+    dann leeren - beim naechsten Start gelten die Standard-Einstellungen."""
+    dst = data_dir()
+    backup = _backup_current(dst)
+    _clear(dst)
+    return ([f"Bisherige Daten gesichert: {backup}"] if backup else []) + [f"Benutzerdaten zurückgesetzt: {dst}"]
+
+
+def import_data(package: Path, replace: bool = False) -> list[str]:
+    """Datenpaket einspielen (vorhandene Daten werden vorher gesichert). replace=True: vorher alles Bisherige
+    entfernen (Setup: 'alles ueberschreiben'), sonst werden nur die Dateien aus dem Paket ueberschrieben.
+    Liefert Meldungen."""
     package = Path(package)
     msgs: list[str] = []
     with zipfile.ZipFile(package) as z:
@@ -70,6 +95,9 @@ def import_data(package: Path) -> list[str]:
         backup = _backup_current(dst)
         if backup:
             msgs.append(f"Bisherige Daten gesichert: {backup}")
+        if replace:
+            _clear(dst)
+            msgs.append("Bisherige Benutzerdaten ersetzt.")
         for n in names:
             if n == MARKER or n.endswith("/"):
                 continue

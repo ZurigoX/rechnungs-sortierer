@@ -25,12 +25,66 @@ def add_language(settings: Settings, traineddata_file: str | Path) -> str:
     return src.stem
 
 
+def _langs_in(folder: Path | None) -> set[str]:
+    try:
+        return {p.stem for p in Path(folder).glob("*.traineddata")} if folder else set()
+    except OSError:
+        return set()
+
+
+def install_tessdata(settings: Settings) -> Path | None:
+    """tessdata-Ordner der Tesseract-Installation (neben tesseract.exe bzw. TESSDATA_PREFIX)."""
+    import os
+    cands = []
+    if os.environ.get("TESSDATA_PREFIX"):
+        cands.append(Path(os.environ["TESSDATA_PREFIX"]))
+    if settings.tesseract_cmd:
+        exe = Path(settings.tesseract_cmd)
+        cands += [exe.parent / "tessdata", exe.parent.parent / "share" / "tessdata"]
+    return next((c for c in cands if _langs_in(c)), None)
+
+
+def tessdata_for(settings: Settings, langs: str | None = None) -> Path | None:
+    """Welcher tessdata-Ordner fuer diese Sprachen? None = der Standard der Tesseract-Installation.
+
+    Tesseract kann nur EINEN Ordner benutzen. Der eigene (im Datenordner) wird nur genommen, wenn dort ALLE
+    benoetigten Sprachen liegen - sonst die Installation (frueher reichte irgendeine Datei im eigenen Ordner,
+    z. B. aus einem Datenpaket nur osd, und Deutsch/Englisch fehlten: 'Failed loading language deu')."""
+    need = {x for x in (langs or settings.ocr_languages or "deu+eng").split("+") if x}
+    own = settings.tessdata_dir
+    have_own = _langs_in(own)
+    if need <= have_own:
+        return own
+    inst = install_tessdata(settings)
+    if inst is None or need <= _langs_in(inst):
+        return None
+    return own if len(need & have_own) > len(need & _langs_in(inst)) else None
+
+
+_ENV_LOCK = __import__("threading").RLock()
+
+
+def _with_tessdata(folder: Path | None, fn):
+    """fn() mit TESSDATA_PREFIX=folder ausfuehren. Ueber die Umgebung statt '--tessdata-dir "..."': pytesseract
+    zerlegt die Optionen unter Windows ohne Anfuehrungszeichen zu entfernen - Tesseract suchte dann in
+    '"C:\\...\\tessdata"/deu.traineddata' (mit den Anfuehrungszeichen) und fand nichts."""
+    import os
+    if folder is None:
+        return fn()
+    with _ENV_LOCK:
+        old = os.environ.get("TESSDATA_PREFIX")
+        os.environ["TESSDATA_PREFIX"] = str(folder)
+        try:
+            return fn()
+        finally:
+            if old is None:
+                os.environ.pop("TESSDATA_PREFIX", None)
+            else:
+                os.environ["TESSDATA_PREFIX"] = old
+
+
 def _tess_config(settings: Settings) -> str:
-    # Eigenen Ordner nur nutzen, wenn dort Sprachdaten liegen,
-    # sonst gilt der Standard der Tesseract-Installation.
-    if any(settings.tessdata_dir.glob("*.traineddata")):
-        return f'--tessdata-dir "{settings.tessdata_dir}"'
-    return ""
+    return ""                                 # Sprachdaten-Ordner: siehe tessdata_for/_with_tessdata
 
 
 def ocr_image_data(image, settings: Settings, language: str | None = None) -> tuple[str, list[tuple]]:
@@ -47,8 +101,9 @@ def ocr_image_data(image, settings: Settings, language: str | None = None) -> tu
         raise OcrUnavailable("Tesseract nicht gefunden. Pfad in den Einstellungen setzen.")
     pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
     try:
-        data = pytesseract.image_to_data(image, lang=language or settings.ocr_languages,
-                                         config=_tess_config(settings), output_type=pytesseract.Output.DICT)
+        lang = language or settings.ocr_languages
+        data = _with_tessdata(tessdata_for(settings, lang), lambda: pytesseract.image_to_data(
+            image, lang=lang, config=_tess_config(settings), output_type=pytesseract.Output.DICT))
     except pytesseract.TesseractNotFoundError as e:
         raise OcrUnavailable(f"Tesseract nicht startbar: {settings.tesseract_cmd}") from e
     lines: list[list[str]] = []
@@ -106,10 +161,9 @@ def detect_rotation(image, settings: Settings, min_conf: float = 1.0) -> int:
         return 0
     pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
     cfg = "--psm 0 -c min_characters_to_try=5"
-    if (settings.tessdata_dir / "osd.traineddata").exists():
-        cfg += f' --tessdata-dir "{settings.tessdata_dir}"'
     try:
-        osd = pytesseract.image_to_osd(image, config=cfg, output_type=pytesseract.Output.DICT)
+        osd = _with_tessdata(tessdata_for(settings, "osd"), lambda: pytesseract.image_to_osd(
+            image, config=cfg, output_type=pytesseract.Output.DICT))
         rot, conf = int(osd.get("rotate", 0)) % 360, float(osd.get("orientation_conf", 0))
     except Exception:                       # zu wenig Text, OSD-Daten fehlen, ...
         return 0

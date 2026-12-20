@@ -370,6 +370,11 @@ def main(argv: list[str] | None = None) -> int:
     smoke_test(out)
     if args.download:
         prepare_download(out)
+    if os.environ.get("RS_UPDATE_TOKEN", "").strip():    # privates Repo: Token fuer Updates mitgeben
+        (out / "update_token.txt").write_text(
+            "# GitHub-Token fuer Updates (nur Leserecht auf das Repo). Achtung: wer das Programm hat, kann ihn lesen.\n"
+            + os.environ["RS_UPDATE_TOKEN"].strip() + "\n", encoding="utf-8")
+        print("HINWEIS: Update-Token (RS_UPDATE_TOKEN) ins Programm gelegt: update_token.txt", flush=True)
     print(f"Programmordner: {out}")
     if args.setup:                                  # Setup: EINE Datei (Programm + Daten), Modelle daneben
         step("Setup.exe erstellen" + (" (mit Benutzerdaten)" if args.daten else ""))

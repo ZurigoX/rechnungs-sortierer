@@ -136,7 +136,9 @@ def _ocr(page, clip, settings) -> str:
         pix = page.get_pixmap(clip=big, dpi=300, colorspace=pymupdf.csGRAY, alpha=False)
         img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
         langs = getattr(settings, "ocr_languages", "deu+eng") or "deu+eng"
-        text = pytesseract.image_to_string(img, lang=langs, config="--psm 6")
+        from app.pdf.ocr import _with_tessdata, tessdata_for
+        text = _with_tessdata(tessdata_for(settings, langs),
+                              lambda: pytesseract.image_to_string(img, lang=langs, config="--psm 6"))
         return " ".join(text.split())
     except Exception:
         return ""

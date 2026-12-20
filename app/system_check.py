@@ -37,6 +37,25 @@ def _exists(p) -> bool:
         return False
 
 
+def tesseract_langs(exe: str, folder: Path | None, timeout: int = 15) -> list[str] | None:
+    """Sprachen, die Tesseract mit diesem Sprachordner wirklich laden kann (--list-langs); None = unbekannt."""
+    import os
+    import subprocess
+    env = dict(os.environ)
+    if folder is not None:
+        env["TESSDATA_PREFIX"] = str(folder)
+    try:
+        res = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, errors="replace",
+                             timeout=timeout, env=env,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = (res.stdout + "\n" + res.stderr).splitlines()
+    if not any("List of available languages" in ln for ln in lines):
+        return None
+    return sorted({ln.strip() for ln in lines if ln.strip() and " " not in ln.strip() and ":" not in ln})
+
+
 def check(settings=None, profile=None, ping_ollama: bool = True) -> list[Item]:
     from app.llm import modelpack
     from app.settings import Settings
@@ -45,19 +64,25 @@ def check(settings=None, profile=None, ping_ollama: bool = True) -> list[Item]:
     # Texterkennung
     exe = st.tesseract_cmd
     if exe and _exists(exe):
-        found = set()
-        for d in (st.tessdata_dir, Path(exe).parent / "tessdata"):   # eigene Sprachdaten und die der Installation
-            try:
-                found |= {p.stem for p in d.glob("*.traineddata")}
-            except OSError:
-                pass
-        langs = sorted(found)
-        miss = [l for l in ("deu", "eng") if l not in langs]
+        # so pruefen, wie die Texterkennung wirklich arbeitet: EIN Sprachordner (nicht die Summe aller Ordner -
+        # frueher war die Pruefung gruen, die Erkennung aber scheiterte an fehlenden Sprachen im eigenen Ordner)
+        from app.pdf import ocr
+        need = [x for x in (st.ocr_languages or "deu+eng").split("+") if x]
+        folder = ocr.tessdata_for(st)
+        used = folder or ocr.install_tessdata(st)
+        langs = sorted(ocr._langs_in(used))
+        listed = tesseract_langs(exe, folder)
+        if listed is not None:                         # Tesseract selbst fragen (--list-langs)
+            langs = listed
+        miss = [l for l in need if l not in langs]
+        where = f"Sprachdaten aus {used}" if used else "Sprachdaten der Installation"
         out.append(Item("Texterkennung (Tesseract)", not miss, f"{exe}" + (
-            f" – Sprachdaten fehlen: {', '.join(miss)}" if miss else f" – Sprachen: {', '.join(langs[:6])}"),
-            "" if not miss else "tesseract"))
-        out.append(Item("Lage-Erkennung gedrehter Scans (osd)", "osd" in langs,
-                        "vorhanden" if "osd" in langs else "osd.traineddata fehlt – gedrehte Scans werden nicht "
+            f" – Sprachdaten fehlen: {', '.join(miss)} ({where})" if miss
+            else f" – Sprachen: {', '.join(langs[:6])} ({where})"), "" if not miss else "tesseract"))
+        osd_dir = ocr.tessdata_for(st, "osd") or ocr.install_tessdata(st)
+        has_osd = "osd" in ocr._langs_in(osd_dir) or "osd" in langs
+        out.append(Item("Lage-Erkennung gedrehter Scans (osd)", has_osd,
+                        "vorhanden" if has_osd else "osd.traineddata fehlt – gedrehte Scans werden nicht "
                         "aufgerichtet", warn_only=True))
     else:
         out.append(Item("Texterkennung (Tesseract)", False, "nicht gefunden – Scans werden nicht gelesen",

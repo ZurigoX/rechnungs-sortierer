@@ -1035,6 +1035,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="Benutzerdaten (Einstellungen, Gelerntes, Vorlagen, Protokolle) als ZIP sichern "
                          "(ohne Ziel: auf den Desktop)")
     ap.add_argument("--daten-import", metavar="PAKET.zip", help="Datenpaket von einem anderen Rechner einspielen")
+    ap.add_argument("--ersetzen", action="store_true",
+                    help="mit --daten-import: bisherige Benutzerdaten vorher ganz entfernen (nach Sicherung)")
+    ap.add_argument("--daten-zuruecksetzen", action="store_true",
+                    help="Benutzerdaten sichern (ZIP neben dem Datenordner) und leeren - Neubeginn mit Standardwerten")
     ap.add_argument("--app-export", nargs="?", const="", metavar="ZIEL.zip",
                     help="Ganze App als Installationspaket fuer einen anderen Rechner (mit Benutzerdaten; "
                          "ohne Ziel: auf den Desktop)")
@@ -1213,10 +1217,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FEHLER: {e}")
             return 2
         return 0
+    if args.daten_zuruecksetzen:
+        from app.datenpaket import reset_data
+        for m in reset_data():
+            print(m)
+        return 0
     if args.daten_import:
         from app.datenpaket import import_data
         try:
-            for m in import_data(Path(args.daten_import)):
+            for m in import_data(Path(args.daten_import), replace=args.ersetzen):
                 print(m)
         except (OSError, ValueError) as e:
             print(f"FEHLER: {e}")

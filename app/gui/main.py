@@ -543,6 +543,11 @@ class MainWindow(QMainWindow):
         self.act_reread.triggered.connect(lambda: self.reread_hidden())
         self.act_reread.setEnabled(False)
         tb.addAction(self.act_reread)
+        self.act_update_tb = QAction("⬆ Update", self)
+        self.act_update_tb.setToolTip("Eine neue Version ist auf GitHub – herunterladen und installieren")
+        self.act_update_tb.triggered.connect(lambda: self.check_update())
+        self.act_update_tb.setVisible(False)
+        tb.addAction(self.act_update_tb)
         self.chk_auto = QCheckBox("automatisch")
         self.chk_auto.setToolTip("Neue PDFs im Eingang selbst erkennen (Ordner wird überwacht)")
         self.chk_auto.setChecked(bool(self.session.settings.neue_automatisch))
@@ -625,6 +630,10 @@ class MainWindow(QMainWindow):
         m_help.addSeparator()
         self.act_syscheck = m_help.addAction("Systemprüfung (Texterkennung, Ollama, KI-Modelle, Ordner)…",
                                              lambda: self.system_check())
+        self.act_update = m_help.addAction("Nach Updates suchen…", lambda: self.check_update())
+        self.act_update.setToolTip("Neueste Version von GitHub holen und installieren (Benutzerdaten bleiben)")
+        m_help.addAction("Update-Zugang (GitHub-Token)…", lambda: self.set_update_token()).setToolTip(
+            "Für ein privates Repo: Token mit Leserecht eintragen (wird verschlüsselt gespeichert)")
         m_help.addSeparator()
         m_help.addAction("Fensteraufteilung zurücksetzen", self.reset_layout).setToolTip(
             "Liste, Vorschau und rechte Seite wieder in der Standard-Aufteilung")
@@ -2026,6 +2035,173 @@ class MainWindow(QMainWindow):
         self.say(f"Speicherort der Benutzerdaten: {folder} ({n} Dateien kopiert; gilt ab dem nächsten Start). "
                  f"Festgehalten in {pointer}.")
         return pointer
+
+    # ------------------------------------------------------------ Update von GitHub
+    def _update_fetch(self, done) -> QThread:
+        """Neuestes Release im Hintergrund holen; done(Release | UpdateError)."""
+        from app import updater
+        repo = self.session.settings.update_repo or updater.DEFAULT_REPO
+
+        class Fetch(QThread):
+            result = Signal(object)
+
+            def run(job):
+                try:
+                    job.result.emit(updater.latest(repo))
+                except updater.UpdateError as e:
+                    job.result.emit(e)
+                except Exception as e:                       # nie abstuerzen
+                    job.result.emit(updater.UpdateError(f"{type(e).__name__}: {e}"))
+        job = Fetch(self)
+        job.result.connect(done)
+        self._update_job = job
+        job.start()
+        return job
+
+    def set_update_token(self, value: str | None = None, test: bool = True) -> bool:
+        """Hilfe › Update-Zugang: GitHub-Token fuer ein privates Repo (leer = entfernen)."""
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+        from app import secret, updater
+        st = self.session.settings
+        if value is None:
+            src = updater.token_source(st)
+            value, ok = QInputDialog.getText(
+                self, "Update-Zugang (GitHub-Token)",
+                f"Token für github.com/{st.update_repo} (privates Repo).\n"
+                "Erstellen: GitHub › Settings › Developer settings › Fine-grained tokens › nur dieses Repo, "
+                "Recht «Contents: Read-only».\n"
+                + (f"Jetzt: Token vorhanden ({src}). " if src else "Jetzt: kein Token. ")
+                + "Leer lassen und OK = eingetragenen Token entfernen.",
+                QLineEdit.EchoMode.Password, "")
+            if not ok:
+                return False
+        value = (value or "").strip()
+        if value and test:
+            try:
+                rel = updater.latest(st.update_repo or updater.DEFAULT_REPO, tok=value)
+                self.say(f"Update-Zugang geprüft: neuestes Release {rel.tag}.")
+            except updater.UpdateError as e:
+                if QMessageBox.question(self, "Update-Zugang", f"{e}\n\nToken trotzdem speichern?") \
+                        != QMessageBox.StandardButton.Yes:
+                    return False
+        self._save_setting(update_token=secret.protect(value))
+        self._update_rel = None
+        self.say("Update-Zugang gespeichert (verschlüsselt)." if value else "Update-Zugang entfernt.")
+        return True
+
+    def auto_update_check(self) -> None:
+        """Beim Start: hoechstens einmal am Tag still nachsehen; bei neuer Version den Knopf ⬆ Update zeigen."""
+        import time
+        st = self.session.settings
+        today = time.strftime("%Y.%m.%d")
+        if not st.update_pruefen or st.update_letzte_pruefung == today:
+            return
+        self._save_setting(update_letzte_pruefung=today)
+        self._update_fetch(lambda r: self._update_found(r, quiet=True))
+
+    def _update_found(self, rel, quiet: bool) -> None:
+        from app import updater
+        self._update_rel = None
+        if isinstance(rel, Exception):
+            if not quiet:
+                self.warn("Nach Updates suchen", str(rel))
+            return
+        if not updater.is_newer(rel.tag, VERSION):
+            self.act_update_tb.setVisible(False)
+            if not quiet:
+                QMessageBox.information(self, "Nach Updates suchen",
+                                        f"Du hast die neueste Version ({VERSION}).\nNeuestes Release: {rel.tag}")
+            return
+        self._update_rel = rel
+        self.act_update_tb.setText(f"⬆ Update {rel.tag}")
+        self.act_update_tb.setVisible(True)
+        self.say(f"Neue Version auf GitHub: {rel.tag} – Knopf «⬆ Update» oder Hilfe › Nach Updates suchen.")
+        if not quiet:
+            self.offer_update(rel)
+
+    def check_update(self, wait: bool = False):
+        """Hilfe › Nach Updates suchen (und Knopf ⬆ Update)."""
+        rel = getattr(self, "_update_rel", None)
+        if rel is not None:
+            return self.offer_update(rel)
+        self.say("Suche nach Updates …")
+        job = self._update_fetch(lambda r: self._update_found(r, quiet=False))
+        if wait:
+            job.wait()
+            QApplication.processEvents()
+        return job
+
+    def offer_update(self, rel, confirm: bool = True, wait: bool = False):
+        """Neue Version anbieten: herunterladen (mit Fortschritt), dann App schliessen und Setup starten."""
+        from PySide6.QtWidgets import QProgressDialog
+        from app import updater
+        from app.settings import data_dir, is_frozen
+        notes = (rel.notes or "").strip()
+        if not is_frozen():
+            text = (f"Neue Version {rel.tag} (du hast {VERSION}).\n\nDas ist die Python-Version (Entwicklung): "
+                    "aktualisieren mit «git pull» bzw. einem neuen Paket. Release-Seite öffnen?")
+            if not confirm or QMessageBox.question(self, "Update", text) == QMessageBox.StandardButton.Yes:
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(rel.url))
+            return None
+        if confirm:
+            box = QMessageBox(QMessageBox.Icon.Question, "Update",
+                              f"Neue Version {rel.tag} (du hast {VERSION}).\n\nJetzt herunterladen "
+                              f"({rel.size / 1e6:.0f} MB) und installieren? Die App wird dafür geschlossen; "
+                              "Einstellungen, Profile und Gelerntes bleiben.",
+                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+            if notes:
+                box.setDetailedText(notes)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return None
+        dlg = QProgressDialog(f"{rel.tag} wird heruntergeladen …", "Abbrechen", 0, 1000, self)
+        dlg.setWindowTitle("Update")
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+
+        class Get(QThread):
+            step = Signal(int, int)
+            result = Signal(object)
+
+            def run(job):
+                try:
+                    job.result.emit(updater.download(rel, progress=lambda a, b: job.step.emit(a, b),
+                                                     cancelled=dlg.wasCanceled))
+                except updater.UpdateError as e:
+                    job.result.emit(e)
+                except Exception as e:
+                    job.result.emit(updater.UpdateError(f"{type(e).__name__}: {e}"))
+
+        def step(done: int, total: int) -> None:
+            if total:
+                dlg.setValue(int(done * 1000 / total))
+                dlg.setLabelText(f"{rel.tag}: {done / 1e6:.0f} von {total / 1e6:.0f} MB")
+
+        def finished(res) -> None:
+            dlg.close()
+            self._update_setup = res
+            if isinstance(res, Exception):
+                self.warn("Update", str(res))
+                return
+            self.say(f"Update heruntergeladen: {res}")
+            self.save_state()
+            if self.close():                              # fragt ggf. nach dem Ablegen; Abbrechen = kein Update
+                updater.start_installer(res, data_dir())
+                QApplication.quit()
+            else:
+                self.say(f"Update nicht gestartet (App bleibt offen). Setup liegt in {res}")
+
+        job = Get(self)
+        job.step.connect(step)
+        job.result.connect(finished)
+        self._update_get = job
+        job.start()
+        if wait:
+            job.wait()
+            QApplication.processEvents()
+        return job
 
     def _last_folder(self, kind: str) -> str:
         """Zuletzt gewaehlter Ordner ('installation' oder 'daten'), sofern es ihn noch gibt."""
@@ -4729,6 +4905,7 @@ def main(argv: list[str] | None = None) -> int:
     w.show()
     from PySide6.QtCore import QTimer
     QTimer.singleShot(1500, w._first_start_check)      # neuer Rechner: fehlt Tesseract/Ollama? -> Hinweis
+    QTimer.singleShot(4000, w.auto_update_check)       # einmal am Tag: neue Version auf GitHub?
     w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:
         w.autostart()

@@ -169,6 +169,33 @@ Download-Version veroeffentlichen > Run workflow* (mit Tag). Der Workflow (`.git
 testet, prueft die Voraussetzungen, baut `python packaging\bauen.py pyinstaller --download` und legt die Datei
 ins Release. Lokal dasselbe: `python packaging\bauen.py pyinstaller --download` -> `dist\Rechnungs-Sortierer-Setup.exe`.
 
+### Update aus der App (GitHub)
+*Hilfe > Nach Updates suchen…* fragt GitHub nach dem neuesten Release (`update_repo`, Standard
+`ZurigoX/rechnungs-sortierer`). Ist es neuer als die laufende Version, zeigt die App die Release-Notizen, laedt
+`Rechnungs-Sortierer-Setup.exe` mit Fortschritt herunter (prueft Groesse und - wenn GitHub sie nennt - die
+SHA-256-Pruefsumme), schliesst sich (fragt vorher wie immer nach dem Ablegen) und startet das Setup mit
+`/BENUTZERDATEN=behalten` und dem bisherigen Speicherort: Einstellungen, Profile und Gelerntes bleiben. Beim Start
+sucht die App hoechstens einmal am Tag still nach Updates (`update_pruefen`); gibt es eines, erscheint oben der Knopf
+**⬆ Update vX.Y.Z**. Voraussetzung: das Release enthaelt die Datei (Workflow *Download-Version veroeffentlichen*).
+
+**Privates Repo - mit Token:** Auf GitHub *Settings > Developer settings > Personal access tokens > Fine-grained
+tokens > Generate new token*: *Repository access: Only select repositories* = dieses Repo, *Permissions >
+Repository permissions > Contents: Read-only* (Metadata kommt von selbst), Ablaufdatum waehlen. Den Token
+(`github_pat_…`) gibt die App so mit:
+- **je Rechner in der App:** *Hilfe > Update-Zugang (GitHub-Token)…* - wird geprueft und unter Windows mit DPAPI
+  verschluesselt in `settings.json` gespeichert (`update_token`; nur dieser Windows-Benutzer kann ihn lesen; leer
+  lassen = entfernen);
+- **oder beim Bauen fuer alle:** Secret `RS_UPDATE_TOKEN` im Repo anlegen (*Settings > Secrets and variables >
+  Actions*) bzw. lokal `$env:RS_UPDATE_TOKEN = "github_pat_…"` vor `bauen.py`: der Token liegt dann als
+  `update_token.txt` im Programmordner. **Achtung:** wer das Programm hat, kann diesen Token lesen und damit das
+  Repo (Code und Releases) lesen - nur mit Leserecht und nur fuer dieses Repo anlegen, bei Bedarf auf GitHub
+  widerrufen;
+- oder Umgebungsvariable `RS_GITHUB_TOKEN`.
+Mit Token laedt die App die Datei ueber die GitHub-API; der Weiterleitung zum Download-Speicher folgt sie ohne
+Token. Meldungen: «lehnt den Token ab» = falsch/abgelaufen, «darf das nicht» = Recht *Contents: Read-only* fehlt,
+«keinen Zugriff auf dieses Repo» = Token fuer ein anderes Repo. In der Python-Version bietet die App nur
+die Release-Seite an (Update dort mit `git pull`).
+
 ### Testen
 Vor dem Weitergeben, in dieser Reihenfolge:
 1. **Tests:** `python -m pytest -q` (alle gruen; laufen auch ohne Bildschirm mit `QT_QPA_PLATFORM=offscreen`).
@@ -209,6 +236,7 @@ Vor dem Weitergeben, in dieser Reihenfolge:
 | `Installieren.bat`: «Ausfuehrung von Skripts ist deaktiviert» | Execution Policy | `Installieren.bat` (nicht die .ps1) starten - sie ruft PowerShell mit `-ExecutionPolicy Bypass` auf |
 | Neuer Rechner: KI-Modelle fehlen in der App | Ollama nicht installiert oder laeuft nicht | *Hilfe > Systempruefung*: Ollama installieren/starten; `ollama list` |
 | Neuer Rechner: Ordner fehlen (Eingang, Ablage, N:\) | Laufwerk nicht verbunden, andere Pfade | Laufwerk verbinden oder *Datei > Profile verwalten*; die App stuerzt nicht ab, sie meldet den Ordner |
+| Scans: «Failed loading language 'deu'» / «Error opening data file …tessdata"/deu.traineddata», obwohl die Systempruefung gruen war (bis 1.0.1) | eigener Ordner `tessdata` im Datenordner hatte nur einen Teil der Sprachen (z. B. aus einem Datenpaket); unter Windows zudem Anfuehrungszeichen im Pfad | ab 1.0.2 behoben: die App nimmt den Ordner, in dem alle Sprachen liegen, und uebergibt ihn ohne Anfuehrungszeichen; *Hilfe > Systempruefung* prueft genau diesen Ordner (`tesseract --list-langs`) |
 | Setup bricht ab / unklar warum | - | Setup mit `/LOG="%TEMP%\rs-setup.log"` starten, Protokoll lesen |
 
 ### Systempruefung (Zielrechner)
@@ -243,6 +271,11 @@ Standard: `%APPDATA%\rechnungs-sortierer`. *Hilfe > Über* zeigt den Pfad. Reihe
 `Setup.exe /VERYSILENT /DATENORDNER="D:\Daten\Rechnungs-Sortierer"`), `Installieren.bat` fragt danach. Der Ort steht
 in `datenordner.txt` im Programmordner (eine Zeile, `%VARIABLEN%` erlaubt; `#` = Kommentar). Ist der neue Ort leer
 und liegen am Standard-Ort Daten, kopiert die App sie beim ersten Start hinueber (der alte Ordner bleibt).
+**Vorhandene Benutzerdaten** am gewaehlten Ort: Das Setup fragt (eigene Seite) *Benutzerdaten behalten* (Standard,
+nur Programm installieren/aktualisieren) oder *Alles ueberschreiben* - mit den Daten aus dem Setup (`_mit-Daten`)
+bzw. ohne mitgelieferte Daten mit leeren Standard-Einstellungen; die bisherigen Daten werden vorher als
+`rechnungs-sortierer-sicherung_*.zip` neben dem Datenordner gesichert (still: `/BENUTZERDATEN=ueberschreiben`).
+`Installieren.bat` fragt ebenso. Kommandozeile: `--daten-import PAKET.zip --ersetzen`, `--daten-zuruecksetzen`.
 Spaeter aendern: *Datei > Speicherort der Benutzerdaten…* bzw. `--datenordner ORDNER` (kopiert die Daten, gilt ab
 dem naechsten Start; `--datenordner standard` = zurueck, `--datenordner` ohne Ordner zeigt ihn an).
 
@@ -291,6 +324,8 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `kopie_verlauf` | | letzte 20 Ordner fuer *Zweiter Ort* |
 | `bau_setup`, `ordner_installation`, `ordner_daten` | an | *Programm bauen* mit Setup; zuletzt gewaehlte Ordner |
 | `debug_protokoll`, `systempruefung_version` | aus | Debug-Protokoll; Systempruefung fuer diese Version schon gezeigt |
+| `update_repo`, `update_pruefen`, `update_letzte_pruefung` | `ZurigoX/rechnungs-sortierer`, an, leer | Update aus der App: GitHub-Repo; beim Start einmal am Tag suchen; Datum der letzten Suche |
+| `update_token` | leer | GitHub-Token fuer ein privates Repo (Windows: DPAPI-verschluesselt; *Hilfe > Update-Zugang*) |
 | `beitrag_id`, `gemeinsam_ordner` | (automatisch) | Gelerntes teilen: eigene Beitrags-ID; zuletzt gewaehlter gemeinsamer Ordner |
 
 ## Oberflaeche

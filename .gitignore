@@ -34,3 +34,4 @@ rechnungs-sortierer-daten*.zip
 
 # gewaehlter Speicherort der Benutzerdaten (je Rechner)
 datenordner.txt
+update_token.txt

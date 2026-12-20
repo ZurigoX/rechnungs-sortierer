@@ -5,6 +5,7 @@
 ; KI-Modelle: rechnungs-sortierer-modelle_*.zip daneben (zu gross fuer eine EXE) - oder mit /DModelList=...
 ; eine Liste: am Schluss bietet das Setup an, sie aus dem Internet zu laden (ollama pull).
 ; Speicherort der Benutzerdaten: eigene Seite im Setup (still: /DATENORDNER=Pfad) -> {app}\datenordner.txt
+; Liegen dort schon Daten: behalten (Standard) oder alles ueberschreiben (still: /BENUTZERDATEN=ueberschreiben).
 
 #ifndef SourceDir
   #define SourceDir "..\dist\Rechnungs-Sortierer"
@@ -62,8 +63,11 @@ Name: "{group}\Rechnungs-Sortierer deinstallieren"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Rechnungs-Sortierer"; Filename: "{app}\Rechnungs-Sortierer.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:DataZip}"""; \
-  StatusMsg: "Benutzerdaten übernehmen ..."; Flags: runhidden waituntilterminated; Check: HasDataZip
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-zuruecksetzen"; \
+  StatusMsg: "Bisherige Benutzerdaten sichern und zurücksetzen ..."; Flags: runhidden waituntilterminated; \
+  Check: ResetData
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:DataZip}""{code:ImportMode}"; \
+  StatusMsg: "Benutzerdaten übernehmen ..."; Flags: runhidden waituntilterminated; Check: ImportData
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code:ModelZip}"""; \
   StatusMsg: "KI-Modelle einspielen (kann einige Minuten dauern) ..."; Flags: runhidden waituntilterminated; \
   Check: HasModelZip
@@ -87,6 +91,7 @@ Type: files; Name: "{app}\datenordner.txt"
 [Code]
 var
   DataDirPage: TInputDirWizardPage;
+  KeepPage: TInputOptionWizardPage;
 
 procedure InitializeWizard;
 var
@@ -103,6 +108,36 @@ begin
   DataDirPage.Add('Ordner:');
   Standard := GetPreviousData('Benutzerdaten', ExpandConstant('{userappdata}\rechnungs-sortierer'));
   DataDirPage.Values[0] := ExpandConstant('{param:DATENORDNER|' + Standard + '}');
+
+  // nur wenn am gewaehlten Ort schon Benutzerdaten liegen: behalten oder alles ueberschreiben?
+  KeepPage := CreateInputOptionPage(DataDirPage.ID,
+    'Vorhandene Benutzerdaten',
+    'Am gewählten Speicherort liegen schon Einstellungen, Profile und Gelerntes.',
+    'Was soll damit geschehen? Beim Überschreiben werden die bisherigen Daten vorher als ZIP neben dem ' +
+    'Datenordner gesichert.',
+    True, False);
+  KeepPage.Add('Benutzerdaten behalten – nur das Programm installieren bzw. aktualisieren (empfohlen)');
+  KeepPage.Add('Alles überschreiben – mit den Benutzerdaten aus diesem Setup bzw. mit leeren Standard-' +
+    'Einstellungen neu beginnen');
+  if CompareText(ExpandConstant('{param:BENUTZERDATEN|behalten}'), 'ueberschreiben') = 0 then
+    KeepPage.SelectedValueIndex := 1
+  else
+    KeepPage.SelectedValueIndex := 0;
+end;
+
+function ExistingData(): Boolean;
+begin
+  Result := FileExists(AddBackslash(DataDirPage.Values[0]) + 'settings.json');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = KeepPage.ID) and not ExistingData();
+end;
+
+function OverwriteData(): Boolean;
+begin
+  Result := ExistingData() and (KeepPage.SelectedValueIndex = 1);
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
@@ -150,6 +185,25 @@ function HasDataZip(): Boolean;
 begin
   DataZipPath := FindDataZip();
   Result := DataZipPath <> '';
+end;
+
+function ImportData(): Boolean;
+begin
+  // mitgelieferte Daten: in einen leeren Ordner immer, in vorhandene nur bei 'alles ueberschreiben'
+  Result := HasDataZip() and ((not ExistingData()) or OverwriteData());
+end;
+
+function ResetData(): Boolean;
+begin
+  Result := (not HasDataZip()) and OverwriteData();
+end;
+
+function ImportMode(Param: String): String;
+begin
+  if OverwriteData() then
+    Result := ' --ersetzen'
+  else
+    Result := '';
 end;
 
 function DataZip(Param: String): String;

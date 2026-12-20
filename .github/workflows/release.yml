@@ -43,6 +43,9 @@ jobs:
       - name: Voraussetzungen pruefen
         run: python packaging/bauen.py pruefen
       - name: Download-Version bauen
+        env:
+          # privates Repo: Token mit Leserecht als Secret RS_UPDATE_TOKEN anlegen -> die App kann Updates holen
+          RS_UPDATE_TOKEN: ${{ secrets.RS_UPDATE_TOKEN }}
         run: python packaging/bauen.py pyinstaller --download
       - uses: actions/upload-artifact@v4
         with:

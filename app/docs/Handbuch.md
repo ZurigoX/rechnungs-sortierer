@@ -244,6 +244,11 @@ eingerichtet; als KI-Modell für Text und Bild ist **qwen3.5:4b** eingestellt. D
 aus dem Internet (Haken *KI-Modelle aus dem Internet laden*; vorher Ollama installieren lassen). Danach unter
 *Datei › Profile verwalten* den Empfänger-Namen und die Ordner anpassen.
 
+**Neu installieren über eine bestehende Installation:** Liegen am gewählten Speicherort schon Benutzerdaten,
+fragt das Setup (und `Installieren.bat`): *Benutzerdaten behalten* (empfohlen – nur das Programm wird erneuert)
+oder *Alles überschreiben* (mit den Daten aus dem Setup bzw. leeren Standard-Einstellungen). Beim Überschreiben
+wird vorher eine Sicherung `rechnungs-sortierer-sicherung_….zip` neben dem Datenordner angelegt.
+
 Meldet Windows «Der Computer wurde durch Windows geschützt»: *Weitere Informationen › Trotzdem ausführen*.
 
 Installiert wird nach `%LOCALAPPDATA%\Programs\Rechnungs-Sortierer`, die Daten liegen in
@@ -359,6 +364,18 @@ Auf dem neuen Rechner nach der Installation: *Hilfe › Systemprüfung* und die 
 kontrollieren (Laufwerksbuchstaben können anders sein).
 
 ## 24. Neue Version installieren
+**Am einfachsten:** *Hilfe › Nach Updates suchen…* oder – wenn die App beim Start eine neue Version gefunden hat –
+der Knopf **⬆ Update** oben. Die App zeigt, was neu ist, lädt das Setup von GitHub herunter, schliesst sich und
+startet es; Einstellungen, Profile und Gelerntes bleiben (Setup mit «Benutzerdaten behalten»). Das Setup bietet am
+Schluss evtl. an, ein KI-Modell zu laden – den Haken weglassen, wenn die Modelle schon da sind.
+
+**Privates Repo:** Ohne Zugang meldet die App «Kein veröffentlichtes Release». Dann auf GitHub einen Token anlegen
+(*Settings › Developer settings › Personal access tokens › Fine-grained tokens › Generate new token*: nur dieses
+Repo, *Contents: Read-only*) und in der App unter **Hilfe › Update-Zugang (GitHub-Token)…** eintragen – die App
+prüft ihn und speichert ihn verschlüsselt. Alternativ beim Bauen für alle mitgeben (Secret `RS_UPDATE_TOKEN`,
+siehe README); dann kann jeder mit dem Programm den Token lesen – nur Leserecht vergeben.
+
+Von Hand:
 Neue Setup.exe einfach über die bestehende Installation ausführen (bzw. das neue Paket mit `Installieren.bat`).
 Die Daten in `%APPDATA%\rechnungs-sortierer` bleiben erhalten; neue Standardwerte der Listen werden ergänzt,
 eigene Änderungen bleiben. Vorher zur Sicherheit *Nur Benutzerdaten exportieren*. Die Version steht im
@@ -428,7 +445,9 @@ ersten Mal einen C-Compiler selbst (braucht Internet).
 | fehlende Programme, Ordner, Modelle | *Hilfe › Systemprüfung* |
 
 **Häufige Probleme**
-- *Scans werden nicht gelesen* – Tesseract fehlt: Systemprüfung › Installieren.
+- *Scans werden nicht gelesen* – Tesseract fehlt: Systemprüfung › Installieren. Meldet das Protokoll «Failed
+  loading language 'deu'», fehlen die deutschen Sprachdaten im Ordner, den die Texterkennung benutzt – die
+  Systemprüfung zeigt diesen Ordner an (ab Version 1.0.2).
 - *KI-Modelle fehlen* – Ollama läuft nicht oder ist nicht installiert: Systemprüfung; `ollama list`.
 - *KI bricht mit «Zeitlimit überschritten» ab* – *KI › Zeitlimit pro Anfrage* erhöhen.
 - *Ordner nicht erreichbar* – Laufwerk verbinden oder Pfade in *Profile verwalten* korrigieren.

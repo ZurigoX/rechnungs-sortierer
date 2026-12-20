@@ -35,6 +35,16 @@ function Waehle-Datenordner {
     return $a.Trim().Trim('"')
 }
 
+function Frage-Benutzerdaten($dir) {
+    # liegen am Speicherort schon Daten: behalten (Standard) oder alles ueberschreiben?
+    if (-not (Test-Path (Join-Path $dir "settings.json"))) { return "leer" }
+    if ($OhneFragen) { return "behalten" }
+    Write-Host "    Am Speicherort liegen schon Benutzerdaten: $dir"
+    $a = Read-Host "    [B]ehalten (nur Programm installieren/aktualisieren) oder alles [U]eberschreiben (vorher gesichert)? [B/u]"
+    if ($a -and $a.Trim().ToLower().StartsWith("u")) { return "ueberschreiben" }
+    return "behalten"
+}
+
 function Schreibe-Datenordner($dir) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $zeilen = @("# Speicherort der Benutzerdaten (Rechnungs-Sortierer, bei der Installation gewaehlt)", $dir)
@@ -62,14 +72,22 @@ try {
     Schreibe-Datenordner $DataDir
 
     Schritt "Benutzerdaten"
+    $wahl = Frage-Benutzerdaten $DataDir
     $paket = Get-ChildItem -Path $PaketDir -Filter "rechnungs-sortierer-daten*.zip" -ErrorAction SilentlyContinue |
              Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($paket) {
+    if ($wahl -eq "behalten") {
+        Info "Vorhandene Benutzerdaten bleiben unveraendert."
+    } elseif ($paket -and $wahl -eq "ueberschreiben") {
+        Info "Datenpaket: $($paket.Name) - ersetzt die bisherigen Daten (Sicherung neben dem Datenordner)"
+        Cli --daten-import $paket.FullName --ersetzen | Out-Host
+    } elseif ($paket) {
         Info "Datenpaket: $($paket.Name)"
         $a = if ($OhneFragen) { "j" } else { Read-Host "    Daten uebernehmen? [J/n]" }
         if ([string]::IsNullOrWhiteSpace($a) -or $a.Trim().ToLower().StartsWith("j")) {
             Cli --daten-import $paket.FullName | Out-Host
         }
+    } elseif ($wahl -eq "ueberschreiben") {
+        Cli --daten-zuruecksetzen | Out-Host
     } else {
         Info "Kein Datenpaket gefunden - es wird leer gestartet."
     }
