@@ -478,7 +478,7 @@ Desktop). Auch *Datei > Programm bauen* fragt, wohin Paket und Setup kopiert wer
 Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
-### Protokolle klein halten (ab 1.2.2-rc2)
+### Protokolle klein halten (ab 1.2.2)
 | Datei | Grenze |
 |---|---|
 | `debug.log` | bei `protokoll_max_mb` (5 MB) gewechselt, `protokoll_anzahl` (3) alte bleiben (`debug.log.1` …) |
@@ -716,7 +716,7 @@ unveraendert, abgelegt wird aufrecht; Strg+Z nimmt es zurueck. Nur PDF-Seiten (n
   *Zielordner aller Dokumente oeffnen* (je Ordner einmal; ab 9 Ordnern mit Rueckfrage).
 
 ## Orte aendern (✎ je Zielzeile)
-Unter *Ablage* rechts steht jede Zielzeile mit 📂 (Ordner oeffnen) und ✎ (Ort aendern, ab 1.2.2-rc2):
+Unter *Ablage* rechts steht jede Zielzeile mit 📂 (Ordner oeffnen) und ✎ (Ort aendern, ab 1.2.2):
 
 | Zeile | ✎ bietet | gelernt? |
 |---|---|---|
@@ -734,7 +734,7 @@ erhalten (gespeicherte Liste).
 ## Zweiter Ort (Kopie)
 Zweiter Ort (✎ in der Zeile *Zweiter Ort*, siehe oben): beim Ablegen kommt zusaetzlich eine Kopie in diesen
 Ordner - unabhaengig vom Haken *Steuerunterlage* (beides zusammen geht: Ablage + Steuerordner + zweiter Ort).
-Bis 1.2.2-rc1 war das ein Auswahlfeld in der Maske. Die Kopie ist die gestempelte
+Bis 1.2.1 war das ein Auswahlfeld in der Maske. Die Kopie ist die gestempelte
 Datei; ein spaeterer Bezahlt-Stempel (Rechtsklick) stempelt sie mit. *Rueckgaengig* nach dem Ablegen
 loescht auch die Kopie (wie die Steuerkopie; nicht, wenn sie seither veraendert wurde).
 
