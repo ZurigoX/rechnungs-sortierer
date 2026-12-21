@@ -478,7 +478,7 @@ Desktop). Auch *Datei > Programm bauen* fragt, wohin Paket und Setup kopiert wer
 Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
 
-### Protokolle klein halten (ab 1.2.2)
+### Protokolle klein halten (ab 1.2.3)
 | Datei | Grenze |
 |---|---|
 | `debug.log` | bei `protokoll_max_mb` (5 MB) gewechselt, `protokoll_anzahl` (3) alte bleiben (`debug.log.1` …) |
@@ -716,7 +716,7 @@ unveraendert, abgelegt wird aufrecht; Strg+Z nimmt es zurueck. Nur PDF-Seiten (n
   *Zielordner aller Dokumente oeffnen* (je Ordner einmal; ab 9 Ordnern mit Rueckfrage).
 
 ## Orte aendern (✎ je Zielzeile)
-Unter *Ablage* rechts steht jede Zielzeile mit 📂 (Ordner oeffnen) und ✎ (Ort aendern, ab 1.2.2):
+Unter *Ablage* rechts steht jede Zielzeile mit 📂 (Ordner oeffnen) und ✎ (Ort aendern, ab 1.2.3):
 
 | Zeile | ✎ bietet | gelernt? |
 |---|---|---|
@@ -1002,7 +1002,7 @@ kurz/lang); leer = allgemeine Vorlage. {Leistung} = genaue Leistung (z. B. Inter
 - Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner`):
   "auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant in
   `lieferanten.json` ueberschreibbar, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
-- **Ablageort von Hand (ab 1.2.2):** ✎ hinter der Ablage-Zeile rechts (siehe *Orte aendern*): Ordner waehlen,
+- **Ablageort von Hand (ab 1.2.3; als Knopf ab 1.2.2):** ✎ hinter der Ablage-Zeile rechts (siehe *Orte aendern*): Ordner waehlen,
   in den das Dokument kommt - *nur fuer dieses Dokument* (wird nicht gelernt, gilt vor dem gelernten Ort) oder
   *merken fuer Lieferant/Typ*. Gelernt wird er je **Lieferant und Typ** (`lieferanten.json`, Schluessel `ablage`,
   z. B. `{"Koller Liegenschaften AG": {"ablage": {"Kontoauszug": "Koller Liegenschaften AG\\Bank"}}}`) und gilt
