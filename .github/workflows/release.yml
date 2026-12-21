@@ -1,5 +1,6 @@
 # Download-Version veroeffentlichen: GitHub > Releases > "Rechnungs-Sortierer-Setup.exe".
-# Start: einen Tag v* pushen (z. B. git tag v1.0.0 && git push origin v1.0.0)
+# Start: einen Tag v* pushen (z. B. git tag v1.0.0 && git push origin v1.0.0);
+#        Release Candidate: Tag mit -rc, z. B. v1.2.2-rc1 (wird als Pre-release veroeffentlicht)
 #        oder GitHub > Actions > "Download-Version veroeffentlichen" > "Run workflow" (mit Tag-Name).
 # Inhalt: Programm (PyInstaller) mit Texterkennung, nur Profil "Standard", KI-Modell qwen3.5:4b fuer Text und
 # Bild (wird beim Setup aus dem Internet geladen - GitHub erlaubt keine Dateien ueber 2 GB), gemeinsames
@@ -59,7 +60,12 @@ jobs:
           tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
           name: Rechnungs-Sortierer ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
           files: dist/Rechnungs-Sortierer-Setup.exe
+          # Tag mit -rc (z. B. v1.2.2-rc1) = Release Candidate: auf GitHub 'Pre-release', nicht 'Latest';
+          # die App bietet ihn nur im Update-Kanal "Release Candidate" an (Hilfe > Update-Kanal)
+          prerelease: ${{ contains(inputs.tag != '' && inputs.tag || github.ref_name, '-rc') }}
+          make_latest: ${{ !contains(inputs.tag != '' && inputs.tag || github.ref_name, '-rc') }}
           body: |
+            ${{ contains(inputs.tag != '' && inputs.tag || github.ref_name, '-rc') && '**Release Candidate** (Vorabversion zum Testen) – in der App nur sichtbar mit *Hilfe › Update-Kanal › Release Candidate*.' || '' }}
             **Installieren:** `Rechnungs-Sortierer-Setup.exe` herunterladen und starten (keine Administratorrechte nötig).
             Am Schluss bietet das Setup an: Ollama (KI) installieren, Tesseract installieren (falls nötig) und das
             KI-Modell **qwen3.5:4b** (ca. 3.4 GB) laden – es ist als Text- und Bildmodell eingestellt.

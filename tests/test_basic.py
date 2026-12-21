@@ -8308,7 +8308,7 @@ def test_gui_update_button_download_and_start_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
     rel = updater.Release(tag="v9.9.9", version=(9, 9, 9), name="v9.9.9", notes="Neu", url="https://x.invalid",
                           asset_url="https://x.invalid/s.exe", size=10, digest="")
-    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None: rel)
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None, channel="release": rel)
     setup = tmp_path / "Rechnungs-Sortierer-Setup_v9.9.9.exe"
     setup.write_bytes(b"MZ")
     monkeypatch.setattr(updater, "download", lambda r, folder=None, progress=None, cancelled=None: setup)
@@ -8341,7 +8341,7 @@ def test_gui_update_button_download_and_start_setup(tmp_path, monkeypatch):
     monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl", lambda url: opened.append(url.toString()))
     assert w.offer_update(rel) is None and opened == ["https://x.invalid"]
     # aktuell / Fehler
-    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None: (_ for _ in ()).throw(
+    monkeypatch.setattr(updater, "latest", lambda repo, timeout=15, opener=None, channel="release": (_ for _ in ()).throw(
         updater.UpdateError("Keine Verbindung zu GitHub")))
     warned = []
     monkeypatch.setattr(w, "warn", lambda t, m: warned.append(m))
@@ -8787,4 +8787,51 @@ def test_gui_place_button_and_hw_info_for_google(tmp_path, monkeypatch):
     assert opened and opened[0].startswith("https://www.google.com/search?udm=50&q=")
     dlg.copy("x")
     dlg.close()
+    w.close()
+
+
+def test_update_channel_release_or_release_candidate(tmp_path, monkeypatch):
+    """Update-Kanal: 'release' nur stabile Versionen (GitHub latest), 'rc' auch Release Candidates."""
+    import json
+    from app import updater
+    assert updater.version_key("1.2.2-rc1") < updater.version_key("v1.2.2-rc2") < updater.version_key("v1.2.2") \
+        < updater.version_key("1.2.3-rc1")
+    assert updater.is_newer("v1.2.2", "1.2.2-rc1 (2026-12-21)") and not updater.is_newer("v1.2.2-rc1", "1.2.2")
+    assert updater.is_newer("v1.2.2-rc1", "1.2.1 (2026-12-21)") and updater.is_rc("v1.2.2-RC1")
+    assert not updater.is_rc("v1.2.2")
+
+    def rel(tag, pre, asset=True, draft=False):
+        return {"tag_name": tag, "prerelease": pre, "draft": draft, "html_url": "u", "body": "",
+                "assets": [{"name": updater.ASSET, "size": 3, "browser_download_url": "d"}] if asset else []}
+    data = [rel("v1.2.1", False), rel("v1.2.2-rc1", True), rel("v1.2.3-rc1", True, asset=False),
+            rel("v1.3.0-rc1", True, draft=True)]
+    seen = []
+
+    def opener(req, timeout=0):
+        seen.append(req.full_url)
+        return _FakeResp(json.dumps(data if "releases?" in req.full_url else data[0]).encode())
+    r = updater.latest("ZurigoX/rechnungs-sortierer", opener=opener, tok="", channel="rc")
+    assert seen[-1].endswith("/releases?per_page=30") and r.tag == "v1.2.2-rc1" and r.prerelease
+    r = updater.latest("ZurigoX/rechnungs-sortierer", opener=opener, tok="")
+    assert seen[-1].endswith("/releases/latest") and r.tag == "v1.2.1" and not r.prerelease
+    data.append(rel("v1.2.2", False))                                     # endgueltige schlaegt ihren RC
+    assert updater.latest("x/y", opener=opener, tok="", channel="rc").tag == "v1.2.2"
+    # Menue
+    app = _qt()
+    from app.gui.main import MainWindow
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    w = MainWindow(use_ocr=False)
+    assert any("Update-Kanal" in p for p in _menu_paths(w))
+    assert w.update_channel_actions["release"].isChecked()
+    w.set_update_channel("rc")
+    assert Settings.load().update_kanal == "rc" and w.update_channel_actions["rc"].isChecked()
+    got = []
+    monkeypatch.setattr(updater, "latest", lambda repo, **k: got.append(k.get("channel")) or updater.Release(
+        "v9.0.0-rc1", (9, 0, 0), "n", "", "u", "d", 1, prerelease=True))
+    monkeypatch.setattr(w, "offer_update", lambda r: None)
+    w.check_update(wait=True)
+    assert got == ["rc"] and "(RC)" in w.act_update_tb.text()
+    w.set_update_channel("release")
+    assert Settings.load().update_kanal == "release"
     w.close()

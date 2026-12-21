@@ -632,6 +632,20 @@ class MainWindow(QMainWindow):
                                              lambda: self.system_check())
         self.act_update = m_help.addAction("Nach Updates suchen…", lambda: self.check_update())
         self.act_update.setToolTip("Neueste Version von GitHub holen und installieren (Benutzerdaten bleiben)")
+        m_chan = m_help.addMenu("Update-Kanal")
+        from PySide6.QtGui import QActionGroup
+        grp = QActionGroup(m_chan)
+        self.update_channel_actions = {}
+        from app.updater import CHANNELS
+        for key, label in CHANNELS.items():
+            a = m_chan.addAction(label, lambda k=key: self.set_update_channel(k))
+            a.setCheckable(True)
+            a.setChecked((getattr(self.session.settings, "update_kanal", "release") or "release") == key)
+            grp.addAction(a)
+            self.update_channel_actions[key] = a
+        m_chan.setToolTipsVisible(True)
+        self.update_channel_actions["rc"].setToolTip(
+            "Auch Vorabversionen (z. B. v1.2.2-rc1) anbieten – zum Testen neuer Funktionen vor dem Release")
         m_help.addAction("Update-Zugang (GitHub-Token)…", lambda: self.set_update_token()).setToolTip(
             "Für ein privates Repo: Token mit Leserecht eintragen (wird verschlüsselt gespeichert)")
         m_help.addSeparator()
@@ -2107,13 +2121,14 @@ class MainWindow(QMainWindow):
         """Neuestes Release im Hintergrund holen; done(Release | UpdateError)."""
         from app import updater
         repo = self.session.settings.update_repo or updater.DEFAULT_REPO
+        channel = getattr(self.session.settings, "update_kanal", "release") or "release"
 
         class Fetch(QThread):
             result = Signal(object)
 
             def run(job):
                 try:
-                    job.result.emit(updater.latest(repo))
+                    job.result.emit(updater.latest(repo, channel=channel))
                 except updater.UpdateError as e:
                     job.result.emit(e)
                 except Exception as e:                       # nie abstuerzen
@@ -2123,6 +2138,21 @@ class MainWindow(QMainWindow):
         self._update_job = job
         job.start()
         return job
+
+    def set_update_channel(self, channel: str) -> str:
+        """Hilfe › Update-Kanal: 'release' (nur stabile Versionen) oder 'rc' (auch Release Candidates)."""
+        from app.updater import CHANNELS
+        if channel not in CHANNELS:
+            raise ValueError(channel)
+        self._save_setting(update_kanal=channel)
+        for k, a in getattr(self, "update_channel_actions", {}).items():
+            a.setChecked(k == channel)
+        self._update_rel = None
+        self.act_update_tb.setVisible(False)
+        self.say(f"Update-Kanal: {CHANNELS[channel]}"
+                 + (" – Rückweg auf eine ältere stabile Version: deren Setup von GitHub von Hand installieren."
+                    if channel == "release" and "rc" in VERSION.lower() else ""))
+        return channel
 
     def set_update_token(self, value: str | None = None, test: bool = True) -> bool:
         """Hilfe › Update-Zugang: GitHub-Token fuer ein privates Repo (leer = entfernen)."""
@@ -2179,7 +2209,7 @@ class MainWindow(QMainWindow):
                                         f"Du hast die neueste Version ({VERSION}).\nNeuestes Release: {rel.tag}")
             return
         self._update_rel = rel
-        self.act_update_tb.setText(f"⬆ Update {rel.tag}")
+        self.act_update_tb.setText(f"⬆ Update {rel.tag}" + (" (RC)" if rel.prerelease else ""))
         self.act_update_tb.setVisible(True)
         self.say(f"Neue Version auf GitHub: {rel.tag} – Knopf «⬆ Update» oder Hilfe › Nach Updates suchen.")
         if not quiet:
@@ -2213,7 +2243,9 @@ class MainWindow(QMainWindow):
             return None
         if confirm:
             box = QMessageBox(QMessageBox.Icon.Question, "Update",
-                              f"Neue Version {rel.tag} (du hast {VERSION}).\n\nJetzt herunterladen "
+                              f"Neue Version {rel.tag} (du hast {VERSION})."
+                              + ("\nDas ist ein Release Candidate (Vorabversion zum Testen)." if rel.prerelease
+                                 else "") + "\n\nJetzt herunterladen "
                               f"({rel.size / 1e6:.0f} MB) und installieren? Die App wird dafür geschlossen; "
                               "Einstellungen, Profile und Gelerntes bleiben.",
                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)

@@ -40,6 +40,13 @@ def version() -> str:
     return __version__.split()[0]
 
 
+def numeric_version() -> str:
+    """Fuer die Windows-Dateiversion nur Zahlen: '1.2.2-rc1' -> '1.2.2'."""
+    import re
+    m = re.match(r"\d+(?:\.\d+){0,3}", version())
+    return m.group(0) if m else "0.0.0"
+
+
 def run(cmd: list[str]) -> None:
     """Fuehrt einen Schritt aus und reicht seine Ausgabe weiter. Schlaegt er fehl, steht am Schluss die
     eigentliche Fehlermeldung des Werkzeugs (z. B. ISCC: Zeile und Grund) statt eines Python-Tracebacks."""
@@ -182,8 +189,8 @@ def build_nuitka() -> Path:
            "--include-data-files=README.md=README.md",
            "--nofollow-import-to=pytest,tkinter,IPython,matplotlib,numpy,pandas,scipy,pymupdf.layout",
            f"--output-dir={BUILD / 'nuitka'}", "--output-filename=Rechnungs-Sortierer" + EXE,
-           "--company-name=privat", "--product-name=Rechnungs-Sortierer", f"--file-version={version()}",
-           f"--product-version={version()}"]
+           "--company-name=privat", "--product-name=Rechnungs-Sortierer", f"--file-version={numeric_version()}",
+           f"--product-version={numeric_version()}"]
     if os.name == "nt":
         cmd.append("--windows-console-mode=attach")        # Fenster ohne Konsole; 'cli' im Terminal mit Ausgabe
         if icon.exists():
@@ -305,7 +312,8 @@ def make_setup(out: Path, variant: str, with_data: bool = False, pull: list[str]
         extra += [f"/DModelList={write_list(pull, work / 'ki-modelle.txt')}", f"/DModelNames={', '.join(pull)}"]
     name = name or f"Rechnungs-Sortierer-Setup_{version()}_{variant}" + ("_mit-Daten" if with_data else "")
     with still_running("Inno Setup packt die Setup.exe (kann einige Minuten dauern)", every=20):
-        run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DVariant={variant}", f"/DOutDir={DIST}",
+        run([iscc, f"/DSourceDir={out}", f"/DAppVersion={version()}", f"/DFileVersion={numeric_version()}",
+             f"/DVariant={variant}", f"/DOutDir={DIST}",
              f"/DOutName={name}", *extra, str(ROOT / "packaging" / "setup.iss")])
     shutil.rmtree(work, ignore_errors=True)
     return DIST / f"{name}.exe"

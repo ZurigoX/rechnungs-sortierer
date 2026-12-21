@@ -27,6 +27,8 @@ from pathlib import Path
 ASSET = "Rechnungs-Sortierer-Setup.exe"
 DEFAULT_REPO = "ZurigoX/rechnungs-sortierer"
 API = "https://api.github.com/repos/{repo}/releases/latest"
+API_ALL = "https://api.github.com/repos/{repo}/releases?per_page=30"
+CHANNELS = {"release": "Release (stabil)", "rc": "Release Candidate (Vorabversion zum Testen)"}
 
 
 class UpdateError(RuntimeError):
@@ -92,6 +94,7 @@ class Release:
     size: int
     api_asset_url: str = ""        # fuer private Repos (mit Token)
     digest: str = ""               # "sha256:..." (GitHub gibt es seit 2025 mit) oder ""
+    prerelease: bool = False       # Release Candidate (auf GitHub als 'Pre-release' markiert)
 
 
 def parse_version(text: str) -> tuple:
@@ -100,17 +103,39 @@ def parse_version(text: str) -> tuple:
     return tuple(int(x or 0) for x in m.groups()) if m else ()
 
 
+_RC = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?(?:[-_. ]?(rc|beta|b|alpha|a)[-_. ]?(\d*))?", re.I)
+
+
+def version_key(text: str) -> tuple:
+    """Zum Vergleichen: '1.2.2-rc1' < '1.2.2-rc2' < '1.2.2' < '1.2.3-rc1'. Nicht lesbar -> ()."""
+    m = _RC.search(text or "")
+    if not m:
+        return ()
+    base = tuple(int(x or 0) for x in m.groups()[:3])
+    if not m.group(4):
+        return base + (1, 0)                      # endgueltige Version: nach allen Vorabversionen
+    return base + (0, int(m.group(5) or 0))
+
+
+def is_rc(text: str) -> bool:
+    m = _RC.search(text or "")
+    return bool(m and m.group(4))
+
+
 def is_newer(tag: str, current: str) -> bool:
-    new, cur = parse_version(tag), parse_version(current)
+    new, cur = version_key(tag), version_key(current)
     return bool(new) and (not cur or new > cur)
 
 
-def latest(repo: str = DEFAULT_REPO, timeout: int = 15, opener=None, tok: str | None = None) -> Release:
-    """Neuestes Release mit Setup-Datei. UpdateError mit verstaendlicher Meldung."""
+def latest(repo: str = DEFAULT_REPO, timeout: int = 15, opener=None, tok: str | None = None,
+           channel: str = "release") -> Release:
+    """Neuestes Release mit Setup-Datei. channel 'release': nur endgueltige (GitHub 'latest' - ohne Pre-releases);
+    'rc': das neueste ueberhaupt, Release Candidates eingeschlossen. UpdateError mit verstaendlicher Meldung."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
         raise UpdateError(f"Ungültiges Repo: {repo!r} (erwartet: besitzer/name)")
     tok = token() if tok is None else tok
-    req = urllib.request.Request(API.format(repo=repo), headers=_headers(tok))
+    url = (API_ALL if channel == "rc" else API).format(repo=repo)
+    req = urllib.request.Request(url, headers=_headers(tok))
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -131,10 +156,16 @@ def latest(repo: str = DEFAULT_REPO, timeout: int = 15, opener=None, tok: str | 
         raise UpdateError(f"GitHub antwortet nicht wie erwartet ({e.code}).") from e
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise UpdateError(f"Keine Verbindung zu GitHub ({e}).") from e
+    if isinstance(data, list):                        # Kanal rc: alle Releases, neueste Version mit Setup-Datei
+        cands = [r for r in data if isinstance(r, dict) and not r.get("draft") and version_key(r.get("tag_name", ""))
+                 and any(a.get("name") == ASSET for a in r.get("assets") or [])]
+        if not cands:
+            raise UpdateError(f"Kein Release mit {ASSET} gefunden (github.com/{repo}).")
+        data = max(cands, key=lambda r: version_key(r.get("tag_name", "")))
     asset = next((a for a in data.get("assets") or [] if a.get("name") == ASSET), None)
     if not asset:
         raise UpdateError(f"Im neuesten Release ({data.get('tag_name', '?')}) fehlt {ASSET}.")
-    return Release(tag=data.get("tag_name", ""), version=parse_version(data.get("tag_name", "")),
+    return Release(prerelease=bool(data.get("prerelease")) or is_rc(data.get("tag_name", "")),tag=data.get("tag_name", ""), version=parse_version(data.get("tag_name", "")),
                    name=data.get("name") or data.get("tag_name", ""), notes=data.get("body") or "",
                    url=data.get("html_url", ""), asset_url=asset.get("browser_download_url", ""),
                    size=int(asset.get("size") or 0), digest=asset.get("digest") or "",

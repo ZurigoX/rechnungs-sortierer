@@ -388,6 +388,10 @@ der Knopf **⬆ Update** oben. Die App zeigt, was neu ist, lädt das Setup von G
 startet es; Einstellungen, Profile und Gelerntes bleiben (Setup mit «Benutzerdaten behalten»). Das Setup bietet am
 Schluss evtl. an, ein KI-Modell zu laden – den Haken weglassen, wenn die Modelle schon da sind.
 
+**Release oder Release Candidate:** Unter **Hilfe › Update-Kanal** wählen: *Release (stabil)* (Standard) bietet nur
+fertige Versionen an. *Release Candidate* bietet zusätzlich Vorabversionen zum Testen an (z. B. `v1.2.2-rc1`,
+am Knopf «(RC)»). Wer zurück auf *Release* wechselt, bekommt die nächste fertige Version, sobald sie erscheint.
+
 **Privates Repo:** Ohne Zugang meldet die App «Kein veröffentlichtes Release». Dann auf GitHub einen Token anlegen
 (*Settings › Developer settings › Personal access tokens › Fine-grained tokens › Generate new token*: nur dieses
 Repo, *Contents: Read-only*) und in der App unter **Hilfe › Update-Zugang (GitHub-Token)…** eintragen – die App
@@ -445,6 +449,9 @@ python packaging\bauen.py pyinstaller --download  # wie die GitHub-Download-Vers
 # 4. Download-Version auf GitHub veröffentlichen (baut GitHub selbst)
 git tag v1.0.0
 git push origin v1.0.0
+# ... oder als Release Candidate (Version in app\__init__.py z. B. "1.2.2-rc1 (...)"):
+git tag v1.2.2-rc1
+git push origin v1.2.2-rc1
 ```
 
 Meldet `Activate.ps1` «Die Ausführung von Skripts ist auf diesem System deaktiviert», einmal

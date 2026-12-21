@@ -169,6 +169,12 @@ Download-Version veroeffentlichen > Run workflow* (mit Tag). Der Workflow (`.git
 testet, prueft die Voraussetzungen, baut `python packaging\bauen.py pyinstaller --download` und legt die Datei
 ins Release. Lokal dasselbe: `python packaging\bauen.py pyinstaller --download` -> `dist\Rechnungs-Sortierer-Setup.exe`.
 
+**Release Candidate (RC):** Version in `app/__init__.py` mit `-rc1` (z. B. `"1.2.2-rc1 (2026-12-21)"`) und Tag
+mit `-rc` pushen: `git tag v1.2.2-rc1`, `git push origin v1.2.2-rc1`. Der Workflow veroeffentlicht ihn als
+*Pre-release* (nicht *Latest*). Die App bietet ihn nur Benutzern mit *Hilfe > Update-Kanal > Release Candidate* an;
+alle anderen sehen weiter nur stabile Releases. Reihenfolge: `1.2.2-rc1 < 1.2.2-rc2 < 1.2.2`, d. h. das spaetere
+Release `v1.2.2` ersetzt den RC auch im RC-Kanal. Die Windows-Dateiversion nimmt nur die Zahlen (`1.2.2`).
+
 ### Update aus der App (GitHub)
 *Hilfe > Nach Updates suchen…* fragt GitHub nach dem neuesten Release (`update_repo`, Standard
 `ZurigoX/rechnungs-sortierer`). Ist es neuer als die laufende Version, zeigt die App die Release-Notizen, laedt
@@ -177,6 +183,12 @@ SHA-256-Pruefsumme), schliesst sich (fragt vorher wie immer nach dem Ablegen) un
 `/BENUTZERDATEN=behalten` und dem bisherigen Speicherort: Einstellungen, Profile und Gelerntes bleiben. Beim Start
 sucht die App hoechstens einmal am Tag still nach Updates (`update_pruefen`); gibt es eines, erscheint oben der Knopf
 **⬆ Update vX.Y.Z**. Voraussetzung: das Release enthaelt die Datei (Workflow *Download-Version veroeffentlichen*).
+
+**Update-Kanal** (*Hilfe > Update-Kanal*, `update_kanal`): *Release (stabil)* (`release`, Standard) fragt GitHub
+nach dem Release *Latest* - Pre-releases nie; *Release Candidate* (`rc`) liest die letzten 30 Releases und nimmt
+die hoechste Version mit Setup-Datei, Release Candidates eingeschlossen (Entwuerfe nicht). Ein RC wird im Dialog
+und am Knopf als «(RC)» bezeichnet. Zurueck auf *Release*: die App bietet erst die naechste stabile Version an, die
+neuer ist (aeltere stabile Version von Hand von GitHub installieren).
 
 **Privates Repo - mit Token:** Auf GitHub *Settings > Developer settings > Personal access tokens > Fine-grained
 tokens > Generate new token*: *Repository access: Only select repositories* = dieses Repo, *Permissions >
@@ -325,6 +337,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `kopie_verlauf` | | letzte 20 Ordner fuer *Zweiter Ort* |
 | `bau_setup`, `ordner_installation`, `ordner_daten` | an | *Programm bauen* mit Setup; zuletzt gewaehlte Ordner |
 | `debug_protokoll`, `systempruefung_version` | aus | Debug-Protokoll; Systempruefung fuer diese Version schon gezeigt |
+| `update_kanal` | `release` | Update-Kanal: `release` (nur stabile) oder `rc` (auch Release Candidates) |
 | `update_repo`, `update_pruefen`, `update_letzte_pruefung` | `ZurigoX/rechnungs-sortierer`, an, leer | Update aus der App: GitHub-Repo; beim Start einmal am Tag suchen; Datum der letzten Suche |
 | `update_token` | leer | GitHub-Token fuer ein privates Repo (Windows: DPAPI-verschluesselt; *Hilfe > Update-Zugang*) |
 | `beitrag_id`, `gemeinsam_ordner` | (automatisch) | Gelerntes teilen: eigene Beitrags-ID; zuletzt gewaehlter gemeinsamer Ordner |

@@ -13,6 +13,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef FileVersion
+  #define FileVersion "0.0.0"
+#endif
 #ifndef Variant
   #define Variant "pyinstaller"
 #endif
@@ -27,6 +30,7 @@
 AppId={{6F1C2A57-8B3E-4D59-9C0A-2B7E5D1F4A11}
 AppName=Rechnungs-Sortierer
 AppVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 AppPublisher=privat
 DefaultDirName={localappdata}\Programs\Rechnungs-Sortierer
 DisableProgramGroupPage=yes

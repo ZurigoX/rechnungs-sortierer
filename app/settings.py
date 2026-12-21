@@ -155,6 +155,7 @@ class Settings:
     ki_export_art: str = "datei"       # Programm bauen: Modelle als Datei mitnehmen | "internet" (ollama pull)  # Export der KI-Modelle: Durchschnitt ueber die letzten X Messungen (0 = alle)
     update_repo: str = "ZurigoX/rechnungs-sortierer"   # Updates: GitHub-Repo mit den Releases
     update_pruefen: bool = True           # beim Start (hoechstens einmal am Tag) nach Updates suchen
+    update_kanal: str = "release"         # Updates: 'release' (stabil) oder 'rc' (auch Release Candidates)
     update_letzte_pruefung: str = ""      # jjjj.mm.tt der letzten Suche
     update_token: str = ""                # GitHub-Token fuer private Repos (Windows: mit DPAPI verschluesselt)
     beitrag_id: str = ""                  # Gelerntes teilen: eigene Beitrags-ID (Datei <id>.json)
