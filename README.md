@@ -958,6 +958,14 @@ kurz/lang); leer = allgemeine Vorlage. {Leistung} = genaue Leistung (z. B. Inter
 - Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner`):
   "auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant in
   `lieferanten.json` ueberschreibbar, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
+- **Ablageort von Hand (ab 1.2.2):** Knopf *📁 Ablageort waehlen…* unter der Ablage rechts: Ordner waehlen, in den
+  das Dokument kommt. Gelernt wird er je **Lieferant und Typ** (`lieferanten.json`, Schluessel `ablage`,
+  z. B. `{"Koller Liegenschaften AG": {"ablage": {"Kontoauszug": "Koller Liegenschaften AG\\Bank"}}}`) und gilt
+  sofort fuer alle Dokumente dieses Lieferanten/Typs in der Liste und kuenftig; danach kommt keine Vorlage und kein
+  Typ-Unterordner mehr dazu, nur der Dateiname. Liegt der Ordner in der Ablage des Empfaengers, wird er relativ
+  gespeichert (gilt auch fuer andere Benutzer und wird beim Teilen des Gelernten mitgegeben), sonst als voller
+  Pfad (nur fuer diesen Rechner, wird nicht geteilt). Ohne Typ gilt er fuer alle Typen des Lieferanten (`*`).
+  Pfeil am Knopf: *Gelernten Ablageort entfernen*. Strg+Z nimmt beides zurueck.
 
 ## Erkennung
 - Dokumenttyp (Rechnung, Mahnung, Gutschrift, Vertrag, Police, Kontoauszug, Anleitung, Infoschreiben,
@@ -1052,6 +1060,17 @@ u. a. `qwen3.5:4b`, `qwen3.5:9b`, `gemma3:4b`, `qwen2.5vl:7b`); geladen wird ueb
 Hintergrund mit Fortschritt (GB) und *Abbrechen*. Danach unter *KI > Textmodell/Bildmodell* einstellen.
 *KI > Modell entfernen…* loescht ein installiertes Modell (wie `ollama rm`); ist es als Text- oder Bildmodell
 eingestellt, sagt die Rueckfrage das. Ollama muss laufen.
+
+### PC-Ausstattung fuer KI (welche Modelle passen?)
+*KI > PC-Ausstattung fuer KI (Modelle bei Google finden)…* zeigt, was fuer ein lokales Modell zaehlt:
+Betriebssystem, Prozessor (Kerne/Threads), Arbeitsspeicher (frei), Grafikkarte(n) mit Grafikspeicher (NVIDIA
+ueber `nvidia-smi`, sonst aus der Windows-Registry; Onboard-Grafik teilt den Arbeitsspeicher), freier Platz im
+Ordner der Ollama-Modelle (`OLLAMA_MODELS` bzw. `%USERPROFILE%\.ollama\models`), Ollama-Version und installierte
+Modelle. Daraus wird eine Frage, die 8 Modelle fuer Ollama vorschlagen laesst: 2 schnelle, 2 schnelle und gute,
+2 langsamere aber bessere, 2 nur auf Qualitaet - mit Namen fuer `ollama pull`, Groesse, Speicherbedarf, Vision
+ja/nein und Dauer pro Seite. *In Google fragen* oeffnet Google im KI-Modus (`udm=50`; die normale Suche liest
+nur 32 Woerter); *Frage kopieren* fuer Gemini/ChatGPT. Die Frage ist im Fenster aenderbar. Nur lesen, nichts
+wird installiert; die Uebersicht steht auch im Debug-Protokoll. Modul: `app/hwinfo.py`.
 
 ### Nur vorhandene KI-Modelle
 Ueberall, wo Modelle zur Auswahl stehen (KI fragen, KI-Modelle vergleichen, Text-/Bildmodell waehlen, Modelle

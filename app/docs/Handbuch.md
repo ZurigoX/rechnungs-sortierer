@@ -141,6 +141,10 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 - **Rückgängig** nach dem Ablegen löscht die abgelegten Dateien (samt Kopien) und holt die Originale aus dem
   Archiv zurück. Eine Datei, die seither verändert wurde, bleibt.
 - Abgelegte Dokumente sind gesperrt. Ändern: Rückgängig, korrigieren, erneut ablegen.
+- **Eigener Ablageort:** Unter *Ablage* rechts **📁 Ablageort wählen…** und den Ordner aussuchen. Die App merkt
+  sich den Ort für diesen **Lieferanten und Typ** (z. B. Koller Liegenschaften / Kontoauszug) – er gilt sofort
+  für die gleichen Dokumente in der Liste und künftig. Wieder entfernen: Pfeil am Knopf › *Gelernten Ablageort
+  entfernen*. Zuerst Lieferant und Typ richtig stellen, dann den Ort wählen.
 
 ## 8. Bezahlt-Stempel
 Im Feld **Bezahlt** ein Datum eintragen (`2026.12.24`, `24.12.2026`, `25. Dezember 2026`), über 📅 wählen,
@@ -341,6 +345,12 @@ Nach dem Speichern einer Liste bietet die App an, offene Dokumente neu zu erkenn
 **Welches Modell?** *KI › KI-Modelle vergleichen…*: mehrere Modelle am selben, vorher korrigierten Dokument
 fragen, Note geben, *Bewertung speichern*. *KI › Modell-Bewertungen…* zeigt je Modell den Durchschnitt über die
 letzten X Bewertungen. Cloud-Modelle und unvollständig geladene Modelle werden nicht angeboten.
+
+**Welche Modelle passen auf diesen PC?** *KI › PC-Ausstattung für KI (Modelle bei Google finden)…* zeigt
+Prozessor, Arbeitsspeicher, Grafikkarte mit Grafikspeicher, freien Platz und Ollama. *In Google fragen* öffnet
+Google im KI-Modus mit einer fertigen Frage, die 8 Modelle vorschlägt (2 schnelle, 2 schnelle und gute, 2
+langsamere und bessere, 2 nur auf Qualität). Die vorgeschlagenen Namen dann bei *KI › Modell hinzufügen…*
+eingeben und mit *KI › KI-Modelle vergleichen…* am eigenen Dokument prüfen.
 
 ## 22. Netzlaufwerke
 Eingang und Ablage dürfen auf einem Netzlaufwerk liegen (`N:\`, `\\server\…`). Die App kopiert Dateien zum

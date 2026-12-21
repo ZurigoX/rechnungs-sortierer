@@ -12,7 +12,7 @@ from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPalette, QShor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QInputDialog,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QStyledItemDelegate,
+                               QMenu, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QStyledItemDelegate,
                                QTableView, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from app.gui.pageview import PageView
@@ -900,8 +900,25 @@ class MainWindow(QMainWindow):
         self.lbl_info = QLabel()
         self.lbl_info.setWordWrap(True)
         self.lbl_info.setStyleSheet("color: #555")
+        self.btn_place = QToolButton()
+        self.btn_place.setText("📁 Ablageort wählen…")
+        self.btn_place.setToolTip("Ordner wählen, in den dieses Dokument kommt. Wird für Lieferant und Typ gelernt:\n"
+                                  "gilt sofort für die anderen Dokumente in der Liste und künftig.\n"
+                                  "Pfeil: gelernten Ablageort wieder entfernen.")
+        self.btn_place.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.btn_place.clicked.connect(lambda: self.choose_place())
+        place_menu = QMenu(self.btn_place)
+        self.act_place_clear = place_menu.addAction("Gelernten Ablageort entfernen", lambda: self.choose_place(""))
+        self.btn_place.setMenu(place_menu)
+        self.btn_place.setEnabled(False)
+        targets_w = QWidget()
+        tl = QHBoxLayout(targets_w)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(self.btn_open_targets)
+        tl.addWidget(self.btn_place)
+        tl.addStretch(1)
         form.addRow("Ablage", self.lbl_target)
-        form.addRow("", self.btn_open_targets)
+        form.addRow("", targets_w)
         form.addRow("", self.lbl_info)
         self.btn_ok = QPushButton("✓ Geprüft – nächstes  (Strg+Enter)")
         self.btn_again = QPushButton("Neu erkennen")
@@ -1144,6 +1161,40 @@ class MainWindow(QMainWindow):
                 self._fill_copy_combo(self.session.docs[row].copy_dir if row >= 0 else "")
                 return
         self._set_copy_dir(str(data))
+
+    @_guarded("Ablageort wählen")
+    def choose_place(self, folder: str | None = None, row: int | None = None) -> str:
+        """Ablageort von Hand waehlen (gelernt je Lieferant/Typ). folder None: Ordner-Dialog; '' = entfernen."""
+        self._commit_pending()
+        row = self.current() if row is None else row
+        if row < 0 or self.session.docs[row].filed:
+            return ""
+        d = self.session.docs[row]
+        if not d.values.get("Lieferant", "").strip():
+            self.warn("Ablageort wählen", "Zuerst den Lieferanten angeben – der Ablageort wird je Lieferant und "
+                      "Typ gelernt.")
+            return ""
+        if folder is None:
+            from PySide6.QtWidgets import QFileDialog
+            start = str(Path(self.session.target_text(d)).parent) if d.target else ""
+            while start and not Path(start).is_dir() and Path(start).parent != Path(start):
+                start = str(Path(start).parent)
+            folder = QFileDialog.getExistingDirectory(
+                self, f"Ablageort für {d.values.get('Lieferant')} / {d.values.get('Typ') or 'alle Typen'}", start)
+            if not folder:
+                return ""
+        try:
+            msg = self.session.set_place(row, folder)
+        except ValueError as e:
+            self.warn("Ablageort wählen", str(e))
+            return ""
+        self.model.refresh()
+        self.table.selectRow(row)
+        self._show_target(self.session.docs[row])
+        self._update_undo()
+        self.save_state()
+        self.say(msg)
+        return msg
 
     def _set_copy_dir(self, folder: str) -> None:
         row = self.current()
@@ -3494,6 +3545,14 @@ class MainWindow(QMainWindow):
                              + link("Zweiter Ort", d.copy_dir))
         self.lbl_target.setText("<br>".join(lines))
         self.btn_open_targets.setEnabled(bool(self._target_dirs))
+        place = "" if d.filed else self.session.place_for(d.values)
+        self.btn_place.setEnabled(not d.filed)
+        self.act_place_clear.setEnabled(bool(place))
+        if place:
+            sup, typ = d.values.get("Lieferant", ""), d.values.get("Typ", "") or "alle Typen"
+            lines.insert(1 if lines else 0, f"<span style='color:#2b6cb0'>Gelernter Ablageort ({escape(sup)} / "
+                         f"{escape(typ)}): {escape(place)}</span>")
+            self.lbl_target.setText("<br>".join(lines))
         self.btn_open_targets.setText("📂 Zielordner öffnen" if len(self._target_dirs) < 2 else
                                       f"📂 Alle {len(self._target_dirs)} Zielordner öffnen")
         info = []
@@ -4107,6 +4166,10 @@ class MainWindow(QMainWindow):
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
         m.addAction("KI fragen: Standard-Modelle…", lambda: self.choose_ki_default_models()).setToolTip(
             "Welche Modelle bei «KI fragen» von Anfang an angekreuzt sind")
+        m.addAction("PC-Ausstattung für KI (Modelle bei Google finden)…", lambda: self.hw_info()).setToolTip(
+            "Zeigt Prozessor, Arbeitsspeicher, Grafikkarte, Platz und Ollama dieses PCs und macht daraus eine Frage "
+            "für Google,\ndie 8 passende Modelle vorschlägt (2 schnell, 2 schnell+gut, 2 langsamer+besser, "
+            "2 Qualität)")
         m.addAction("Modell-Bewertungen…", self.ki_ratings).setToolTip(
             "Gespeicherte Bewertungen: je Modell der Durchschnitt aus den letzten X")
         m.addSeparator()
@@ -4231,6 +4294,19 @@ class MainWindow(QMainWindow):
         ok, msg = ollama.delete_model(st, name)
         self.say(("✔ " if ok else "⚠ ") + msg + (f" – war als {' und '.join(used)} eingestellt" if ok and used else ""))
         return ok
+
+    @_guarded("PC-Ausstattung für KI")
+    def hw_info(self, show: bool = True):
+        from app.gui.hwinfo_dialog import HwInfoDialog
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            dlg = HwInfoDialog(self, settings=self.session.settings)
+        finally:
+            QApplication.restoreOverrideCursor()
+        debuglog.log("PC-Ausstattung", uebersicht=dlg.summary.toPlainText())
+        if show:
+            dlg.exec()
+        return dlg
 
     def choose_ki_default_models(self, models: list[str] | None = None) -> list[str] | None:
         """KI > KI fragen: Standard-Modelle (angekreuzt beim Oeffnen von 'KI fragen')."""

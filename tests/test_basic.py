@@ -8703,3 +8703,88 @@ def test_ki_ask_default_models_and_ratings_saved_automatically(tmp_path, monkeyp
         w.close()
     finally:
         srv.close()
+
+
+def test_choose_place_is_learned_per_supplier_and_type(tmp_path, monkeypatch):
+    """Ablageort von Hand waehlen: wird fuer Lieferant/Typ gelernt (lieferanten.json 'ablage', relativ zur Ablage),
+    gilt sofort fuer gleiche Dokumente, wird beim Ablegen benutzt; entfernen und Strg+Z gehen."""
+    import json
+    from app.session import Session
+    from app.settings import data_dir
+    from app import shared
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "SBB" / "Abos" / "Halbtax").mkdir(parents=True)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    typ = s.docs[1].values["Typ"]
+    assert typ and s.place_for(s.docs[1].values) == ""
+    msg = s.set_place(1, str(abl / "SBB" / "Abos" / "Halbtax"))
+    assert "gelernt" in msg and any("Ablageort" in m for m in s.learned)
+    raw = json.loads((data_dir() / "lieferanten.json").read_text(encoding="utf-8"))
+    key = next(k for k, v in raw.items() if isinstance(v, dict) and "ablage" in v)
+    assert raw[key]["ablage"] == {typ: "SBB\\Abos\\Halbtax"}                 # relativ: gilt auch bei anderen
+    for d in s.docs:                                                        # alle SBB-Rechnungen
+        assert s.target_text(d).startswith(str(abl / "SBB" / "Abos" / "Halbtax")), s.target_text(d)
+    assert any(k.startswith(f"lieferant|{key}|ablage") for k in shared.flatten())   # wird mit geteilt
+    s.set_value(2, "Typ", "Mahnung")                                       # anderer Typ: normal
+    assert s.target_text(s.docs[2]).startswith(str(abl / "SBB")) and "Abos" not in s.target_text(s.docs[2])
+    s.undo()
+    s.undo()
+    assert s.place_for(s.docs[1].values) == "" and "Abos" not in s.target_text(s.docs[1])
+    other = tmp_path / "Anderswo"
+    other.mkdir()
+    s.set_place(1, str(other))                                             # ausserhalb der Ablage: absolut
+    assert s.place_for(s.docs[1].values) == str(other)
+    assert s.target_text(s.docs[1]) == str(other / s.docs[1].target.filename)
+    s.docs[1].checked = True
+    msgs = s.file()
+    assert s.docs[1].status == "abgelegt" and Path(s.docs[1].path).parent == other, msgs
+    s.set_place(0, "")
+    assert s.place_for(s.docs[0].values) == ""
+    import pytest
+    with pytest.raises(ValueError):
+        s.set_place(0, str(abl))                                           # die Ablage selbst
+    s.set_value(0, "Lieferant", "")
+    with pytest.raises(ValueError):
+        s.set_place(0, str(other))
+
+
+def test_gui_place_button_and_hw_info_for_google(tmp_path, monkeypatch):
+    app = _qt()
+    from app import hwinfo
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    (abl / "SBB" / "Bahn").mkdir()
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    w.table.selectRow(1)
+    w.show_doc(1)
+    assert w.btn_place.isEnabled() and not w.act_place_clear.isEnabled()
+    assert "gelernt" in w.choose_place(str(abl / "SBB" / "Bahn"))
+    assert "Gelernter Ablageort" in w.lbl_target.text() and w.act_place_clear.isEnabled()
+    assert w.choose_place("").startswith("Gelernter Ablageort") and not w.act_place_clear.isEnabled()
+    # PC-Ausstattung: echte Abfrage laeuft ohne Fehler; Fenster mit festen Werten
+    real = hwinfo.collect(w.session.settings)
+    assert real.os and real.cpu and "Betriebssystem" in hwinfo.summary(real)
+    fake = hwinfo.HwInfo(os="Windows 11 Pro 24H2", cpu="AMD Ryzen 7 7700", cores=8, threads=16, ram_gb=32.0,
+                         ram_free_gb=20.0, gpus=[hwinfo.Gpu("NVIDIA GeForce RTX 4060", 8.0),
+                                                 hwinfo.Gpu("AMD Radeon(TM) Graphics", None, True)],
+                         disk_free_gb=300.0, ollama="Ollama 0.13.0", models=["qwen3.5:4b"])
+    monkeypatch.setattr(hwinfo, "collect", lambda st=None: fake)
+    assert "PC-Ausstattung für KI (Modelle bei Google finden)…" in " ".join(_menu_paths(w))
+    opened = []
+    from PySide6.QtGui import QDesktopServices
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
+    dlg = w.hw_info(show=False)
+    text = dlg.prompt.toPlainText()
+    for part in ("RTX 4060 (8 GB VRAM)", "32 GB RAM", "8 Kerne/16 Threads", "genau 8", "2 schnelle",
+                 "2 schnelle und gute", "2 langsamere aber bessere", "nur auf Qualität", "ollama pull",
+                 "qwen3.5:4b"):
+        assert part in text, part
+    assert "Onboard" in dlg.summary.toPlainText()
+    dlg.open_google()
+    assert opened and opened[0].startswith("https://www.google.com/search?udm=50&q=")
+    dlg.copy("x")
+    dlg.close()
+    w.close()

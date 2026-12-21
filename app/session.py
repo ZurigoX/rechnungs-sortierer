@@ -31,6 +31,12 @@ from app.storage.writer import Writer, undo
 
 from app import debuglog
 
+
+def _is_abs(place: str) -> bool:
+    from pathlib import PureWindowsPath
+    return Path(place).is_absolute() or PureWindowsPath(place).is_absolute() or place.startswith("\\\\")
+
+
 FIELDS = ["Empfaenger", "Lieferant", "Typ", "Leistungsart", "Leistung", "Zusatz", "Nummer", "Datum", "Leistungsdatum",
           "Betrag", "Waehrung"]
 FILED = ("abgelegt", "bereits abgelegt", "Duplikat")
@@ -983,10 +989,86 @@ class Session:
         from app.formats import keeps_original
         if len(d.parts) == 1 and keeps_original(d.parts[0].pdf):
             t.ext = d.parts[0].pdf.suffix.lower()        # Original behalten: Endung bleibt
+        place = self.place_for(v) if supplier else ""
+        if place:                                        # gelernter Ablageort (Lieferant/Typ)
+            t.type_part, t.supplier_part = None, None
+            if _is_abs(place):
+                t.folder = []
+                root = Path(place)
+                return root, self.router.planner(root), t
+            t.folder = [x for x in re.split(r"[\\/]+", place) if x]
+            return route.root, route.planner, t
         if not supplier and route.unknown_root:
             t.folder, t.type_part = [], None
             return route.unknown_root, route.unknown_planner, t
         return route.root, route.planner, t
+
+    # ------------------------------------------------------------ Ablageort von Hand (gelernt je Lieferant/Typ)
+    def _supplier_entry(self, supplier: str, raw: dict) -> str | None:
+        from app.storage.naming import _folder_key
+        keys = {_folder_key(supplier), _folder_key(supplier_folder_name(supplier))} - {""}
+        hits = [k for k, spec in raw.items() if not k.startswith("_") and isinstance(spec, dict)
+                and _folder_key(k) in keys]
+        return next((k for k in hits if k == supplier), hits[0] if hits else None)
+
+    def place_for(self, v: dict) -> str:
+        """Gelernter Ablageort fuer Lieferant + Typ (lieferanten.json 'ablage': {Typ: Ordner}); '' = keiner.
+        Ordner relativ zur Ablage des Empfaengers oder absolut. '*' gilt fuer alle Typen des Lieferanten."""
+        sup = (v.get("Lieferant") or "").strip()
+        if not sup:
+            return ""
+        key = self._supplier_entry(sup, self.supplier_settings)
+        places = (self.supplier_settings.get(key) or {}).get("ablage") if key else None
+        if not isinstance(places, dict):
+            return ""
+        typ = (v.get("Typ") or "").strip()
+        hit = places.get(typ) or next((p for k, p in places.items() if typ and k.casefold() == typ.casefold()), "")
+        return str(hit or places.get("*") or "").strip()
+
+    def set_place(self, i: int, folder: str) -> str:
+        """Ablageort fuer dieses Dokument von Hand waehlen - wird fuer Lieferant + Typ gelernt (gilt sofort auch
+        fuer die anderen Dokumente in der Liste und kuenftig). folder '' = gelernten Ort entfernen."""
+        from app import lists
+        d = self.docs[i]
+        if d.filed:
+            raise ValueError("Schon abgelegt.")
+        sup = (d.values.get("Lieferant") or "").strip()
+        if not sup:
+            raise ValueError("Zuerst den Lieferanten angeben – der Ablageort wird je Lieferant und Typ gelernt.")
+        typ = (d.values.get("Typ") or "").strip() or "*"
+        stored = ""
+        if folder:
+            root = self.router.route_for(d.values.get("Empfaenger", "")).root
+            stored = str(Path(folder))
+            if root:
+                try:
+                    rel = Path(os.path.normcase(os.path.abspath(folder))).relative_to(
+                        os.path.normcase(os.path.abspath(root)))
+                    parts = Path(os.path.abspath(folder)).parts[-len(rel.parts):] if rel.parts else ()
+                    stored = "\\".join(parts)                 # relativ: gilt auch bei anderen Benutzern
+                except ValueError:
+                    pass
+            if not stored:
+                raise ValueError("Das ist die Ablage selbst – bitte einen Ordner darin wählen.")
+        self.checkpoint("Ablageort")
+        raw = lists.supplier_settings_raw()
+        key = self._supplier_entry(sup, raw) or sup
+        spec = raw.setdefault(key, {})
+        places = spec.get("ablage") if isinstance(spec.get("ablage"), dict) else {}
+        if stored:
+            places[typ] = stored
+        else:
+            places.pop(typ, None)
+        if places:
+            spec["ablage"] = places
+        else:
+            spec.pop("ablage", None)
+        lists._write(lists.suppliers_path(), raw)
+        self.reload_lists()
+        what = f"{sup} / {typ if typ != '*' else 'alle Typen'}"
+        msg = (f"Ablageort für {what} gelernt: {stored}" if stored else f"Gelernter Ablageort für {what} entfernt")
+        self.learned.append(msg + " (lieferanten.json)")
+        return msg
 
     def recipient_problem(self, d: Doc) -> str:
         """Hinweis, wenn der Empfaenger zu keinem Empfaenger des Profils passt (dann: Unbekannt-Ordner)."""
