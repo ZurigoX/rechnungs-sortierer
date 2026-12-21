@@ -4117,6 +4117,7 @@ class _FakeOllama:
         import json as _json
         import threading
         self.answer, self.requests = answer, []
+        self.shows, self.show_delay, self.digest_suffix = [], 0.0, ""
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -4132,12 +4133,16 @@ class _FakeOllama:
                 self.wfile.write(body)
 
             def do_GET(self):
-                self._send({"models": [{"name": m} for m in models]})
+                self._send({"models": [{"name": m, "digest": "sha256:" + m + outer.digest_suffix} for m in models]})
 
             def do_POST(self):
                 data = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path.endswith("/api/show"):          # Faehigkeiten: 'vl'/'3.5' verstehen Bilder
                     name = data.get("model", "")
+                    outer.shows.append(name)
+                    if outer.show_delay:
+                        import time as _t
+                        _t.sleep(outer.show_delay)
                     caps = ["embedding"] if "embed" in name else (
                         ["completion"] + (["vision"] if ("vl" in name or "3.5" in name) else []))
                     self._send({"capabilities": caps})
@@ -4258,6 +4263,7 @@ def test_gui_ki_button_and_logo_pick_and_clear(tmp_path, monkeypatch):
 
         def make(row, autostart=False):
             dlg = KiCompareDialog(w.session, row, w, autostart=autostart)
+            dlg.wait_models()
 
             def run():                                    # statt exec: warten, Wert waehlen, uebernehmen
                 wait(lambda: dlg.worker is not None and not dlg.worker.isRunning() and dlg.results)
@@ -4554,6 +4560,7 @@ def test_gui_ki_compare_dialog(tmp_path, monkeypatch):
         w.table.selectRow(1)
         w.show_doc(1)
         dlg = w._make_compare_dialog(1)
+        dlg.wait_models()
         names = [dlg.models.item(k).text() for k in range(dlg.models.count())]
         assert names == ["qwen2.5:7b", "qwen3.5:9b  (Bild)"]                 # Embedding-Modell weggelassen
         dlg._check_all(True)
@@ -4844,6 +4851,7 @@ def test_gui_compare_save_ratings_and_stats(tmp_path, monkeypatch):
         w.table.selectRow(1)
         w.show_doc(1)
         dlg = w._make_compare_dialog(1)
+        dlg.wait_models()
         dlg._check_all(True)
         dlg.start()
         end = time.time() + 15
@@ -5071,6 +5079,7 @@ def test_gui_ki_ask_picks_and_applies(tmp_path, monkeypatch):
         w.table.selectRow(1)
         w.show_doc(1)
         dlg = KiCompareDialog(w.session, 1, w, autostart=True)
+        dlg.wait_models()
         assert dlg.chosen() == ["qwen2.5:7b", "qwen3.5:9b"] and dlg.variant.currentData() == "text"
         end = time.time() + 15
         while time.time() < end and (dlg.worker is None or dlg.worker.isRunning()):
@@ -5100,6 +5109,7 @@ def test_gui_ki_ask_picks_and_applies(tmp_path, monkeypatch):
         assert w.session.docs[1].values["Leistung"] == "Halbtax-Abo" and not w.session.docs[1].values["Leistungsdatum"]
         # Auswahl gemerkt
         dlg2 = KiCompareDialog(w.session, 1, w)
+        dlg2.wait_models()
         dlg2.variant.setCurrentIndex(2)
         dlg2._check_all(False)
         dlg2.models.item(1).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.CheckState.Checked)
@@ -7366,6 +7376,7 @@ def test_only_really_installed_models_are_offered(tmp_path, monkeypatch):
         s.analyze(s.collect(src))
         s.settings = Settings.load()
         dlg = KiCompareDialog(s, 0)
+        dlg.wait_models()
         shown = [dlg.models.item(k).data(Qt.ItemDataRole.UserRole) for k in range(dlg.models.count())]
         assert shown == ["gemma3:4b", "mistral:7b", "qwen3.5:9b"]
         assert dlg.chosen() == ["gemma3:4b"] and "ausgeblendet" in dlg.status.text()
@@ -8675,6 +8686,7 @@ def test_ki_ask_default_models_and_ratings_saved_automatically(tmp_path, monkeyp
         w.table.selectRow(1)
         w.show_doc(1)
         dlg = w._make_compare_dialog(1)
+        dlg.wait_models()
         assert sorted(dlg.chosen()) == ["gemma3:4b", "qwen3.5:9b"]          # Standard angekreuzt
         dlg._check_all(False)
         dlg.models.item(0).setCheckState(Qt.CheckState.Checked)
@@ -8694,6 +8706,7 @@ def test_ki_ask_default_models_and_ratings_saved_automatically(tmp_path, monkeyp
         dlg.reject()                                                       # Schliessen: gespeichert
         assert len(ratings.load()) == 3
         dlg2 = w._make_compare_dialog(1)
+        dlg2.wait_models()
         dlg2._check_all(True)
         run(dlg2)
         col = next(k + 1 for k, (name, tm, im) in enumerate(dlg2.jobs) if "3.5" in tm)
@@ -9000,3 +9013,67 @@ def test_logs_are_kept_small(tmp_path, monkeypatch):
     assert w.auto_cleanup_logs() is None                                      # heute schon
     dlg.close()
     w.close()
+
+
+def test_ki_dialog_opens_at_once_and_remembers_capabilities(tmp_path, monkeypatch):
+    """KI fragen: Fenster sofort da (Modelle im Hintergrund), Faehigkeiten je Modell+Digest gemerkt, localhost ->
+    127.0.0.1 (Windows: IPv6-Umweg ~2 s je Verbindung), Haenger-Waechter zeichnet lange Haenger mehrfach auf."""
+    import json
+    import time
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from app.gui.ki_compare import KiCompareDialog
+    from app.llm import ollama
+    from app.session import Session
+    from app.settings import Settings, data_dir, ipv4_localhost
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    assert Settings().ollama_url == "http://127.0.0.1:11434"
+    assert ipv4_localhost("http://localhost:11434") == "http://127.0.0.1:11434"
+    assert ipv4_localhost("http://LocalHost/") == "http://127.0.0.1/"
+    assert ipv4_localhost("http://192.168.1.5:11434") == "http://192.168.1.5:11434"
+    assert ipv4_localhost("http://localhost.firma.ch:11434") == "http://localhost.firma.ch:11434"
+    data_dir().mkdir(parents=True, exist_ok=True)
+    Settings.path().write_text(json.dumps({"ollama_url": "http://localhost:11434"}), encoding="utf-8")
+    assert Settings.load().ollama_url == "http://127.0.0.1:11434"          # alte Einstellung umgestellt
+    srv = _FakeOllama({}, models=("qwen2.5:7b", "qwen3.5:9b", "nomic-embed:latest"))
+    try:
+        st = _ki_settings(srv.url, vision="")
+        st.ki_fragen_standard = ["qwen3.5:9b"]
+        st.save()
+        names = ollama.list_models(st)
+        caps = ollama.cached_capabilities(st, names)
+        assert caps["qwen3.5:9b"] == {"completion", "vision"} and len(srv.shows) == 3
+        assert set(ollama.cached_capabilities(st, names)) == set(names) and len(srv.shows) == 3   # gemerkt
+        srv.digest_suffix = "-neu"                                            # Modell neu geladen
+        ollama.list_models(st)
+        ollama.cached_capabilities(st, names)
+        assert len(srv.shows) == 6
+        assert (data_dir() / ollama.CAPS_FILE).exists()
+        # Fenster: sofort da, auch wenn Ollama langsam antwortet
+        (data_dir() / ollama.CAPS_FILE).unlink()
+        srv.show_delay = 0.4
+        src = tmp_path / "in"
+        src.mkdir()
+        _headline_pdf(src / "a.pdf")
+        s = Session(use_ocr=False)
+        s.analyze(s.collect(src))
+        s.settings = Settings.load()
+        t0 = time.time()
+        dlg = KiCompareDialog(s, 0, autostart=False)
+        assert time.time() - t0 < 0.5 and "geladen" in dlg.status.text() and not dlg.btn_start.isEnabled()
+        assert dlg.wait_models() and dlg.btn_start.isEnabled()
+        shown = [dlg.models.item(k).data(Qt.ItemDataRole.UserRole) for k in range(dlg.models.count())]
+        assert shown == ["qwen2.5:7b", "qwen3.5:9b"] and dlg.chosen() == ["qwen3.5:9b"]   # Embedding nicht
+        dlg.close()
+    finally:
+        srv.close()
+    # Haenger-Waechter: lange Haenger mehrfach aufgezeichnet
+    import threading
+    from app.gui import hangwatch
+    monkeypatch.setattr(hangwatch, "REPEAT", 0.3)
+    w = hangwatch.HangWatch(limit=0.3, check_every=0.05).start()
+    threading.Event().wait(1.3)
+    text = hangwatch.log_path().read_text(encoding="utf-8")
+    assert "(Aufzeichnung 2)" in text and text.count("Oberflaeche reagiert seit") <= hangwatch.MAX_DUMPS
+    w.heartbeat()
+    w.stop()

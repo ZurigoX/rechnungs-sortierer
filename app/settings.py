@@ -128,6 +128,14 @@ _OLD_NAME_DEFAULTS = {         # fruehere Standardvorlagen -> auf die aktuelle u
 }
 
 
+def ipv4_localhost(url: str) -> str:
+    """'http://localhost:11434' -> 'http://127.0.0.1:11434'. Unter Windows wird 'localhost' zuerst ueber IPv6
+    (::1) versucht; Ollama hoert nur auf IPv4 - dann dauert jeder Verbindungsaufbau ~2 s. Andere Adressen
+    (anderer Rechner) bleiben."""
+    import re
+    return re.sub(r"^(\w+://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", (url or "").strip(), flags=re.I)
+
+
 @dataclass
 class Settings:
     input_dir: str = ""        # Eingangsordner (PDFs zum Verarbeiten)
@@ -168,7 +176,7 @@ class Settings:
     ki_fragen_variante: str = "bild"  # 'KI fragen': bild | text | beides
     ki_beispiele: bool = True  # Korrekturen als Beispiele an die KI geben (lernt ohne Training)
     ki_logos_lernen: bool = True  # Logo sofort lernen, wenn KI (Bild) und Regeln denselben Lieferanten finden
-    ollama_url: str = "http://localhost:11434"
+    ollama_url: str = "http://127.0.0.1:11434"   # nicht 'localhost': Windows versucht zuerst IPv6 (je ~2 s)
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     ollama_kontext: int = 16384  # Kontextlaenge (num_ctx); Ollama-Standard ist zu klein fuer Text+Bild+Aufbau
     neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
@@ -230,6 +238,7 @@ class Settings:
                 setattr(s, attr, getattr(cls(), attr))
         if not s.tesseract_cmd or not Path(s.tesseract_cmd).exists():
             s.tesseract_cmd = find_tesseract()    # z. B. nach Umzug auf einen neuen Rechner
+        s.ollama_url = ipv4_localhost(s.ollama_url)
         return s
 
     def save(self) -> None:

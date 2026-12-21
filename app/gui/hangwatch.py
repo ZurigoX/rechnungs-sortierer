@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 LIMIT = 15.0
+REPEAT = 15.0          # laenger haengend: alle 15 s erneut aufzeichnen
+MAX_DUMPS = 8          # je Haenger hoechstens so viele Aufzeichnungen
 
 
 def log_path() -> Path:
@@ -61,17 +63,24 @@ class HangWatch:
     def _run(self) -> None:
         while not self._stop.wait(self.check_every):
             stale = time.monotonic() - self.beat
-            if stale >= self.limit and self.hang_started is None:
+            if stale < self.limit:
+                continue
+            if self.hang_started is None:                # neuer Haenger
                 self.hang_started = self.beat
-                self._dump(stale)
+                self._next_dump, self._dumps = 0.0, 0
+            # bei langen Haengern alle REPEAT s erneut aufzeichnen (zeigt den Verlauf), hoechstens MAX_DUMPS
+            if stale >= self._next_dump and self._dumps < MAX_DUMPS:
+                self._dump(stale, self._dumps + 1)
+                self._dumps += 1
+                self._next_dump = stale + REPEAT
 
-    def _dump(self, stale: float) -> None:
+    def _dump(self, stale: float, n: int = 1) -> None:
         try:
             from app import logs
             p = log_path()
             with logs.open_append(p) as f:
                 f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}: Oberflaeche reagiert seit {stale:.0f} s "
-                        f"nicht =====\n")
+                        f"nicht" + (f" (Aufzeichnung {n})" if n > 1 else "") + " =====\n")
                 try:
                     from app import __version__
                     f.write(f"Version {__version__}\n")

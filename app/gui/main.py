@@ -5,6 +5,7 @@ Start:  python -m app.gui
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, Signal
@@ -4679,8 +4680,10 @@ class MainWindow(QMainWindow):
         models = ", ".join(st.ki_fragen_modelle or [m for m in (st.ollama_vision_model, st.ollama_model) if m][:1])
         self.begin(f"KI {'fragen' if autostart else 'vergleichen'}: {self.session.docs[row].label}"
                    + (f" ({models})" if autostart and models else ""))
+        t0 = time.time()
         dlg = self._make_compare_dialog(row, autostart)
         remember_geometry(dlg, "ki_vergleich")
+        debuglog.log("KI fragen: Fenster aufgebaut", sekunden=round(time.time() - t0, 3))
         uid = self.session.docs[row].uid
 
         def use(kind: str, name: str) -> None:

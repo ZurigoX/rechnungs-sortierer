@@ -95,6 +95,27 @@ def plan_jobs(models: list[str], variant: str, vision: dict[str, bool | None]) -
 _RUNNING: list = []     # laufende Vergleiche bleiben am Leben, auch wenn das Fenster schon zu ist
 
 
+class ModelLoader(QThread):
+    """Modell-Liste und Faehigkeiten von Ollama holen - ausserhalb der Oberflaeche (die bleibt bedienbar)."""
+
+    done = Signal(object)                   # (Namen, {Name: Faehigkeiten}, Hinweis) oder Fehlertext
+
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+
+    def run(self) -> None:
+        from app.llm import ollama
+        try:
+            names = ollama.list_models(self.settings)
+            caps = ollama.cached_capabilities(self.settings, names)
+            self.done.emit((names, caps, ollama.hidden_text()))
+        except ollama.OllamaUnavailable as e:
+            self.done.emit(str(e))
+        except Exception as e:                                  # nie das Fenster blockieren
+            self.done.emit(f"Modelle konnten nicht geladen werden: {type(e).__name__}: {e}")
+
+
 class CompareWorker(QThread):
     """Fragt nacheinander alle Modelle; meldet jedes Ergebnis sofort."""
 
@@ -237,27 +258,48 @@ class KiCompareDialog(QDialog):
         main.addLayout(right, 1)
         self._update_buttons()
         self._update_apply()
+        self._autostart = autostart
         self.load_models()
-        if autostart and self.chosen():
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(0, self.start)
 
     # ---------------------------------------------------------------- Modelle
     def load_models(self) -> None:
-        from app.llm.ollama import OllamaUnavailable, list_models, model_capabilities
+        """Modelle im Hintergrund laden (Ollama fragen) - das Fenster ist sofort da und bedienbar."""
         self.models.clear()
+        self.models_loaded = False
+        self.btn_start.setEnabled(False)
+        self.status.setText("Modelle werden geladen …")
+        self._load_t0 = time.time()
+        self.loader = ModelLoader(self.session.settings)
+        _RUNNING.append(self.loader)
+        self.loader.finished.connect(lambda l=self.loader: _RUNNING.remove(l) if l in _RUNNING else None)
+        self.loader.done.connect(self._models_loaded)
+        self.loader.start()
+
+    def wait_models(self, timeout: float = 15) -> bool:
+        """Warten, bis die Modelle geladen sind (fuer Tests und Kommandozeile)."""
+        from PySide6.QtWidgets import QApplication
+        end = time.time() + timeout
+        while not self.models_loaded and time.time() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+        return self.models_loaded
+
+    def _models_loaded(self, data) -> None:
+        from app import debuglog
+        self.models_loaded = True
         st = self.session.settings
-        try:
-            names = list_models(st)
-        except OllamaUnavailable as e:
-            self.status.setText(str(e))
+        if isinstance(data, str):                                 # Ollama nicht erreichbar
+            self.status.setText(data)
             self.btn_start.setEnabled(False)
+            debuglog.log("KI fragen: Modelle laden fehlgeschlagen", fehler=data)
             return
+        names, caps, hidden = data
         for n in names:
-            caps = model_capabilities(st, n)
-            if caps is not None and "completion" not in caps:      # z. B. Embedding-Modelle
+            c = caps.get(n)
+            if c is not None and "completion" not in c:            # z. B. Embedding-Modelle
                 continue
-            self.vision[n] = None if caps is None else ("vision" in caps)
+            self.vision[n] = None if c is None else ("vision" in c)
             it = QListWidgetItem(n + ("  (Bild)" if self.vision[n] else ""))
             it.setData(Qt.ItemDataRole.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -272,10 +314,15 @@ class KiCompareDialog(QDialog):
                 self.models.item(k).setCheckState(Qt.CheckState.Checked)
         idx = self.variant.findData(getattr(st, "ki_fragen_variante", "bild") or "bild")
         self.variant.setCurrentIndex(max(idx, 0))
-        from app.llm.ollama import hidden_text
-        hidden = hidden_text()
+        self.btn_start.setEnabled(True)
         self.status.setText((f"{self.models.count()} Modelle installiert." if self.models.count()
                              else "Keine Modelle installiert (ollama pull …).") + (f"\n{hidden}" if hidden else ""))
+        debuglog.log("KI fragen: Modelle geladen", sekunden=round(time.time() - self._load_t0, 3),
+                     modelle=self.models.count())
+        if self._autostart and self.chosen():           # 'KI fragen': gleich starten
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self.start)
+            self._autostart = False
 
     def remember_default(self) -> list[str]:
         """Angekreuzte Modelle als Standard fuer 'KI fragen' speichern."""
@@ -325,6 +372,8 @@ class KiCompareDialog(QDialog):
             self.table.setCellWidget(NOTE_ROW, c, box)
         self.btn_start.setText("Anhalten")
         self.status.setText(f"Frage {self.jobs[0][0]} … (das erste Laden eines Modells dauert)")
+        from app import debuglog
+        debuglog.log("KI fragen: Vergleich gestartet", modelle=[j[0] for j in self.jobs])
         self.worker = CompareWorker(self.session, self.row, self.jobs)
         _RUNNING.append(self.worker)
         self.worker.finished.connect(lambda w=self.worker: _RUNNING.remove(w) if w in _RUNNING else None)

@@ -297,6 +297,7 @@ dem naechsten Start; `--datenordner standard` = zurueck, `--datenordner` ohne Or
 | `kategorien.json`, `dokumenttypen.json`, `lieferanten.json`, `steuer_marker.json` | Listen (Menue *Listen*) |
 | `gelernt.json`, `tabellen_vorlagen.json` | Gelerntes: Regeln, Beschriftungen, Lagen, IBAN, Logos; Spaltenvorlagen |
 | `ki_beispiele.jsonl`, `ki_bewertungen.jsonl` | KI-Beispiele aus Korrekturen; Bewertungen der KI-Vergleiche |
+| `ki_faehigkeiten.json` | gemerkte Faehigkeiten je Ollama-Modell (Text/Bild) und Digest; loeschen = neu fragen |
 | `sitzungen\<Profil>.json` | gespeicherte Liste je Profil (mit Ausgeblendetem und zum Loeschen Vorgemerktem) |
 | `protokolle\` | Ablage-Protokolle (CSV) fuer *Rueckgaengig* auf der Kommandozeile |
 | `sortierer.db` | Verlauf/Duplikat-Erkennung |
@@ -321,7 +322,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `tesseract_cmd` | leer = suchen | Pfad zu `tesseract.exe` |
 | `ocr_textebene` | an | abgelegte PDFs durchsuchbar machen |
 | `ki_modus` | `aus` | `aus` / `auto` / `immer` (Menue *KI*) |
-| `ollama_url`, `ollama_model`, `ollama_vision_model` | `http://localhost:11434`, `qwen2.5:7b`, leer | Ollama-Adresse, Text- und Bildmodell |
+| `ollama_url`, `ollama_model`, `ollama_vision_model` | `http://127.0.0.1:11434`, `qwen2.5:7b`, leer | Ollama-Adresse (`localhost` wird beim Laden auf `127.0.0.1` umgestellt), Text- und Bildmodell |
 | `ollama_timeout`, `ollama_kontext` | 120, 16384 | Zeitlimit je Anfrage (s), Kontextlaenge (Menue *KI*) |
 | `ki_beispiele`, `ki_logos_lernen`, `lernen_beim_pruefen` | an | aus Korrekturen lernen; Logos lernen, wenn KI und Regeln einig; beim Abhaken lernen |
 | `ki_fragen_modelle`, `ki_fragen_variante` | | zuletzt gewaehlte Modelle/Variante bei *KI fragen* |
@@ -628,8 +629,18 @@ unterstuetzte Dateiarten, leer).
   *Neue Dateien erkennen*: sofort). Vorher konnte so eine Datei mit «0 Dokument(e)» fuer immer aus der Liste
   verschwinden; solche Dateien aus aelteren gespeicherten Listen werden beim Start nochmals gelesen.
 - **Haenger-Aufzeichnung:** reagiert die Oberflaeche laenger als 15 s nicht (auch schon beim Start), schreibt
-  die App in `haenger.log` im Datenordner, wo sie gerade steht. Danach steht im Logfenster, wie lange sie
-  hing. Die Datei hilft bei der Fehlersuche.
+  die App in `haenger.log` im Datenordner, wo sie gerade steht. Haengt sie laenger, wird alle 15 s erneut
+  aufgezeichnet («Aufzeichnung 2» …, hoechstens 8 je Haenger) - so sieht man den Verlauf. Danach steht im
+  Logfenster, wie lange sie hing. Die Datei hilft bei der Fehlersuche.
+- **KI fragen ohne Warten (1.2.4):** Das Fenster *KI fragen* / *KI-Modelle vergleichen* oeffnet sofort; Modell-
+  Liste und Faehigkeiten (Bild ja/nein) holt es im Hintergrund («Modelle werden geladen …»), *KI fragen* startet,
+  sobald sie da sind. Die Faehigkeiten werden je Modell und Digest gemerkt (`ki_faehigkeiten.json`) und nur bei
+  neuen oder neu geladenen Modellen gefragt (Wartezeit 3 s statt 10 s). Vorher fragte das Fenster beim Aufbauen
+  jedes Modell einzeln, waehrend die App stand (bis ueber 100 s). Ausserdem: Ollama-Adresse `127.0.0.1` statt
+  `localhost` - unter Windows versucht `localhost` zuerst IPv6, Ollama hoert nur auf IPv4, dann dauert jeder
+  Verbindungsaufbau etwa 2 s (auch bei jeder KI-Anfrage). Debug-Protokoll: «KI fragen: Fenster aufgebaut»,
+  «Ollama: Modell-Liste», «Ollama: Faehigkeiten», «KI fragen: Modelle geladen», «KI fragen: Vergleich gestartet»
+  mit Dauer.
 - **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
   meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
   Oeffnen von Ordnern usw.

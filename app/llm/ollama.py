@@ -14,6 +14,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+import time
 from pathlib import Path
 
 from app.recognition.service import Position, ServiceGuess
@@ -148,6 +149,7 @@ def _examples_block(examples: list[dict] | None) -> str:
 
 
 hidden_models: list[tuple[str, str]] = []    # zuletzt ausgeblendet: (Name, Grund)
+model_digests: dict[str, str] = {}            # zuletzt gemeldet: Name -> Digest (aendert sich bei neuem Download)
 
 
 def _is_local_url(url: str) -> bool:
@@ -177,6 +179,8 @@ def list_models(settings: Settings, timeout: int = 5, everything: bool = False) 
     Ausgeblendet (siehe hidden_models): Cloud-Modelle und unvollstaendige Modelle. everything=True: alles,
     was Ollama meldet."""
     global hidden_models
+    from app import debuglog
+    t0 = time.time()
     try:
         with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/tags", timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -197,7 +201,10 @@ def list_models(settings: Settings, timeout: int = 5, everything: bool = False) 
             continue
         why = "" if everything else why_unusable(m, local, root)
         (hidden.append((name, why)) if why else names.append(name))
+        if isinstance(m, dict) and m.get("digest"):
+            model_digests[name] = str(m["digest"])
     hidden_models = sorted(hidden)
+    debuglog.log("Ollama: Modell-Liste", sekunden=round(time.time() - t0, 3), modelle=len(names))
     return sorted(dict.fromkeys(names))
 
 
@@ -209,7 +216,53 @@ def hidden_text() -> str:
             + "; ".join(f"{n} ({w})" for n, w in hidden_models))
 
 
-def model_capabilities(settings: Settings, name: str, timeout: int = 10) -> set[str] | None:
+CAPS_FILE = "ki_faehigkeiten.json"
+
+
+def cached_capabilities(settings: Settings, names: list[str], timeout: float = 3) -> dict[str, set[str] | None]:
+    """Faehigkeiten mehrerer Modelle; gemerkt je Modell und Digest in ki_faehigkeiten.json - gefragt wird nur bei
+    neuen oder neu geladenen Modellen (vorher list_models aufrufen, das liefert die Digests)."""
+    import json as _json
+    from app import debuglog
+    from app.settings import data_dir
+    path = data_dir() / CAPS_FILE
+    try:
+        cache = _json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    out: dict[str, set[str] | None] = {}
+    asked = changed = 0
+    for n in names:
+        digest = model_digests.get(n, "")
+        hit = cache.get(n)
+        if isinstance(hit, dict) and digest and hit.get("digest") == digest and isinstance(hit.get("caps"), list):
+            out[n] = set(hit["caps"])
+            continue
+        t0 = time.time()
+        caps = model_capabilities(settings, n, timeout)
+        asked += 1
+        debuglog.log("Ollama: Faehigkeiten gefragt", modell=n, sekunden=round(time.time() - t0, 3),
+                     ergebnis=sorted(caps) if caps is not None else "unbekannt")
+        out[n] = caps
+        if caps is not None and digest:
+            cache[n] = {"digest": digest, "caps": sorted(caps)}
+            changed += 1
+    if changed:
+        try:
+            from app.fsutil import write_text
+            write_text(path, _json.dumps(cache, indent=1, ensure_ascii=False))
+        except Exception:
+            try:
+                path.write_text(_json.dumps(cache, indent=1, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+    debuglog.log("Ollama: Faehigkeiten", modelle=len(names), gefragt=asked, gemerkt=len(names) - asked)
+    return out
+
+
+def model_capabilities(settings: Settings, name: str, timeout: float = 3) -> set[str] | None:
     """Faehigkeiten eines Modells laut Ollama (/api/show), z. B. {"completion", "vision", "thinking"}.
 
     None, wenn unbekannt (aeltere Ollama-Version oder Fehler) - dann wird das Modell normal verwendet.

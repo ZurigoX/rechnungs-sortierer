@@ -472,7 +472,8 @@ ersten Mal einen C-Compiler selbst (braucht Internet).
 | Was die App gerade tut, Warnungen | Protokoll unten im Fenster |
 | unerwartete Fehler | `%APPDATA%\rechnungs-sortierer\fehler.log` |
 | ausführliche Aufzeichnung | *Hilfe › Debug-Protokoll aufzeichnen*, Problem nachstellen, *Debug-Protokoll öffnen* (`debug.log`); danach wieder ausschalten (macht die App langsamer) |
-| App reagiert nicht | `haenger.log` (wird ab 15 s Stillstand selbst geschrieben) |
+| App reagiert nicht | `haenger.log` (wird ab 15 s Stillstand selbst geschrieben, bei langem Stillstand alle 15 s erneut) |
+| «KI fragen» braucht lange | Das Fenster erscheint sofort und zeigt «Modelle werden geladen …». Die Fähigkeiten der Modelle merkt sich die App; ab dem zweiten Mal geht es schneller. Die Ollama-Adresse steht in `settings.json` (`ollama_url`); `http://127.0.0.1:11434` ist auf Windows schneller als `localhost` (stellt die App selbst um) |
 | Protokolle zu gross? | *Hilfe › Protokolle (Grösse, aufräumen)…*: Grössen, *Jetzt aufräumen*. Die App räumt auch selbst auf (einmal am Tag): `debug.log` max. 5 MB, `fehler.log`/`haenger.log` max. 1 MB, je 3 alte Dateien, alte nach 30 Tagen weg; Ablage-Protokolle werden nie gelöscht, nach 3 Monaten je Jahr zusammengefasst; das Protokoll unten im Fenster zeigt die letzten 5000 Zeilen und ist nach dem Neustart leer |
 | Ablage-Protokolle | `protokolle\` im Datenordner; Rückgängig nach dem Schliessen: `rs --rueckgaengig letzte` |
 | fehlende Programme, Ordner, Modelle | *Hilfe › Systemprüfung* |
