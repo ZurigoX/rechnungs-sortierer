@@ -154,6 +154,21 @@ def text_rotation(page) -> int:
     return (deg - page.rotation) % 360
 
 
+def is_scan(page) -> bool:
+    """Seite ist im Wesentlichen ein Bild (Scan), evtl. mit unsichtbarer Textebene des Scanners?"""
+    try:
+        area = abs(page.rect)
+        if not area:
+            return False
+        covered = 0.0
+        for info in page.get_image_info():
+            r = fitz.Rect(info.get("bbox", (0, 0, 0, 0))) & page.rect
+            covered = max(covered, abs(r))
+        return covered >= 0.6 * area
+    except Exception:
+        return False
+
+
 def read_pdf(path: str | Path, settings: Settings | None = None,
              use_ocr: bool = True, progress=None) -> list[PageContent]:
     """Text aller Seiten (bei Bedarf per Texterkennung). progress(seite, seiten) nach jeder Seite."""
@@ -179,19 +194,37 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         text = page_text_by_lines(page)
         if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
             text = ""
+        scan_rot = 0
         if len(text.strip()) >= settings.min_text_chars:
             rot = text_rotation(page) if getattr(settings, "ocr_drehen", True) else 0
-            pages.append(PageContent(page.number + 1, text, "text", None, rot))
-            continue
+            if rot or not (use_ocr and getattr(settings, "ocr_drehen", True) and is_scan(page)):
+                pages.append(PageContent(page.number + 1, text, "text", None, rot))
+                continue
+            # Scan mit Textebene des Scanners, die waagrecht liegt: hat der Scanner die Seite ungedreht (kopfueber/
+            # quer) gelesen, ist diese Textebene Kauderwelsch -> Lage am Bild pruefen und dann selbst lesen
+            pix = page.get_pixmap(dpi=settings.ocr_dpi)
+            from PIL import Image
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            try:
+                scan_rot = detect_rotation(img, settings)
+            except Exception:
+                scan_rot = 0
+            from app import debuglog
+            debuglog.log("Scan mit Textebene: Lage am Bild geprueft", seite=page.number + 1, drehen=scan_rot)
+            if not scan_rot:
+                pages.append(PageContent(page.number + 1, text, "text", None, 0))
+                continue
+            text = ""
         if not use_ocr:
             pages.append(PageContent(page.number + 1, text, "empty" if not text.strip() else "text"))
             continue
-        pix = page.get_pixmap(dpi=settings.ocr_dpi)
-        from PIL import Image
-        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        if not scan_rot:
+            pix = page.get_pixmap(dpi=settings.ocr_dpi)
+            from PIL import Image
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         try:
             # Scan quer oder kopfueber? Dann das Bild aufrecht drehen; die Woerter gelten fuer die gedrehte Seite
-            rot = detect_rotation(img, settings) if getattr(settings, "ocr_drehen", True) else 0
+            rot = scan_rot or (detect_rotation(img, settings) if getattr(settings, "ocr_drehen", True) else 0)
             if rot:
                 img = img.rotate(-rot, expand=True)      # PIL dreht gegen den Uhrzeigersinn
             ocr_text, px = ocr_image_data(img, settings)     # Text und Lage in einem Durchgang

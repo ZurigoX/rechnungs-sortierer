@@ -14,7 +14,7 @@ import os
 import time
 from pathlib import Path
 
-VERSION = 2  # +1: Lage-Erkennung auch fuer Seiten mit Textebene (1.2.0)
+VERSION = 3  # +1: Lage-Erkennung auch fuer Seiten mit Textebene (1.2.0)
 MAX_AGE_DAYS = 90
 
 

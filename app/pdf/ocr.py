@@ -168,6 +168,10 @@ def detect_rotation(image, settings: Settings, min_conf: float = 1.0) -> int:
     except Exception as e:                  # zu wenig Text, OSD-Daten fehlen, ...
         from app import debuglog
         debuglog.log("Lage-Erkennung (OSD) nicht moeglich", fehler=f"{type(e).__name__}: {str(e)[:200]}")
+        # z. B. Kassenzettel mit blassem Thermodruck: kopfueber eingezogen ist der haeufigste Fall -> nachpruefen
+        if _reads_better(image, 180, settings):
+            debuglog.log("Lage-Erkennung: kopfueber liest sich besser", drehen=180)
+            return 180
         return 0
     from app import debuglog
     debuglog.log("Lage-Erkennung (OSD)", drehen=rot, sicherheit=round(conf, 2))
@@ -175,7 +179,8 @@ def detect_rotation(image, settings: Settings, min_conf: float = 1.0) -> int:
         return 0
     if conf >= min_conf:
         return rot
-    if conf >= 0.3 and _reads_better(image, rot, settings):   # unsicher: nachpruefen statt verwerfen
+    if _reads_better(image, rot, settings):     # unsicher: nachpruefen statt verwerfen
+        debuglog.log("Lage-Erkennung: gedreht liest sich besser", drehen=rot)
         return rot
     return 0
 

@@ -8542,7 +8542,55 @@ def test_rotation_from_text_layer_and_unsure_osd(tmp_path, monkeypatch):
     assert ocr.detect_rotation(object(), st) == 0
     monkeypatch.setattr(pytesseract, "image_to_osd", lambda *a, **k: {"rotate": 180, "orientation_conf": 0.1})
     monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: True)
-    assert ocr.detect_rotation(object(), st) == 0                   # viel zu unsicher
+    assert ocr.detect_rotation(object(), st) == 180                 # sehr unsicher, aber nachgeprueft
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: False)
+    assert ocr.detect_rotation(object(), st) == 0
+
+    def no_osd(*a, **k):
+        raise RuntimeError("Too few characters. Skipping this page")
+    monkeypatch.setattr(pytesseract, "image_to_osd", no_osd)          # z. B. blasser Kassenzettel
+    asked = []
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: asked.append(rot) or True)
+    assert ocr.detect_rotation(object(), st) == 180 and asked == [180]
+    monkeypatch.setattr(ocr, "_reads_better", lambda img, rot, s: False)
+    assert ocr.detect_rotation(object(), st) == 0
+
+
+@pytest.mark.skipif(not _osd_ok(), reason="Tesseract mit OSD (osd.traineddata) fehlt")
+def test_upside_down_scan_with_scanner_text_layer_is_turned_and_read(tmp_path, monkeypatch):
+    """Kassenzettel kopfueber gescannt, der Scanner hat eine (waagrechte, unbrauchbare) Textebene darueber gelegt:
+    die Lage wird am Bild geprueft und die Seite aufrecht selbst gelesen. Aufrechte Scans mit Textebene behalten
+    ihren Text."""
+    import io
+    import shutil
+    import pymupdf
+    from PIL import Image
+    from app.pdf.reader import is_scan, read_pdf
+    from app.settings import Settings
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+
+    def make(path, angle, layer):
+        _rotated_scan(tmp_path / "img.pdf", 0)
+        src = pymupdf.open(str(tmp_path / "img.pdf"))
+        im = Image.open(io.BytesIO(src[0].get_pixmap(dpi=200).tobytes("png"))).rotate(angle)
+        out = pymupdf.open()
+        sp = out.new_page(width=src[0].rect.width, height=src[0].rect.height)
+        b = io.BytesIO()
+        im.save(b, "PNG")
+        sp.insert_image(sp.rect, stream=b.getvalue())
+        for k in range(12):
+            sp.insert_text((40, 60 + 14 * k), layer, fontsize=7, render_mode=3)   # unsichtbar, wie Scanner-OCR
+        out.save(str(path))
+    st = Settings.load()
+    st.tesseract_cmd = Settings().tesseract_cmd or shutil.which("tesseract")
+    make(tmp_path / "down.pdf", 180, "l x 2.60 seqosebeyT shymS lnT")
+    doc = pymupdf.open(str(tmp_path / "down.pdf"))
+    assert is_scan(doc[0])
+    p = read_pdf(tmp_path / "down.pdf", st)[0]
+    assert p.rotate == 180 and p.method == "ocr" and "Rechnungsnummer" in p.text
+    make(tmp_path / "up.pdf", 0, "SBB AG Rechnung Rechnungsnummer 2026-001 Total CHF 190.00")
+    p = read_pdf(tmp_path / "up.pdf", st)[0]
+    assert p.rotate == 0 and p.method == "text" and "SBB AG Rechnung" in p.text
 
 
 def test_manual_rotate_page_and_document_with_undo(tmp_path, monkeypatch):

@@ -663,8 +663,15 @@ Ab 1.2.0 auch fuer **Seiten mit eigener Textebene** (vom Scanner schon per OCR g
 quer): die Lage kommt aus der Schreibrichtung der Textzeilen (sofort, ohne Texterkennung; auch eine falsch
 gesetzte Drehangabe der Seite wird korrigiert). Ist sich Tesseract bei Scans unsicher (Sicherheit 0.3 bis 1),
 wird nachgeprueft, ob die gedrehte Seite deutlich besser lesbar ist, statt die Drehung zu verwerfen. Schon
-gelesene Dateien werden einmal neu gelesen (Seiten-Zwischenspeicher Version 2). Das Debug-Protokoll zeigt je Seite
+gelesene Dateien werden einmal neu gelesen (Seiten-Zwischenspeicher Version 3). Das Debug-Protokoll zeigt je Seite
 «Lage-Erkennung (OSD)» mit Drehung und Sicherheit.
+
+Ab 1.2.1: Liest der Scanner eine kopfueber/quer eingezogene Seite **ohne** sie zu drehen, liegt seine Textebene
+zwar waagrecht, ist aber Kauderwelsch. Darum wird bei Seiten, die im Wesentlichen ein Bild sind (Scan, Bild deckt
+mind. 60 % der Seite), die Lage zusaetzlich am Bild geprueft (ca. 0.3-1 s je Scan-Seite); muss gedreht werden,
+liest die App die Seite aufrecht selbst (Debug-Protokoll: «Scan mit Textebene: Lage am Bild geprueft»). Findet
+Tesseract zu wenig Text fuer die Lage-Erkennung (z. B. blasser Kassenzettel), wird geprueft, ob sich die Seite
+kopfueber deutlich besser liest.
 
 **Von Hand drehen:** Knoepfe **⟲** / **⟳** ueber der Vorschau (Strg+Umschalt+L / Strg+Umschalt+R) drehen die
 angezeigte Seite um 90°; Rechtsklick in der Vorschau: Seite 180°, ganzes Dokument 90° oder 180°. Erkannte Woerter
