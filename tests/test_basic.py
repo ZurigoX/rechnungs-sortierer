@@ -9077,3 +9077,102 @@ def test_ki_dialog_opens_at_once_and_remembers_capabilities(tmp_path, monkeypatc
     assert "(Aufzeichnung 2)" in text and text.count("Oberflaeche reagiert seit") <= hangwatch.MAX_DUMPS
     w.heartbeat()
     w.stop()
+
+
+def test_amount_field_calculates():
+    from decimal import Decimal
+    from app.recognition.fields import calc_amount, is_formula
+    cases = {"12.50+7.30": "19.80", "3*19.90": "59.70", "(100-20)/2": "40.00", "1'234.50 + 12,50": "1247.00",
+             "10/3": "3.33", "2x3": "6.00", "2 × 3,5": "7.00", "100:4": "25.00", "-12.50+2": "-10.50",
+             "1-2-3": "-4.00", "1,234.50-34.50": "1200.00", "-(5+5)": "-10.00"}
+    for t, want in cases.items():
+        assert is_formula(t), t
+        assert calc_amount(t) == Decimal(want), (t, calc_amount(t))
+    for t in ("56.45", "-5", "1'234.50", "12,50"):
+        assert not is_formula(t), t
+    for t in ("12+", "10/0", "(1+2", "abc+1", "1++", "2026.12.21+1"):
+        assert calc_amount(t) is None, t
+
+
+def test_amount_formula_in_session_and_batch_undo(tmp_path, monkeypatch):
+    import pytest
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    s.set_value(0, "Betrag", "12.50 + 7.30")
+    assert s.docs[0].values["Betrag"] == "19.80" and s.last_calc == "12.50 + 7.30 = 19.80"
+    with pytest.raises(ValueError):
+        s.set_value(0, "Betrag", "12+")
+    assert s.docs[0].values["Betrag"] == "19.80"
+    n = len(s.undo_stack)
+    with s.batch("Typ für 3 Dokumente"):
+        for i in range(3):
+            s.set_value(i, "Typ", "Mahnung")
+    assert len(s.undo_stack) == n + 1 and all(d.values["Typ"] == "Mahnung" for d in s.docs)
+    s.undo()
+    assert not any(d.values["Typ"] == "Mahnung" for d in s.docs)
+
+
+def test_gui_multiselect_list_and_amount_calc(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QAbstractItemView
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    assert w.table.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
+    n = len(w.session.docs)
+    assert n >= 3
+    for i, amt in enumerate(("10.00", "20.50", "")):
+        w.session.docs[i].values["Betrag"] = amt
+    w.select_rows([0, 1, 2])
+    assert w.selected_rows() == [0, 1, 2]
+    total, missing = w.amount_sum([0, 1, 2])
+    assert f"{total:.2f}" == "30.50" and missing == 1
+    m = w._multi_menu([0, 1, 2])
+    texts = [a.text() for a in m.actions()]
+    assert texts[0].startswith("3 Dokumente markiert · Summe Beträge 30.50 (1 ohne Betrag)")
+    assert any(t.startswith("Alle abhaken") for t in texts) and any(t.startswith("Zu einem Dokument") for t in texts)
+    assert w.copy_amount_sum([0, 1, 2]) == "30.50"
+    # Wert fuer alle - ein Schritt fuer Strg+Z
+    assert w.set_value_rows([0, 1, 2], "Typ", "Mahnung") == 3
+    assert all(w.session.docs[i].values["Typ"] == "Mahnung" for i in range(3))
+    assert w.selected_rows() == [0, 1, 2]
+    w.session.undo()
+    assert not any(w.session.docs[i].values["Typ"] == "Mahnung" for i in range(3))
+    assert w.check_rows([0, 2], True) == 2 and w.session.docs[0].checked and w.session.docs[2].checked
+    assert w.check_rows([0, 2], False) == 2 and not w.session.docs[0].checked
+    # nicht zusammenhaengend: Zusammenfuehren aus
+    m = w._multi_menu([0, 2])
+    assert not next(a for a in m.actions() if a.text().startswith("Zu einem Dokument")).isEnabled()
+    # Betrag rechnen in der Maske
+    w.table.selectRow(1)
+    w.show_doc(1)
+    w.inputs["Betrag"].setText("20.50*2-1")
+    w._edited("Betrag")
+    assert w.session.docs[1].values["Betrag"] == "40.00" and w.inputs["Betrag"].text() == "40.00"
+    assert "Betrag gerechnet: 20.50*2-1 = 40.00" in w.log.toPlainText()
+    w.inputs["Betrag"].setText("40+")
+    w._edited("Betrag")
+    assert w.session.docs[1].values["Betrag"] == "40.00" and w.inputs["Betrag"].text() == "40.00"
+    # Strg + markieren: dazuzaehlen
+    assert w._add_picked_amount(1, "7.30", "CHF 7.30") == "47.30"
+    assert w.session.docs[1].values["Betrag"] == "47.30" and "Betrag" not in w.session.docs[1].picks
+    # in der Liste rechnen (Spalte Betrag)
+    idx = w.model.index(0, 7)
+    assert w.model.setData(idx, "5+5")
+    assert w.session.docs[0].values["Betrag"] == "10.00"
+    assert not w.model.setData(idx, "5+")
+    # mehrere ausblenden (Strg+H) und zusammenfuehren
+    w.select_rows([0, 1])
+    before = len(w.session.docs)
+    assert w.merge_rows([0, 1]) and len(w.session.docs) == before - 1
+    w.session.undo()
+    w.model.refresh()
+    assert len(w.session.docs) == before
+    w.select_rows([0, 1])
+    msgs = w.hide_selected()
+    assert len(w.session.docs) == before - 2 and msgs
+    w.close()

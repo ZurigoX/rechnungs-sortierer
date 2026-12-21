@@ -103,12 +103,21 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 - **Aus dem PDF holen** – Knopf *PDF* neben dem Feld, dann in der Vorschau einen Rahmen um den Wert ziehen.
   Datum und Betrag werden dabei richtig umgeformt (`25. Dezember 2026` → `2026.12.25`). Esc bricht ab.
 - **✕** neben dem Feld leert es.
+- **Betrag rechnen:** Im Feld *Betrag* darf eine Rechnung stehen, z. B. `12.50+7.30`, `3*19.90` oder
+  `(100-20)/2`. Mit Enter wird ausgerechnet (`19.80`). Mehrere Beträge aus dem PDF zusammenzählen: *PDF* beim
+  Betrag, den ersten Betrag markieren, dann **mit gedrückter Strg-Taste** die weiteren – jeder wird dazugezählt.
+  Esc beendet das Markieren.
 - **Warum?** (Strg+I) zeigt je Feld, woher der Wert kommt und wie sicher er ist; dort lassen sich Regeln ändern.
 - **Neu erkennen** liest das aktuelle Dokument nochmals. *Erkennen* in der Werkzeugleiste fragt, ob nur das
   aktuelle Dokument oder alle neu gelesen werden sollen (alle: Korrekturen gehen verloren).
 - **Rückgängig** (Strg+Z) nimmt jeden Schritt zurück, auch mehrere hintereinander.
 
 ## 6. Dokumente zusammenführen, trennen, sortieren, löschen
+- **Mehrere markieren:** In der Liste mit Strg+Klick einzelne, mit Umschalt+Klick einen Bereich markieren
+  (Strg+A: alle). Rechtsklick in die Markierung zeigt oben die **Summe der Beträge** und bietet: alle abhaken,
+  zu einem Dokument zusammenführen (nur aufeinanderfolgende), *Wert für alle setzen* (Empfänger, Typ,
+  Lieferant, Leistungsart, Währung, Steuerunterlage), Pfade kopieren, ausblenden, löschen. Strg+Z nimmt das
+  in einem Schritt zurück.
 - **⤒ Zusammenführen:** hängt das Dokument an das vorherige – auch aus einer anderen Scan-Datei. Gut, wenn ein
   Blatt in einem zweiten Scan gelandet ist.
 - **✂ Ab hier trennen:** ab der angezeigten Seite beginnt ein neues Dokument.
@@ -207,8 +216,9 @@ bei PDFs.
 | Strg+K | KI fragen |
 | Strg+I | Warum? – Erkennung erklären |
 | F2 / Doppelklick | Wert in der Liste ändern |
-| Entf | Dokument zum Löschen vormerken (in der Liste; gelöscht wird beim Ablegen) |
-| Strg+H | Dokument ausblenden (in der Liste) |
+| Entf | Dokument zum Löschen vormerken (in der Liste; gelöscht wird beim Ablegen; mehrere: alle markierten) |
+| Strg+H | Dokument ausblenden (in der Liste; bei Mehrfachauswahl alle markierten) |
+| Strg+Klick / Umschalt+Klick | in der Liste mehrere Dokumente markieren (Rechtsklick: für alle) |
 | Strg+Umschalt+L / R | angezeigte Seite 90° nach links / rechts drehen |
 | Strg+↑ / Strg+↓ | Dokument nach oben/unten |
 | Strg+Umschalt+↑ / ↓ | ganze Datei nach oben/unten |

@@ -231,6 +231,7 @@ class Session:
         self.collect_note = ""                      # warum (nichts) erkannt wird - fuer die Meldung
         self._stamps: dict = {}                      # Datei -> (Groesse, Zeit), beim Lesen erfasst (Speichern)
         self.auto_learned: list[str] = []           # beim Ablegen automatisch Gelerntes (Meldungen)
+        self.last_calc = ""                         # letzte Rechnung im Betrag (fuer die Meldung)
         self.ki_learned: list[str] = []             # 'Logo fuer X gelernt (KI-Bild und Regeln einig)'
         self._restored_files: set[Path] = set()     # aus der gespeicherten Liste (schon erledigt/bekannt)
         self._forgotten: set[Path] = set()          # abgelegt und aus dem Eingang verschwunden: wieder 'neu'
@@ -1182,9 +1183,26 @@ class Session:
         c.tables = {k: copy.deepcopy(t) for k, t in d.tables.items()}
         return c
 
+    def batch(self, label: str):
+        """Mehrere Aenderungen als EIN Schritt fuer Strg+Z (z. B. fuer alle markierten Dokumente)."""
+        from contextlib import contextmanager
+
+        @contextmanager
+        def cm():
+            if getattr(self, "_batch_depth", 0) == 0:
+                self.checkpoint(label)
+            self._batch_depth = getattr(self, "_batch_depth", 0) + 1
+            try:
+                yield
+            finally:
+                self._batch_depth -= 1
+        return cm()
+
     def checkpoint(self, label: str, kind: str = "zustand") -> None:
         """Zustand vor einer Aktion merken (Liste, Werte, Positionen, gelernte Dateien)."""
         from app.settings import data_dir
+        if getattr(self, "_batch_depth", 0):            # in batch(): schon gemerkt
+            return
         files = {}
         for name in self.UNDO_FILES:
             p = data_dir() / name
@@ -1291,6 +1309,15 @@ class Session:
             rec = recipient_for_name(value, self.profile.empfaenger)
             if rec is not None:
                 value = rec.name
+        if key == "Betrag":
+            from app.recognition.fields import calc_amount, is_formula
+            if is_formula(value):                       # Rechnung: 12.50+7.30 -> 19.80
+                res = calc_amount(value)
+                if res is None:
+                    raise ValueError(f"Rechnung im Betrag nicht lesbar: «{value.strip()}» "
+                                     "(erlaubt: Zahlen, + - * / und Klammern)")
+                self.last_calc = f"{value.strip()} = {res:.2f}"
+                value = f"{res:.2f}"
         if d.filed or d.values.get(key, "") == value.strip():
             return
         self.checkpoint(f"{key} ändern")

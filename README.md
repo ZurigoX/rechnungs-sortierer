@@ -679,6 +679,29 @@ wenn man direkt weitergeht (Strg+Enter, anderes Dokument in der Liste, Bild-Tast
 Ablegen, Schliessen). Vorher ging die Eingabe dann verloren und der Pfad blieb alt. Waehrend des Tippens zeigt
 *Ablage* den Pfad schon als Vorschau.
 
+**Betrag rechnen (ab 1.2.4):** Im Feld *Betrag* (rechts oder in der Liste) darf eine Rechnung stehen:
+`12.50+7.30`, `3*19.90`, `(100-20)/2`, auch `x`/`×` fuer mal und `:`/`÷` fuer geteilt, Zahlen wie `1'234.50`
+oder `12,50`. Beim Uebernehmen wird ausgerechnet und auf Rappen gerundet (`19.80`); im Logfenster steht
+`Betrag gerechnet: 12.50+7.30 = 19.80`. Eine unvollstaendige Rechnung (`12+`) wird nicht uebernommen. Aus dem
+PDF: *PDF* beim Betrag, ersten Betrag markieren, dann mit **gedrueckter Strg-Taste** weitere markieren - jeder
+wird dazugezaehlt (Markieren bleibt an, Esc beendet). Eine Summe wird nicht als Fundstelle gelernt.
+
+**Mehrfachauswahl in der Liste (ab 1.2.4):** Strg+Klick markiert einzelne, Umschalt+Klick einen Bereich, Strg+A
+alle. Rechtsklick in die Markierung:
+
+| Eintrag | Wirkung |
+|---|---|
+| Kopfzeile | Anzahl und **Summe der Betraege** (Dokumente ohne Betrag werden gezaehlt) |
+| Summe der Betraege kopieren | Summe in die Zwischenablage |
+| Alle abhaken / Haken bei allen entfernen | fuer alle nicht abgelegten |
+| Zu einem Dokument zusammenfuehren | nur aufeinanderfolgende, nicht abgelegte |
+| Wert fuer alle setzen | Empfaenger, Typ, Lieferant, Leistungsart, Waehrung (Auswahl oder eintippen), Steuerunterlage ja/nein |
+| Pfade kopieren | alle Dateipfade, je Zeile einer |
+| Ausblenden (Strg+H) / Loeschen beim Ablegen (Entf) | alle markierten |
+
+Jede dieser Aktionen ist **ein** Schritt fuer Strg+Z. Rechts (Maske, Vorschau) steht weiterhin das zuletzt
+angeklickte Dokument.
+
 ## Empfaenger und Unbekannt-Ordner
 Der Empfaenger bestimmt die Ablage. Passt er zu keinem Empfaenger des Profils, kommt das Dokument in den
 Unbekannt-Ordner - rechts unter *Ablage* steht dann ein ⚠-Hinweis. Namen werden tolerant zugeordnet: ohne
@@ -758,7 +781,8 @@ archiviert. Was schon in der Liste (oder ausgeblendet) ist, wird nicht doppelt a
 ## Ausblenden und Loeschen (Seiten, Dokumente, Dateien)
 Rechtsklick in der Liste > *Ausblenden* bzw. *Loeschen (beim Ablegen)* > *Seite n dieses Dokuments* /
 *Dokument* / *Ganze Datei*; in der Vorschau Rechtsklick auf eine Seite > *Diese Seite ausblenden/loeschen*.
-Tasten in der Liste: **Strg+H** Dokument ausblenden, **Entf** Dokument zum Loeschen vormerken.
+Tasten in der Liste: **Strg+H** Dokument ausblenden, **Entf** Dokument zum Loeschen vormerken (bei
+Mehrfachauswahl: alle markierten).
 - **Ausblenden** gilt je Profil und bleibt gespeichert (auch nach einem Neustart; neue Dateisuchen nehmen
   ausgeblendete Dateien nicht wieder auf). Der Knopf **Neu einlesen** in der Werkzeugleiste (zeigt die Anzahl)
   holt alles zurueck: einzelne Seiten kommen als eigene Dokumente, ganze Dateien werden neu erkannt.

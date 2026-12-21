@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, Signal
@@ -51,7 +52,9 @@ HELP = {
     "Nummer": "Rechnungs- bzw. Dokumentnummer (nicht die Kunden- oder Vertragsnummer).",
     "Datum": "Datum des Dokuments (Rechnungsdatum), Format jjjj.mm.tt.",
     "Leistungsdatum": "Tag oder Zeitraum der Leistung, z. B. 2026.12.01-2026.12.31.",
-    "Betrag": "Zu bezahlender Gesamtbetrag, z. B. 56.45 (Gutschrift: negativ).",
+    "Betrag": "Zu bezahlender Gesamtbetrag, z. B. 56.45 (Gutschrift: negativ).\n"
+              "Rechnen geht: 12.50+7.30, 3*19.90, (100-20)/2 – Enter rechnet aus.\n"
+              "Aus dem PDF: mit gedrückter Strg-Taste weitere Beträge markieren = dazuzählen.",
     "Waehrung": "Währung des Betrags: CHF, EUR, USD …",
 }
 C_FILED, C_ERROR, C_UNSURE = QColor("#d9f2d9"), QColor("#f8d0d0"), QColor("#fff4c2")
@@ -85,6 +88,7 @@ def apply_theme(app: QApplication) -> None:
 class DocModel(QAbstractTableModel):
     checkedChanged = Signal()
     valueEdited = Signal(int)
+    failed = Signal(str)             # z. B. Rechnung im Betrag nicht lesbar
 
     def __init__(self, session: Session):
         super().__init__()
@@ -170,7 +174,11 @@ class DocModel(QAbstractTableModel):
             d = self.s.docs[index.row()]
             if d.filed:
                 return False
-            self.s.set_value(index.row(), EDIT_COLS[index.column()], str(value))
+            try:
+                self.s.set_value(index.row(), EDIT_COLS[index.column()], str(value))
+            except ValueError as e:
+                self.failed.emit(str(e))
+                return False
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.s.docs) - 1, len(COLUMNS) - 1))
             self.valueEdited.emit(index.row())
             return True
@@ -671,7 +679,8 @@ class MainWindow(QMainWindow):
         self.table = QTableView()
         self.table.setModel(self.model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Mehrfachauswahl: Strg+Klick einzelne, Umschalt+Klick Bereich (Rechtsklick: fuer alle markierten)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSortingEnabled(False)                   # Reihenfolge = Verarbeitung (nach Namen)
         self.table.setItemDelegate(ListDelegate(self))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
@@ -1039,8 +1048,8 @@ class MainWindow(QMainWindow):
         sc.activated.connect(lambda: self.copy_doc_path())
         self.view.contextRequested.connect(self._view_menu)
         self.sc_delete = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self.table,
-                                   activated=lambda: self.hide_item("dokument", delete=True))
-        self.sc_hide = QShortcut(QKeySequence("Ctrl+H"), self.table, activated=lambda: self.hide_item("dokument"))
+                                   activated=lambda: self.hide_selected(delete=True))
+        self.sc_hide = QShortcut(QKeySequence("Ctrl+H"), self.table, activated=lambda: self.hide_selected())
         self.sc_hide.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.table.setAcceptDrops(True)                 # Dateien/Ordner auf die Liste ziehen
         self.table.viewport().setAcceptDrops(True)
@@ -1081,6 +1090,7 @@ class MainWindow(QMainWindow):
         self.view.currentPageChanged.connect(self._on_page)
         self.positions.tableChanged.connect(self._remember_table)
         self.model.valueEdited.connect(self._list_edited)
+        self.model.failed.connect(lambda msg: self.say(f"⚠ {msg}"))
         self.chk_xml.toggled.connect(self._xml_toggled)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop_pick)
         self.view.boundsChanged.connect(self.positions.set_bounds)
@@ -1702,6 +1712,10 @@ class MainWindow(QMainWindow):
             self.say("Im markierten Bereich wurde kein Text gefunden (bei Scans: Texterkennung nötig).")
             return
         value = normalize_value(key, text)
+        mods = QApplication.keyboardModifiers()
+        cur_amount = self.session.docs[row].values.get("Betrag", "")
+        if key == "Betrag" and mods & Qt.KeyboardModifier.ControlModifier and cur_amount:
+            return self._add_picked_amount(row, value, text)          # Strg: dazuzaehlen, Markieren bleibt an
         self.session.docs[row].picks[key] = (pdf, no, tuple(rect))   # Bereich zum Lernen merken
         w = self.inputs[key]
         if isinstance(w, QComboBox):
@@ -1714,6 +1728,30 @@ class MainWindow(QMainWindow):
         self._edited(key)
         self.say(f"{LABELS.get(key, key)} aus dem PDF übernommen: {value}"
                  + (f"  (markiert: {text})" if text != value else ""))
+
+    def _add_picked_amount(self, row: int, value: str, text: str) -> str:
+        """Strg + markieren im Feld Betrag: markierten Betrag zum bisherigen dazuzaehlen."""
+        from app.recognition.fields import parse_amount
+        if parse_amount(value) is None:
+            self.say(f"⚠ Im markierten Bereich kein Betrag gefunden: «{text}»")
+            return ""
+        d = self.session.docs[row]
+        before = d.values.get("Betrag", "")
+        try:
+            self.session.set_value(row, "Betrag", f"{before}+{value}")
+        except ValueError as e:
+            self.say(f"⚠ {e}")
+            return ""
+        self.session.last_calc = ""
+        d.picks.pop("Betrag", None)                  # Summe: kein einzelner Bereich zum Lernen
+        self._set_input("Betrag", d.values["Betrag"])
+        self.model.refresh()
+        self.table.selectRow(row)
+        self._show_target(d)
+        self._update_undo()
+        self.say(f"Betrag: {before} + {value} = {d.values['Betrag']}  (Strg gedrückt halten für weitere; "
+                 "Esc beendet das Markieren)")
+        return d.values["Betrag"]
 
     def _pick_tax_marker(self, row: int, text: str) -> str:
         """Markierten Text als Steuer-Marker uebernehmen (vorher kuerzen/anpassen moeglich)."""
@@ -3884,6 +3922,23 @@ class MainWindow(QMainWindow):
         d = self.session.docs[row]
         if d.values.get(key, "") == val.strip():
             return
+        if key == "Betrag":
+            from app.recognition.fields import is_formula
+            if is_formula(val):
+                try:
+                    self.session.set_value(row, key, val)
+                except ValueError as e:
+                    self.say(f"⚠ {e}")
+                    w.setText(d.values.get("Betrag", ""))
+                    return
+                calc, self.session.last_calc = self.session.last_calc, ""
+                w.setText(d.values.get("Betrag", ""))
+                self.say(f"Betrag gerechnet: {calc}")
+                self._update_undo()
+                self.model.refresh()
+                self.table.selectRow(row)
+                self._show_target(d)
+                return
         if key == "Leistungsart" and val.strip() and val.strip() not in self.session.categories:
             choice = self._ask_new_category(val.strip())
             if choice == "leistung":                       # war eigentlich eine Leistung
@@ -4024,6 +4079,11 @@ class MainWindow(QMainWindow):
         row = self.table.rowAt(pos.y())
         if row < 0:
             return
+        sel = self.selected_rows()
+        if row in sel and len(sel) > 1:                 # Rechtsklick in eine Mehrfachauswahl
+            m = self._multi_menu(sel)
+            m.exec(self.table.viewport().mapToGlobal(pos))
+            return
         self.table.selectRow(row)
         d = self.session.docs[row]
         m = QMenu(self)
@@ -4066,6 +4126,181 @@ class MainWindow(QMainWindow):
             for x in (sub, sub2):
                 x.setEnabled(not busy)
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ Mehrfachauswahl
+    def selected_rows(self) -> list[int]:
+        """Markierte Zeilen (aufsteigend); ohne Markierung die aktuelle."""
+        rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        rows = [r for r in rows if 0 <= r < len(self.session.docs)]
+        if not rows and self.current() >= 0:
+            rows = [self.current()]
+        return rows
+
+    def select_rows(self, rows: list[int]) -> None:
+        from PySide6.QtCore import QItemSelection, QItemSelectionModel
+        sm = self.table.selectionModel()
+        sel = QItemSelection()
+        for r in rows:
+            sel.select(self.model.index(r, 0), self.model.index(r, len(COLUMNS) - 1))
+        if rows:
+            self.table.setCurrentIndex(self.model.index(rows[-1], 1))
+        sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+
+    def amount_sum(self, rows: list[int]) -> tuple[Decimal, int]:
+        """Summe der Betraege der Zeilen und Anzahl ohne lesbaren Betrag."""
+        from app.recognition.fields import parse_amount
+        total, missing = Decimal("0"), 0
+        for r in rows:
+            v = parse_amount(self.session.docs[r].values.get("Betrag", "") or "")
+            if v is None:
+                missing += 1
+            else:
+                total += v
+        return total, missing
+
+    def _multi_menu(self, rows: list[int]) -> QMenu:
+        """Rechtsklick in eine Mehrfachauswahl: Aktionen fuer alle markierten Dokumente."""
+        docs = [self.session.docs[r] for r in rows]
+        open_rows = [r for r in rows if not self.session.docs[r].filed]
+        busy = bool(self.thread and self.thread.isRunning())
+        total, missing = self.amount_sum(rows)
+        m = QMenu(self)
+        head = m.addAction(f"{len(rows)} Dokumente markiert · Summe Beträge {total:.2f}"
+                           + (f" ({missing} ohne Betrag)" if missing else ""))
+        head.setEnabled(False)
+        m.addAction("Summe der Beträge kopieren", lambda: self.copy_amount_sum(rows))
+        m.addSeparator()
+        a = m.addAction(f"Alle abhaken ({len(open_rows)})", lambda: self.check_rows(rows, True))
+        a.setEnabled(bool(open_rows))
+        a = m.addAction("Haken bei allen entfernen", lambda: self.check_rows(rows, False))
+        a.setEnabled(any(d.checked and not d.filed for d in docs))
+        contiguous = rows == list(range(rows[0], rows[-1] + 1))
+        a = m.addAction(f"Zu einem Dokument zusammenführen ({len(rows)})", lambda: self.merge_rows(rows))
+        a.setEnabled(contiguous and len(open_rows) == len(rows) and not busy)
+        if not contiguous:
+            a.setToolTip("Nur aufeinanderfolgende Dokumente")
+        sub = m.addMenu("Wert für alle setzen")
+        for key in ("Empfaenger", "Typ", "Lieferant", "Leistungsart", "Waehrung"):
+            sub.addAction(f"{LABELS.get(key, key)}…", lambda k=key: self.set_value_rows(rows, k))
+        sub.addSeparator()
+        sub.addAction("Steuerunterlage: ja", lambda: self.set_value_rows(rows, "Steuer", "ja"))
+        sub.addAction("Steuerunterlage: nein", lambda: self.set_value_rows(rows, "Steuer", ""))
+        sub.setEnabled(bool(open_rows))
+        m.addSeparator()
+        a = m.addAction("Pfade kopieren", lambda: self.copy_paths_rows(rows))
+        m.addSeparator()
+        a = m.addAction(f"Ausblenden ({len(open_rows)})  (Strg+H)", lambda: self.hide_selected(rows=rows))
+        a.setEnabled(bool(open_rows) and not busy)
+        a = m.addAction(f"Löschen beim Ablegen ({len(open_rows)})  (Entf)",
+                        lambda: self.hide_selected(delete=True, rows=rows))
+        a.setEnabled(bool(open_rows) and not busy)
+        return m
+
+    def copy_amount_sum(self, rows: list[int]) -> str:
+        total, missing = self.amount_sum(rows)
+        QApplication.clipboard().setText(f"{total:.2f}")
+        self.say(f"Summe der Beträge von {len(rows)} Dokumenten: {total:.2f} (kopiert)"
+                 + (f" – {missing} ohne Betrag" if missing else ""))
+        return f"{total:.2f}"
+
+    def copy_paths_rows(self, rows: list[int]) -> str:
+        text = "\n".join(str(p) for r in rows for p in self.session.doc_files(r))
+        if text:
+            QApplication.clipboard().setText(text)
+            self.say(f"{len(text.splitlines())} Pfad(e) kopiert.")
+        return text
+
+    def check_rows(self, rows: list[int], on: bool) -> int:
+        self._commit_pending()
+        todo = [r for r in rows if not self.session.docs[r].filed and self.session.docs[r].checked != on]
+        if not todo:
+            return 0
+        with self.session.batch("Alle abhaken" if on else "Haken entfernen"):
+            for r in todo:
+                self.session.set_checked(r, on)
+        self.model.refresh()
+        self.select_rows(rows)
+        self._update_title()
+        self._update_undo()
+        self._say_learned()
+        self.say(f"{len(todo)} Dokument(e) " + ("abgehakt." if on else "ohne Haken."))
+        return len(todo)
+
+    def set_value_rows(self, rows: list[int], key: str, value: str | None = None) -> int:
+        """Einen Wert fuer alle markierten (nicht abgelegten) Dokumente setzen - ein Schritt fuer Strg+Z."""
+        self._commit_pending()
+        todo = [r for r in rows if not self.session.docs[r].filed]
+        if not todo:
+            return 0
+        if value is None:
+            s = self.session
+            items = {"Empfaenger": s.recipients(), "Typ": s.doctype_names(), "Lieferant": s.known_folders(),
+                     "Leistungsart": list(s.categories), "Waehrung": ["CHF", "EUR", "USD", "GBP"]}.get(key, [])
+            first = s.docs[todo[0]].values.get(key, "")
+            cur = items.index(first) if first in items else 0
+            value, ok = QInputDialog.getItem(self, "Wert für alle setzen",
+                                             f"{LABELS.get(key, key)} für {len(todo)} Dokumente:", items, cur, True)
+            if not ok:
+                return 0
+        try:
+            with self.session.batch(f"{LABELS.get(key, key)} für {len(todo)} Dokumente"):
+                for r in todo:
+                    self.session.set_value(r, key, value)
+        except ValueError as e:
+            self.say(f"⚠ {e}")
+        self.model.refresh()
+        self.select_rows(rows)
+        self._update_undo()
+        self._say_learned()
+        if self.current() >= 0:
+            self.show_doc(self.current())
+        shown = value if key != "Steuer" else ("ja" if value else "nein")
+        self.say(f"{LABELS.get(key, key)} = «{shown}» für {len(todo)} Dokument(e) gesetzt.")
+        return len(todo)
+
+    def merge_rows(self, rows: list[int]) -> bool:
+        """Aufeinanderfolgende markierte Dokumente zu einem zusammenfuehren."""
+        self._commit_pending()
+        if len(rows) < 2 or rows != list(range(rows[0], rows[-1] + 1)):
+            self.say("Zusammenführen geht nur mit aufeinanderfolgenden Dokumenten.")
+            return False
+        try:
+            with self.session.batch(f"{len(rows)} Dokumente zusammenführen"):
+                for r in range(rows[-1], rows[0], -1):
+                    self.session.merge_with_previous(r)
+        except (IndexError, ValueError) as e:
+            self.say(str(e))
+            self.model.refresh()
+            return False
+        self.model.refresh()
+        self.page_index = 0
+        self.rebuild_preview()
+        self.table.selectRow(rows[0])
+        self.show_doc(rows[0])
+        self._update_undo()
+        self.say(f"{len(rows)} Dokumente zusammengeführt.")
+        return True
+
+    def hide_selected(self, delete: bool = False, rows: list[int] | None = None) -> list[str]:
+        """Strg+H / Entf: markierte Dokumente ausblenden bzw. zum Loeschen vormerken (eins: wie bisher)."""
+        rows = self.selected_rows() if rows is None else rows
+        if len(rows) <= 1:
+            return self.hide_item("dokument", rows[0] if rows else None, delete=delete)
+        self._commit_pending()
+        if self.thread and self.thread.isRunning():
+            return []
+        msgs: list[str] = []
+        with self.session.batch(("Löschen vormerken" if delete else "Ausblenden") + f" ({len(rows)})"):
+            for r in sorted(rows, reverse=True):              # von unten: Nummern bleiben gueltig
+                if self.session.docs[r].filed:
+                    continue
+                try:
+                    msgs += self.session.hide(r, "dokument", page=0, delete=delete)
+                except (ValueError, IndexError) as e:
+                    msgs.append(f"⚠ {e}")
+        self.say("\n".join(msgs))
+        self._after_list_change(rows[0])
+        return msgs
 
     # ------------------------------------------------------------ Datei ausserhalb der App
     def _row_or_current(self, row: int | None) -> int:

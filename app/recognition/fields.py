@@ -348,6 +348,90 @@ def parse_amount(s: str) -> Decimal | None:
         return None
 
 
+_CALC_TOKEN = re.compile(r"\s*(?:(\d[\d'’]*(?:[.,]\d+)*|[.,]\d+)|([-+*/()×x÷:]))", re.I)
+
+
+def is_formula(text: str) -> bool:
+    """Enthaelt der Betrag eine Rechnung (12.50+7.30, 3*19.90, (100-20)/2)? Ein Minus vorne allein nicht."""
+    t = (text or "").strip()
+    return bool(re.search(r"[+*/()×÷:]|\d\s*[-x]\s*[\d(.,]", t[1:] if t.startswith("-") else t, re.I))
+
+
+def calc_amount(text: str) -> Decimal | None:
+    """Rechnung im Feld Betrag ausrechnen: + - * / und Klammern, Zahlen wie 1'234.50 oder 12,50; auch × x ÷ :.
+    Ergebnis auf Rappen gerundet; None, wenn nicht lesbar (oder geteilt durch 0)."""
+    from decimal import ROUND_HALF_UP, DivisionByZero
+    toks: list[tuple[str, object]] = []
+    pos, t = 0, (text or "").strip()
+    while pos < len(t):
+        m = _CALC_TOKEN.match(t, pos)
+        if not m or m.end() == pos:
+            if t[pos:].strip() == "":
+                break
+            return None
+        if m.group(1):
+            v = parse_amount(m.group(1))
+            if v is None:
+                return None
+            toks.append(("n", v))
+        else:
+            op = m.group(2).lower()
+            toks.append(("o", {"×": "*", "x": "*", "÷": "/", ":": "/"}.get(op, op)))
+        pos = m.end()
+    if not toks:
+        return None
+    i = 0
+
+    def peek():
+        return toks[i] if i < len(toks) else ("", None)
+
+    def factor():
+        nonlocal i
+        kind, v = peek()
+        if kind == "o" and v in "+-":
+            i += 1
+            f = factor()
+            return -f if v == "-" else f
+        if kind == "o" and v == "(":
+            i += 1
+            r = expr()
+            if peek() != ("o", ")"):
+                raise ValueError("Klammer fehlt")
+            i += 1
+            return r
+        if kind == "n":
+            i += 1
+            return v
+        raise ValueError("Zahl erwartet")
+
+    def term():
+        nonlocal i
+        r = factor()
+        while peek()[0] == "o" and peek()[1] in "*/":
+            op = peek()[1]
+            i += 1
+            f = factor()
+            r = r * f if op == "*" else r / f
+        return r
+
+    def expr():
+        nonlocal i
+        r = term()
+        while peek()[0] == "o" and peek()[1] in "+-":
+            op = peek()[1]
+            i += 1
+            f = term()
+            r = r + f if op == "+" else r - f
+        return r
+    try:
+        r = expr()
+        if i != len(toks):
+            return None
+        return Decimal(r).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (ValueError, ZeroDivisionError, DivisionByZero, InvalidOperation, ArithmeticError):
+        return None
+
+
 def find_amount(text: str) -> Found | None:
     # (Prioritaet, Betrag, Stichwort): hoechste Prioritaet, darin groesster Betrag
     best: tuple[int, Decimal, str] | None = None
