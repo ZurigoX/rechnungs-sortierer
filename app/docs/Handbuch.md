@@ -94,9 +94,8 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 | **Zusatz** | freier Text für den Dateinamen, z. B. «Knie MRI»; ersetzt im Dateinamen die Leistung |
 | **Nummer**, **Datum**, **Leistungsdatum**, **Betrag**, **Währung** | Datum immer als `jjjj.mm.tt` |
 | **Steuer** | Haken: zusätzlich eine Kopie in den Steuerordner (Kapitel 9) |
-| **Zweiter Ort** | zusätzliche Kopie in einen weiteren Ordner (Kapitel 9) |
 | **Bezahlt** | Datum für den Bezahlt-Stempel (Kapitel 8) |
-| **Ablage** | Ergebnis: Ordner und Dateiname; 📂 öffnet den Zielordner |
+| **Ablage** | Ergebnis: Ordner und Dateiname, Steuerordner, zweiter Ort; 📂 öffnet den Ordner, ✎ ändert ihn (Kapitel 7 und 9) |
 
 ## 5. Werte korrigieren
 - **Eintippen** – rechts im Feld oder direkt in der Liste (Doppelklick oder F2). Übernommen wird beim Verlassen
@@ -141,10 +140,13 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 - **Rückgängig** nach dem Ablegen löscht die abgelegten Dateien (samt Kopien) und holt die Originale aus dem
   Archiv zurück. Eine Datei, die seither verändert wurde, bleibt.
 - Abgelegte Dokumente sind gesperrt. Ändern: Rückgängig, korrigieren, erneut ablegen.
-- **Eigener Ablageort:** Unter *Ablage* rechts **📁 Ablageort wählen…** und den Ordner aussuchen. Die App merkt
-  sich den Ort für diesen **Lieferanten und Typ** (z. B. Koller Liegenschaften / Kontoauszug) – er gilt sofort
-  für die gleichen Dokumente in der Liste und künftig. Wieder entfernen: Pfeil am Knopf › *Gelernten Ablageort
-  entfernen*. Zuerst Lieferant und Typ richtig stellen, dann den Ort wählen.
+- **Eigener Ablageort:** Unter *Ablage* rechts auf **✎** hinter dem Ziel klicken:
+  - *Anderen Ordner – nur für dieses Dokument…*: gilt nur hier, nichts wird gelernt.
+  - *Anderen Ordner – merken für Lieferant / Typ…*: die App merkt sich den Ort für diesen **Lieferanten und Typ**
+    (z. B. Koller Liegenschaften / Kontoauszug) – er gilt sofort für die gleichen Dokumente in der Liste und
+    künftig. Zuerst Lieferant und Typ richtig stellen, dann den Ort wählen.
+  - *Eigenen Ort entfernen* / *Gelernten Ort entfernen*: wieder wie vorher.
+  Hinter dem Ziel steht dann [nur dieses Dokument] bzw. [gelernt: Lieferant / Typ].
 
 ## 8. Bezahlt-Stempel
 Im Feld **Bezahlt** ein Datum eintragen (`2026.12.24`, `24.12.2026`, `25. Dezember 2026`), über 📅 wählen,
@@ -159,8 +161,12 @@ Anmerkung, die Seite selbst bleibt unverändert.
 ## 9. Steuerunterlagen und zweiter Ort
 - **Steuer:** Haken setzen (bei Steuerausweisen, Zinsausweisen, Spendenbestätigungen setzt die App ihn selbst).
   Das Dokument wird normal abgelegt und zusätzlich in den Steuerordner des Profils kopiert, z. B. `…\2026\`.
-- **Zweiter Ort:** einen der letzten 20 Ordner wählen oder *Ordner wählen…*; ✕ = keine Kopie. Geht zusammen
-  mit dem Steuer-Haken.
+  Anderer Steuerordner für ein einzelnes Dokument: **✎** hinter der Zeile *Steuerordner* (wird nicht gemerkt;
+  *Zurück auf den Steuerordner des Profils* hebt es auf).
+- **Zweiter Ort:** **✎** hinter *+ Zweiter Ort hinzufügen* bzw. hinter dem zweiten Ort: Ordner nur für dieses
+  Dokument, einer der *Letzten Orte*, oder *merken für Lieferant / Typ* (dann bekommt z. B. jeder Kontoauszug von
+  Koller automatisch eine Kopie dort). *Keine Kopie* gilt nur für dieses Dokument. Geht zusammen mit dem
+  Steuer-Haken.
 - Rückgängig entfernt auch diese Kopien.
 
 ## 10. Positionen (Rechnungszeilen)
@@ -467,6 +473,7 @@ ersten Mal einen C-Compiler selbst (braucht Internet).
 | unerwartete Fehler | `%APPDATA%\rechnungs-sortierer\fehler.log` |
 | ausführliche Aufzeichnung | *Hilfe › Debug-Protokoll aufzeichnen*, Problem nachstellen, *Debug-Protokoll öffnen* (`debug.log`); danach wieder ausschalten (macht die App langsamer) |
 | App reagiert nicht | `haenger.log` (wird ab 15 s Stillstand selbst geschrieben) |
+| Protokolle zu gross? | *Hilfe › Protokolle (Grösse, aufräumen)…*: Grössen, *Jetzt aufräumen*. Die App räumt auch selbst auf (einmal am Tag): `debug.log` max. 5 MB, `fehler.log`/`haenger.log` max. 1 MB, je 3 alte Dateien, alte nach 30 Tagen weg; Ablage-Protokolle werden nie gelöscht, nach 3 Monaten je Jahr zusammengefasst; das Protokoll unten im Fenster zeigt die letzten 5000 Zeilen und ist nach dem Neustart leer |
 | Ablage-Protokolle | `protokolle\` im Datenordner; Rückgängig nach dem Schliessen: `rs --rueckgaengig letzte` |
 | fehlende Programme, Ordner, Modelle | *Hilfe › Systemprüfung* |
 

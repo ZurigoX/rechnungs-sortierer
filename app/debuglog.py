@@ -1,7 +1,8 @@
 """Debug-Protokoll: zeichnet (fast) alles mit Zeit und Dauer auf - fuer die Fehlersuche.
 
 Einschalten: Menue Hilfe > Debug-Protokoll (oder settings.json "debug_protokoll": true).
-Datei: <Datenordner>\\debug.log (wird bei 5 MB gewechselt, 3 alte Dateien bleiben: debug.log.1 ...).
+Datei: <Datenordner>\\debug.log (wird bei 5 MB gewechselt, 3 alte Dateien bleiben: debug.log.1 ...; einstellbar,
+siehe app/logs.py).
 
 Je Zeile: Zeit mit Millisekunden, Thread (HAUPT = Oberflaeche), Text. Mit timed() gemessene Schritte
 stehen mit Dauer da; dauert ein Schritt im Hauptfenster laenger als SLOW_MAIN Sekunden, steht '!! LANGSAM'
@@ -48,7 +49,12 @@ def enable(on: bool) -> None:
             h.close()
         _enabled = bool(on)
         if _enabled:
-            h = RotatingFileHandler(path(), maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+            try:
+                from app import logs
+                mb, keep, _, _ = logs.limits()
+            except Exception:
+                mb, keep = 5, 3
+            h = RotatingFileHandler(path(), maxBytes=mb * 1024 * 1024, backupCount=keep, encoding="utf-8")
             h.setFormatter(logging.Formatter("%(message)s"))
             _logger.addHandler(h)
             _logger.setLevel(logging.DEBUG)

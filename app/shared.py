@@ -124,6 +124,8 @@ def flatten(base: Path | None = None) -> dict[str, object]:
                 for a in v:
                     if str(a).strip():
                         out[f"alias|{str(a).strip()}"] = folder
+            elif k == "kopie":                                 # zweiter Ort: volle Pfade dieses Rechners
+                continue
             elif k == "ablage" and isinstance(v, dict):    # gelernter Ablageort: nur relative (persoenlich sonst)
                 from app.session import _is_abs
                 rel = {t: p for t, p in v.items() if isinstance(p, str) and p and not _is_abs(p)}

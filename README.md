@@ -303,7 +303,7 @@ dem naechsten Start; `--datenordner standard` = zurueck, `--datenordner` ohne Or
 | `fenster.json` | Fenstergroessen und Aufteilung |
 | `tessdata\` | eigene Sprachdaten fuer Tesseract |
 | `cache\`, `seitencache\`, `vorschau\`, `anhaenge\`, `gedreht\` | Zwischenspeicher (lokale Kopien, OCR-Text, Vorschau-PDFs, Mail-Anhaenge, gedrehte Scans) |
-| `fehler.log`, `debug.log`, `haenger.log`, `office_haenger.json` | Fehlersuche |
+| `fehler.log`, `debug.log`, `haenger.log`, `office_haenger.json` | Fehlersuche (begrenzt, siehe *Protokolle klein halten*) |
 | `sicherung\` | Sicherungen vor *Gelerntes zuruecksetzen* |
 
 Das Datenpaket (Export) enthaelt den ganzen Datenordner ausser `fehler.log` - also auch die Zwischenspeicher
@@ -337,6 +337,8 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `kopie_verlauf` | | letzte 20 Ordner fuer *Zweiter Ort* |
 | `bau_setup`, `ordner_installation`, `ordner_daten` | an | *Programm bauen* mit Setup; zuletzt gewaehlte Ordner |
 | `debug_protokoll`, `systempruefung_version` | aus | Debug-Protokoll; Systempruefung fuer diese Version schon gezeigt |
+| `protokoll_max_mb`, `protokoll_anzahl`, `protokoll_tage` | 5, 3, 30 | debug.log wechseln ab MB (fehler.log/haenger.log ab 1 MB); so viele alte Dateien behalten; alte Dateien nach Tagen loeschen |
+| `ablage_protokoll_monate`, `protokoll_letzte_pflege` | 3, leer | Ablage-Protokolle aelter als Monate je Jahr zusammenfuehren; Datum des letzten Aufraeumens |
 | `update_kanal` | `release` | Update-Kanal: `release` (nur stabile) oder `rc` (auch Release Candidates) |
 | `update_repo`, `update_pruefen`, `update_letzte_pruefung` | `ZurigoX/rechnungs-sortierer`, an, leer | Update aus der App: GitHub-Repo; beim Start einmal am Tag suchen; Datum der letzten Suche |
 | `update_token` | leer | GitHub-Token fuer ein privates Repo (Windows: DPAPI-verschluesselt; *Hilfe > Update-Zugang*) |
@@ -475,6 +477,19 @@ Installationspakete/Setup und fuer Benutzerdaten; gibt es ihn nicht mehr, z. B. 
 Desktop). Auch *Datei > Programm bauen* fragt, wohin Paket und Setup kopiert werden.
 Bildschirm: ab 1024x768 nutzbar; beim ersten Start passt sich das Fenster dem Bildschirm an.
 Unerwartete Fehler stehen in `%APPDATA%\rechnungs-sortierer\fehler.log`.
+
+### Protokolle klein halten (ab 1.2.2-rc2)
+| Datei | Grenze |
+|---|---|
+| `debug.log` | bei `protokoll_max_mb` (5 MB) gewechselt, `protokoll_anzahl` (3) alte bleiben (`debug.log.1` …) |
+| `fehler.log`, `haenger.log` | ebenso, aber schon bei 1 MB |
+| alte Dateien (`*.log.1` …) | nach `protokoll_tage` (30) Tagen geloescht; die aktuelle Datei bleibt |
+| `protokolle\ablage_*.csv` | **nie geloescht** (daran erkennt die App schon Abgelegtes). Aelter als `ablage_protokoll_monate` (3) Monate: je Jahr in `ablage_2025.csv` zusammengefuehrt, keine Zeile geht verloren |
+| Log-Fenster unten | die letzten 5000 Zeilen; nach dem Neustart leer |
+
+Aufgeraeumt wird beim Start hoechstens einmal am Tag still im Hintergrund (`protokoll_letzte_pflege`).
+*Hilfe > Protokolle (Groesse, aufraeumen)…* zeigt die Groessen, *Jetzt aufraeumen* und *Ordner oeffnen*.
+`rs --rueckgaengig letzte` nimmt nur ein einzelnes Ablegen zurueck, nie eine Jahresdatei. Modul: `app/logs.py`.
 
 ### Fensteraufteilung
 Alle Bereiche lassen sich mit der Maus an den grauen Trenngriffen (blau beim Darueberfahren) in der Groesse
@@ -700,10 +715,26 @@ unveraendert, abgelegt wird aufrecht; Strg+Z nimmt es zurueck. Nur PDF-Seiten (n
   noch nicht (entsteht beim Ablegen), oeffnet sich der naechste vorhandene darueber. Rechtsklick in der Liste:
   *Zielordner aller Dokumente oeffnen* (je Ordner einmal; ab 9 Ordnern mit Rueckfrage).
 
+## Orte aendern (✎ je Zielzeile)
+Unter *Ablage* rechts steht jede Zielzeile mit 📂 (Ordner oeffnen) und ✎ (Ort aendern, ab 1.2.2-rc2):
+
+| Zeile | ✎ bietet | gelernt? |
+|---|---|---|
+| Ablage | anderer Ordner nur fuer dieses Dokument; anderer Ordner gemerkt fuer Lieferant/Typ; eigenen Ort entfernen; gelernten Ort entfernen | ja (`ablage`, siehe *Ordner und Dateinamen*) |
+| Steuerordner | anderer Ordner nur fuer dieses Dokument; zurueck auf den Steuerordner des Profils | nein |
+| Zweiter Ort | Ordner nur fuer dieses Dokument; *Letzte Orte* (letzte 20); Ordner gemerkt fuer Lieferant/Typ; gelernten entfernen; keine Kopie | ja (`kopie`) |
+
+Ein gelernter Ort steht mit `[gelernt: Lieferant / Typ]`, ein eigener mit `[nur dieses Dokument]` da. Fehlt ein
+zweiter Ort, steht *+ Zweiter Ort hinzufuegen ✎*. Der gelernte zweite Ort liegt in `lieferanten.json`
+(`{"Koller Liegenschaften AG": {"kopie": {"Kontoauszug": "D:\\Buchhaltung\\Belege"}}}`) - als voller Pfad
+nur fuer diesen Rechner, darum wird er beim Teilen des Gelernten nicht mitgegeben. *Keine Kopie* gilt nur fuer das
+Dokument (der gelernte Ort bleibt). Strg+Z nimmt jede Aenderung zurueck; eigene Orte bleiben beim Neustart
+erhalten (gespeicherte Liste).
+
 ## Zweiter Ort (Kopie)
-Feld **Zweiter Ort** in der Maske: beim Ablegen kommt zusaetzlich eine Kopie in diesen Ordner - unabhaengig
-vom Haken *Steuerunterlage* (beides zusammen geht: Ablage + Steuerordner + zweiter Ort). Zur Auswahl stehen
-die letzten 20 Ordner; *Ordner waehlen…* fuer einen neuen, ✕ = keine Kopie. Die Kopie ist die gestempelte
+Zweiter Ort (✎ in der Zeile *Zweiter Ort*, siehe oben): beim Ablegen kommt zusaetzlich eine Kopie in diesen
+Ordner - unabhaengig vom Haken *Steuerunterlage* (beides zusammen geht: Ablage + Steuerordner + zweiter Ort).
+Bis 1.2.2-rc1 war das ein Auswahlfeld in der Maske. Die Kopie ist die gestempelte
 Datei; ein spaeterer Bezahlt-Stempel (Rechtsklick) stempelt sie mit. *Rueckgaengig* nach dem Ablegen
 loescht auch die Kopie (wie die Steuerkopie; nicht, wenn sie seither veraendert wurde).
 
@@ -971,14 +1002,15 @@ kurz/lang); leer = allgemeine Vorlage. {Leistung} = genaue Leistung (z. B. Inter
 - Unterordner nach Dokumenttyp nur, wenn fuer den Lieferanten so bestimmt (`typ_unterordner`):
   "auto" = nur wenn der Lieferanten-Ordner schon Typ-Unterordner hat; je Lieferant in
   `lieferanten.json` ueberschreibbar, z. B. `{"Swisscom": {"typ_unterordner": true}}`.
-- **Ablageort von Hand (ab 1.2.2):** Knopf *📁 Ablageort waehlen…* unter der Ablage rechts: Ordner waehlen, in den
-  das Dokument kommt. Gelernt wird er je **Lieferant und Typ** (`lieferanten.json`, Schluessel `ablage`,
+- **Ablageort von Hand (ab 1.2.2):** ✎ hinter der Ablage-Zeile rechts (siehe *Orte aendern*): Ordner waehlen,
+  in den das Dokument kommt - *nur fuer dieses Dokument* (wird nicht gelernt, gilt vor dem gelernten Ort) oder
+  *merken fuer Lieferant/Typ*. Gelernt wird er je **Lieferant und Typ** (`lieferanten.json`, Schluessel `ablage`,
   z. B. `{"Koller Liegenschaften AG": {"ablage": {"Kontoauszug": "Koller Liegenschaften AG\\Bank"}}}`) und gilt
   sofort fuer alle Dokumente dieses Lieferanten/Typs in der Liste und kuenftig; danach kommt keine Vorlage und kein
   Typ-Unterordner mehr dazu, nur der Dateiname. Liegt der Ordner in der Ablage des Empfaengers, wird er relativ
   gespeichert (gilt auch fuer andere Benutzer und wird beim Teilen des Gelernten mitgegeben), sonst als voller
   Pfad (nur fuer diesen Rechner, wird nicht geteilt). Ohne Typ gilt er fuer alle Typen des Lieferanten (`*`).
-  Pfeil am Knopf: *Gelernten Ablageort entfernen*. Strg+Z nimmt beides zurueck.
+  ✎ > *Gelernten Ort entfernen*. Strg+Z nimmt alles zurueck.
 
 ## Erkennung
 - Dokumenttyp (Rechnung, Mahnung, Gutschrift, Vertrag, Police, Kontoauszug, Anleitung, Infoschreiben,

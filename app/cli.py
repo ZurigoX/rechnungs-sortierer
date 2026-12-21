@@ -988,7 +988,8 @@ def _settings_cmd(pairs: list[str], profile_name: str | None = None) -> int:
 
 def _undo_cmd(which: str) -> int:
     if which == "letzte":
-        files = sorted(protocols_dir().glob("ablage_*.csv"))
+        from app.logs import STAMPED                # nicht die Jahresdateien (ablage_2025.csv)
+        files = sorted(p for p in protocols_dir().glob("ablage_*.csv") if STAMPED.match(p.name))
         if not files:
             print("Kein Ablage-Protokoll gefunden.")
             return 2

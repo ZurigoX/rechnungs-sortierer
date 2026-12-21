@@ -90,7 +90,10 @@ class Doc:
     learned_sig: str = ""          # Stand der Werte beim letzten Lernen (nicht doppelt lernen)
     tax_path: Path | None = None   # Kopie im Steuerordner (Steuerunterlage)
     stamp_pos: str = ""            # Ort des Bezahlt-Stempels ('' = Einstellung; Ecke oder 'x,y' aus der Vorschau)
-    copy_dir: str = ""             # zweiter Ort: Kopie beim Ablegen zusaetzlich hierhin ('' = keine)
+    copy_dir: str = ""             # zweiter Ort nur fuer dieses Dokument ('' = keiner bzw. der gelernte)
+    copy_off: bool = False         # bewusst keine Kopie (auch wenn fuer Lieferant/Typ ein zweiter Ort gelernt ist)
+    place_dir: str = ""            # Ablageort nur fuer dieses Dokument (voller Pfad; '' = gelernt bzw. Vorlage)
+    tax_dir_override: str = ""     # Steuerordner nur fuer dieses Dokument ('' = wie im Profil)
     copy_path: Path | None = None  # die Kopie am zweiten Ort (nach dem Ablegen)
 
     @property
@@ -837,6 +840,7 @@ class Session:
                     "parts": [[str(p.pdf), p.page_from, p.page_to] for p in d.parts],
                     "values": d.values, "detected": d.detected, "confidence": d.confidence,
                     "checked": d.checked, "stempel_ort": d.stamp_pos, "kopie_ordner": d.copy_dir,
+                    "keine_kopie": d.copy_off, "ablage_ort": d.place_dir, "steuer_ort": d.tax_dir_override,
                     "tables": [{"pdf": str(k[0]), "seite": k[1], "tabelle": asdict(t)} for k, v in d.tables.items()
                                for t in ([v] if isinstance(v, Table) else (v or []))]
                     + [{"pdf": str(k[0]), "seite": k[1], "tabelle": None} for k, v in d.tables.items() if not v],
@@ -925,6 +929,9 @@ class Session:
                 d.checked = bool(raw.get("checked"))
                 d.stamp_pos = str(raw.get("stempel_ort") or "")
                 d.copy_dir = str(raw.get("kopie_ordner") or "")
+                d.copy_off = bool(raw.get("keine_kopie"))
+                d.place_dir = str(raw.get("ablage_ort") or "")
+                d.tax_dir_override = str(raw.get("steuer_ort") or "")
                 for t in raw.get("tables") or []:
                     try:
                         key = (Path(t["pdf"]), int(t["seite"]))
@@ -989,8 +996,8 @@ class Session:
         from app.formats import keeps_original
         if len(d.parts) == 1 and keeps_original(d.parts[0].pdf):
             t.ext = d.parts[0].pdf.suffix.lower()        # Original behalten: Endung bleibt
-        place = self.place_for(v) if supplier else ""
-        if place:                                        # gelernter Ablageort (Lieferant/Typ)
+        place = d.place_dir or (self.place_for(v) if supplier else "")
+        if place:                                        # eigener (Dokument) oder gelernter Ablageort (Lieferant/Typ)
             t.type_part, t.supplier_part = None, None
             if _is_abs(place):
                 t.folder = []
@@ -1011,31 +1018,76 @@ class Session:
                 and _folder_key(k) in keys]
         return next((k for k in hits if k == supplier), hits[0] if hits else None)
 
-    def place_for(self, v: dict) -> str:
-        """Gelernter Ablageort fuer Lieferant + Typ (lieferanten.json 'ablage': {Typ: Ordner}); '' = keiner.
-        Ordner relativ zur Ablage des Empfaengers oder absolut. '*' gilt fuer alle Typen des Lieferanten."""
+    def place_for(self, v: dict, kind: str = "ablage") -> str:
+        """Gelernter Ort fuer Lieferant + Typ (lieferanten.json kind: {Typ: Ordner}); '' = keiner.
+        kind 'ablage': Ablageort, relativ zur Ablage des Empfaengers oder absolut; 'kopie': zweiter Ort (absolut).
+        '*' gilt fuer alle Typen des Lieferanten."""
         sup = (v.get("Lieferant") or "").strip()
         if not sup:
             return ""
         key = self._supplier_entry(sup, self.supplier_settings)
-        places = (self.supplier_settings.get(key) or {}).get("ablage") if key else None
+        places = (self.supplier_settings.get(key) or {}).get(kind) if key else None
         if not isinstance(places, dict):
             return ""
         typ = (v.get("Typ") or "").strip()
         hit = places.get(typ) or next((p for k, p in places.items() if typ and k.casefold() == typ.casefold()), "")
         return str(hit or places.get("*") or "").strip()
 
-    def set_place(self, i: int, folder: str) -> str:
-        """Ablageort fuer dieses Dokument von Hand waehlen - wird fuer Lieferant + Typ gelernt (gilt sofort auch
-        fuer die anderen Dokumente in der Liste und kuenftig). folder '' = gelernten Ort entfernen."""
-        from app import lists
+    def place_source(self, d: Doc) -> str:
+        """Woher der Ablageort kommt: 'dokument', 'gelernt' oder '' (Vorlage)."""
+        return "dokument" if d.place_dir else "gelernt" if self.place_for(d.values) else ""
+
+    def set_doc_place(self, i: int, folder: str) -> str:
+        """Ablageort nur fuer dieses Dokument ('' = wieder gelernt bzw. nach Vorlage). Nichts wird gelernt."""
         d = self.docs[i]
         if d.filed:
             raise ValueError("Schon abgelegt.")
-        sup = (d.values.get("Lieferant") or "").strip()
-        if not sup:
-            raise ValueError("Zuerst den Lieferanten angeben – der Ablageort wird je Lieferant und Typ gelernt.")
-        typ = (d.values.get("Typ") or "").strip() or "*"
+        folder = str(Path(folder)) if folder else ""
+        if folder == d.place_dir:
+            return ""
+        self.checkpoint("Ablageort (Dokument)")
+        d.place_dir = folder
+        self._plan(d)
+        return f"Ablageort nur für {d.label}: {folder}" if folder else f"Eigener Ablageort entfernt: {d.label}"
+
+    def set_doc_tax_dir(self, i: int, folder: str) -> str:
+        """Steuerordner nur fuer dieses Dokument ('' = wie im Profil). Wird nicht gelernt."""
+        d = self.docs[i]
+        if d.filed:
+            raise ValueError("Schon abgelegt.")
+        folder = str(Path(folder)) if folder else ""
+        if folder == d.tax_dir_override:
+            return ""
+        self.checkpoint("Steuerordner (Dokument)")
+        d.tax_dir_override = folder
+        return (f"Steuerordner nur für {d.label}: {folder}" if folder else
+                f"Steuerordner wieder wie im Profil: {d.label}")
+
+    def copy_dir_for(self, d: Doc) -> str:
+        """Zweiter Ort, der beim Ablegen gilt: eigener des Dokuments, sonst der gelernte (ausser 'keine Kopie')."""
+        if d.copy_dir:
+            return d.copy_dir
+        if d.copy_off:
+            return ""
+        return self.place_for(d.values, "kopie")
+
+    def copy_source(self, d: Doc) -> str:
+        """'dokument', 'gelernt' oder '' (keine Kopie)."""
+        return "dokument" if d.copy_dir else "gelernt" if self.copy_dir_for(d) else ""
+
+    def set_copy_learned(self, i: int, folder: str) -> str:
+        """Zweiten Ort fuer Lieferant + Typ lernen (voller Pfad; '' = gelernten entfernen)."""
+        d = self.docs[i]
+        msg = self._learn_place(i, "kopie", str(Path(folder)) if folder else "", "Zweiter Ort")
+        d.copy_dir, d.copy_off = "", False                # ab jetzt gilt der gelernte
+        if folder:
+            remember_copy_dir(str(Path(folder)))
+        return msg
+
+    def set_place(self, i: int, folder: str) -> str:
+        """Ablageort fuer dieses Dokument von Hand waehlen - wird fuer Lieferant + Typ gelernt (gilt sofort auch
+        fuer die anderen Dokumente in der Liste und kuenftig). folder '' = gelernten Ort entfernen."""
+        d = self.docs[i]
         stored = ""
         if folder:
             root = self.router.route_for(d.values.get("Empfaenger", "")).root
@@ -1050,23 +1102,38 @@ class Session:
                     pass
             if not stored:
                 raise ValueError("Das ist die Ablage selbst – bitte einen Ordner darin wählen.")
-        self.checkpoint("Ablageort")
+        msg = self._learn_place(i, "ablage", stored, "Ablageort")
+        d.place_dir = ""                                   # ab jetzt gilt der gelernte
+        self._plan(d)
+        return msg
+
+    def _learn_place(self, i: int, kind: str, stored: str, what_label: str) -> str:
+        from app import lists
+        d = self.docs[i]
+        if d.filed:
+            raise ValueError("Schon abgelegt.")
+        sup = (d.values.get("Lieferant") or "").strip()
+        if not sup:
+            raise ValueError(f"Zuerst den Lieferanten angeben – der {what_label} wird je Lieferant und Typ gelernt.")
+        typ = (d.values.get("Typ") or "").strip() or "*"
+        self.checkpoint(what_label)
         raw = lists.supplier_settings_raw()
         key = self._supplier_entry(sup, raw) or sup
         spec = raw.setdefault(key, {})
-        places = spec.get("ablage") if isinstance(spec.get("ablage"), dict) else {}
+        places = spec.get(kind) if isinstance(spec.get(kind), dict) else {}
         if stored:
             places[typ] = stored
         else:
             places.pop(typ, None)
         if places:
-            spec["ablage"] = places
+            spec[kind] = places
         else:
-            spec.pop("ablage", None)
+            spec.pop(kind, None)
         lists._write(lists.suppliers_path(), raw)
         self.reload_lists()
         what = f"{sup} / {typ if typ != '*' else 'alle Typen'}"
-        msg = (f"Ablageort für {what} gelernt: {stored}" if stored else f"Gelernter Ablageort für {what} entfernt")
+        msg = (f"{what_label} für {what} gelernt: {stored}" if stored else
+               f"Gelernter {what_label} für {what} entfernt")
         self.learned.append(msg + " (lieferanten.json)")
         return msg
 
@@ -1504,7 +1571,7 @@ class Session:
                 self.learn_confirmed(d, corrections=getattr(self.settings, "lernen_beim_pruefen", True))
                 if d.values.get("Steuer") == "ja":
                     d.message = self._file_tax_copy(writer, d)
-                if d.copy_dir:
+                if self.copy_dir_for(d):
                     note = self._file_second_copy(writer, d)
                     d.message = f"{d.message}; {note}" if d.message else note
                 if self.profile.xml_on(self.settings):
@@ -1535,6 +1602,8 @@ class Session:
         from app.recognition.tax import target_dir
         if d.values.get("Steuer") != "ja":
             return None
+        if d.tax_dir_override:
+            return Path(d.tax_dir_override)
         return target_dir(self.profile, d.values, d.row.get("text", ""))
 
     def _file_tax_copy(self, writer: Writer, d: Doc) -> str:
@@ -1568,7 +1637,7 @@ class Session:
 
     def _file_second_copy(self, writer: Writer, d: Doc) -> str:
         """Kopie am zweiten Ort (zusaetzlich zu Ablage und Steuerordner). Liefert eine Meldung."""
-        folder = Path(d.copy_dir)
+        folder = Path(self.copy_dir_for(d))
         res = writer.copy_tax(Path(d.path), folder, d.parts[0].pdf, f"{d.parts[0].page_from}-{d.parts[0].page_to}",
                               action="kopie", label="Zweiter Ort")
         if res.path:
@@ -1582,10 +1651,11 @@ class Session:
         """Zweiten Ort fuer dieses Dokument setzen ('' = keine Kopie); kommt in die Liste der letzten Orte."""
         d = self.docs[i]
         folder = (folder or "").strip()
-        if d.filed or d.copy_dir == folder:
+        if d.filed or (d.copy_dir == folder and d.copy_off == (not folder)):
             return
         self.checkpoint("Zweiter Ort")
         d.copy_dir = folder
+        d.copy_off = not folder                       # '' = bewusst keine Kopie (auch keine gelernte)
         if folder:
             remember_copy_dir(folder)
 

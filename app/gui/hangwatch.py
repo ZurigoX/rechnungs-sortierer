@@ -67,8 +67,9 @@ class HangWatch:
 
     def _dump(self, stale: float) -> None:
         try:
+            from app import logs
             p = log_path()
-            with open(p, "a", encoding="utf-8") as f:
+            with logs.open_append(p) as f:
                 f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}: Oberflaeche reagiert seit {stale:.0f} s "
                         f"nicht =====\n")
                 try:

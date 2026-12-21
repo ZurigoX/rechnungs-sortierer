@@ -627,6 +627,8 @@ class MainWindow(QMainWindow):
         self.act_debug.setToolTip("Zeichnet fast alles mit Zeit und Dauer in debug.log auf (Datenordner) – "
                                   "für die Fehlersuche. Macht die App etwas langsamer.")
         m_help.addAction("Debug-Protokoll öffnen", self.open_debug_log)
+        m_help.addAction("Protokolle (Grösse, aufräumen)…", lambda: self.show_logs()).setToolTip(
+            "Wie gross debug.log, fehler.log, haenger.log und die Ablage-Protokolle sind; alte jetzt aufräumen")
         m_help.addSeparator()
         self.act_syscheck = m_help.addAction("Systemprüfung (Texterkennung, Ollama, KI-Modelle, Ordner)…",
                                              lambda: self.system_check())
@@ -813,25 +815,6 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.chk_tax, 1)
         tl.addWidget(self.btn_tax_pick)
         form.addRow("Steuer", tax_w)
-        # Zweiter Ort: Kopie beim Ablegen zusaetzlich in einen Ordner (letzte 20 zur Auswahl)
-        self.cb_copy = QComboBox()
-        self.cb_copy.setMinimumContentsLength(20)
-        self.cb_copy.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cb_copy.setToolTip("Beim Ablegen zusätzlich eine Kopie in diesen Ordner (geht zusammen mit "
-                                "«Steuerunterlage»).\nDie letzten 20 Ordner stehen zur Auswahl; «Ordner wählen…» "
-                                "für einen neuen. Rückgängig löscht auch die Kopie.")
-        self.cb_copy.activated.connect(self._copy_chosen)
-        self.btn_copy_clear = QToolButton()
-        self.btn_copy_clear.setText("✕")
-        self.btn_copy_clear.setAutoRaise(True)
-        self.btn_copy_clear.setToolTip("Keine Kopie an einen zweiten Ort")
-        self.btn_copy_clear.clicked.connect(lambda: self._set_copy_dir(""))
-        copy_w = QWidget()
-        cl = QHBoxLayout(copy_w)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.addWidget(self.btn_copy_clear)
-        cl.addWidget(self.cb_copy, 1)
-        form.addRow("Zweiter Ort", copy_w)
         # Bezahlt-Stempel
         self.ed_paid = QLineEdit()
         self.ed_paid.setPlaceholderText("jjjj.mm.tt – leer = kein Stempel")
@@ -903,7 +886,8 @@ class MainWindow(QMainWindow):
         self.lbl_target.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         self.lbl_target.setToolTip("📂 öffnet den Zielordner (gibt es ihn noch nicht: den nächsten vorhandenen "
-                                   "darüber)")
+                                   "darüber)\n✎ ändert den Ort: nur für dieses Dokument oder gemerkt für "
+                                   "Lieferant/Typ")
         self.lbl_target.linkActivated.connect(self._target_link)
         self._target_dirs: list = []
         self.btn_open_targets = QToolButton()
@@ -914,22 +898,10 @@ class MainWindow(QMainWindow):
         self.lbl_info = QLabel()
         self.lbl_info.setWordWrap(True)
         self.lbl_info.setStyleSheet("color: #555")
-        self.btn_place = QToolButton()
-        self.btn_place.setText("📁 Ablageort wählen…")
-        self.btn_place.setToolTip("Ordner wählen, in den dieses Dokument kommt. Wird für Lieferant und Typ gelernt:\n"
-                                  "gilt sofort für die anderen Dokumente in der Liste und künftig.\n"
-                                  "Pfeil: gelernten Ablageort wieder entfernen.")
-        self.btn_place.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.btn_place.clicked.connect(lambda: self.choose_place())
-        place_menu = QMenu(self.btn_place)
-        self.act_place_clear = place_menu.addAction("Gelernten Ablageort entfernen", lambda: self.choose_place(""))
-        self.btn_place.setMenu(place_menu)
-        self.btn_place.setEnabled(False)
         targets_w = QWidget()
         tl = QHBoxLayout(targets_w)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.addWidget(self.btn_open_targets)
-        tl.addWidget(self.btn_place)
         tl.addStretch(1)
         form.addRow("Ablage", self.lbl_target)
         form.addRow("", targets_w)
@@ -1006,6 +978,8 @@ class MainWindow(QMainWindow):
         self.split = split
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        from app.logs import LOG_LINES
+        self.log.setMaximumBlockCount(LOG_LINES)          # nur die letzten Zeilen; nach dem Neustart leer
         self.log.setMinimumHeight(30)
         central = QSplitter(Qt.Orientation.Vertical)
         central.addWidget(split)
@@ -1143,58 +1117,102 @@ class MainWindow(QMainWindow):
         self._show_target(self.session.docs[row])
         self._update_undo()
 
-    # ------------------------------------------------------------ zweiter Ort
-    NEW_COPY_DIR = "Ordner wählen…"
+    # ------------------------------------------------------------ Orte aendern (✎ je Zielzeile)
+    def _pick_folder(self, title: str, start: str = "") -> str:
+        from PySide6.QtWidgets import QFileDialog
+        while start and not Path(start).is_dir() and Path(start).parent != Path(start):
+            start = str(Path(start).parent)
+        return QFileDialog.getExistingDirectory(self, title, start) or ""
 
-    def _fill_copy_combo(self, current: str) -> None:
+    def place_menu(self, kind: str, row: int | None = None) -> QMenu | None:
+        """Menue hinter ✎ einer Zielzeile: kind 'ablage' | 'steuer' | 'kopie'."""
         from app.session import copy_history
-        cb = self.cb_copy
-        cb.blockSignals(True)
-        cb.clear()
-        cb.addItem("(keine Kopie)", "")
-        items = copy_history()
-        if current and current not in items:
-            items = [current] + items
-        for f in items:
-            cb.addItem(f, f)
-        cb.addItem(self.NEW_COPY_DIR, None)
-        cb.setCurrentIndex(max(0, cb.findData(current)))
-        cb.blockSignals(False)
-        self.btn_copy_clear.setEnabled(bool(current) and cb.isEnabled())
+        self._commit_pending()
+        row = self.current() if row is None else row
+        if row < 0 or self.session.docs[row].filed:
+            return None
+        d = self.session.docs[row]
+        s = self.session
+        sup = d.values.get("Lieferant", "").strip()
+        what = f"{sup or '?'} / {d.values.get('Typ') or 'alle Typen'}"
+        m = QMenu(self)
+        if kind == "ablage":
+            m.addAction("Anderen Ordner – nur für dieses Dokument…", lambda: self.choose_doc_place(row=row))
+            a = m.addAction(f"Anderen Ordner – merken für {what}…", lambda: self.choose_place(row=row))
+            a.setEnabled(bool(sup))
+            m.addSeparator()
+            a = m.addAction("Eigenen Ort dieses Dokuments entfernen", lambda: self.choose_doc_place("", row=row))
+            a.setEnabled(bool(d.place_dir))
+            a = m.addAction("Gelernten Ort entfernen (wieder nach Vorlage)", lambda: self.choose_place("", row=row))
+            a.setEnabled(bool(s.place_for(d.values)))
+        elif kind == "steuer":
+            m.addAction("Anderen Ordner für dieses Dokument…", lambda: self.choose_tax_dir(row=row))
+            a = m.addAction("Zurück auf den Steuerordner des Profils", lambda: self.choose_tax_dir("", row=row))
+            a.setEnabled(bool(d.tax_dir_override))
+        elif kind == "kopie":
+            m.addAction("Ordner wählen – nur für dieses Dokument…", lambda: self.choose_copy_dir(row=row))
+            recent = [f for f in copy_history() if f != s.copy_dir_for(d)]
+            if recent:
+                sub = m.addMenu("Letzte Orte – nur für dieses Dokument")
+                for f in recent:
+                    sub.addAction(f, lambda f=f: self.choose_copy_dir(f, row=row))
+            a = m.addAction(f"Ordner wählen – merken für {what}…", lambda: self.choose_copy_learned(row=row))
+            a.setEnabled(bool(sup))
+            m.addSeparator()
+            a = m.addAction("Gelernten zweiten Ort entfernen", lambda: self.choose_copy_learned("", row=row))
+            a.setEnabled(bool(s.place_for(d.values, "kopie")))
+            a = m.addAction("Keine Kopie (dieses Dokument)", lambda: self.choose_copy_dir("", row=row))
+            a.setEnabled(bool(s.copy_dir_for(d)))
+        else:
+            return None
+        return m
 
-    def _copy_chosen(self, index: int) -> None:
-        data = self.cb_copy.itemData(index)
-        if data is None:                                 # neuen Ordner waehlen
-            from PySide6.QtWidgets import QFileDialog
-            row = self.current()
-            start = (self.session.docs[row].copy_dir if row >= 0 else "") or next(
-                iter(__import__("app.session", fromlist=["copy_history"]).copy_history()), "")
-            data = QFileDialog.getExistingDirectory(self, "Zweiter Ort: Ordner wählen", start)
-            if not data:
-                row = self.current()
-                self._fill_copy_combo(self.session.docs[row].copy_dir if row >= 0 else "")
-                return
-        self._set_copy_dir(str(data))
+    def _place_done(self, row: int, msg: str, refresh: bool = False) -> str:
+        if refresh:
+            self.model.refresh()
+            self.table.selectRow(row)
+        if 0 <= row < len(self.session.docs):
+            self._show_target(self.session.docs[row])
+        self._update_undo()
+        self.save_state()
+        if msg:
+            self.say(msg)
+        return msg
+
+    def _place_row(self, row: int | None):
+        self._commit_pending()
+        row = self.current() if row is None else row
+        if row < 0 or row >= len(self.session.docs) or self.session.docs[row].filed:
+            return -1, None
+        return row, self.session.docs[row]
+
+    @_guarded("Ablageort wählen")
+    def choose_doc_place(self, folder: str | None = None, row: int | None = None) -> str:
+        """Ablageort nur fuer dieses Dokument (nichts wird gelernt). '' = entfernen."""
+        row, d = self._place_row(row)
+        if d is None:
+            return ""
+        if folder is None:
+            folder = self._pick_folder(f"Ablageort nur für {d.label}",
+                                       str(Path(self.session.target_text(d)).parent) if d.target else "")
+            if not folder:
+                return ""
+        return self._place_done(row, self.session.set_doc_place(row, folder))
 
     @_guarded("Ablageort wählen")
     def choose_place(self, folder: str | None = None, row: int | None = None) -> str:
         """Ablageort von Hand waehlen (gelernt je Lieferant/Typ). folder None: Ordner-Dialog; '' = entfernen."""
-        self._commit_pending()
-        row = self.current() if row is None else row
-        if row < 0 or self.session.docs[row].filed:
+        row, d = self._place_row(row)
+        if d is None:
             return ""
-        d = self.session.docs[row]
         if not d.values.get("Lieferant", "").strip():
             self.warn("Ablageort wählen", "Zuerst den Lieferanten angeben – der Ablageort wird je Lieferant und "
                       "Typ gelernt.")
             return ""
         if folder is None:
-            from PySide6.QtWidgets import QFileDialog
-            start = str(Path(self.session.target_text(d)).parent) if d.target else ""
-            while start and not Path(start).is_dir() and Path(start).parent != Path(start):
-                start = str(Path(start).parent)
-            folder = QFileDialog.getExistingDirectory(
-                self, f"Ablageort für {d.values.get('Lieferant')} / {d.values.get('Typ') or 'alle Typen'}", start)
+            folder = self._pick_folder(
+                f"Ablageort für {d.values.get('Lieferant')} / {d.values.get('Typ') or 'alle Typen'}",
+                str(Path(self.session.target_text(d)).parent) if d.target else "")
             if not folder:
                 return ""
         try:
@@ -1202,24 +1220,58 @@ class MainWindow(QMainWindow):
         except ValueError as e:
             self.warn("Ablageort wählen", str(e))
             return ""
-        self.model.refresh()
-        self.table.selectRow(row)
-        self._show_target(self.session.docs[row])
-        self._update_undo()
-        self.save_state()
-        self.say(msg)
-        return msg
+        return self._place_done(row, msg, refresh=True)
+
+    @_guarded("Steuerordner wählen")
+    def choose_tax_dir(self, folder: str | None = None, row: int | None = None) -> str:
+        """Steuerordner nur fuer dieses Dokument ('' = wie im Profil). Wird nicht gelernt."""
+        row, d = self._place_row(row)
+        if d is None:
+            return ""
+        if folder is None:
+            cur = self.session.tax_dir(d)
+            folder = self._pick_folder(f"Steuerordner nur für {d.label}", str(cur) if cur else "")
+            if not folder:
+                return ""
+        return self._place_done(row, self.session.set_doc_tax_dir(row, folder))
+
+    @_guarded("Zweiter Ort")
+    def choose_copy_dir(self, folder: str | None = None, row: int | None = None) -> str:
+        """Zweiter Ort nur fuer dieses Dokument ('' = keine Kopie)."""
+        row, d = self._place_row(row)
+        if d is None:
+            return ""
+        if folder is None:
+            from app.session import copy_history
+            folder = self._pick_folder("Zweiter Ort: Ordner wählen",
+                                       self.session.copy_dir_for(d) or next(iter(copy_history()), ""))
+            if not folder:
+                return ""
+        self.session.set_copy_dir(row, folder)
+        return self._place_done(row, f"Zweiter Ort: {folder}" if folder else
+                                f"Keine Kopie an einen zweiten Ort: {d.label}")
+
+    @_guarded("Zweiter Ort")
+    def choose_copy_learned(self, folder: str | None = None, row: int | None = None) -> str:
+        """Zweiten Ort fuer Lieferant/Typ lernen ('' = gelernten entfernen)."""
+        row, d = self._place_row(row)
+        if d is None:
+            return ""
+        if folder is None:
+            folder = self._pick_folder(
+                f"Zweiter Ort für {d.values.get('Lieferant')} / {d.values.get('Typ') or 'alle Typen'}",
+                self.session.copy_dir_for(d))
+            if not folder:
+                return ""
+        try:
+            msg = self.session.set_copy_learned(row, folder)
+        except ValueError as e:
+            self.warn("Zweiter Ort", str(e))
+            return ""
+        return self._place_done(row, msg, refresh=True)
 
     def _set_copy_dir(self, folder: str) -> None:
-        row = self.current()
-        if row < 0 or self.session.docs[row].filed:
-            return
-        self.session.set_copy_dir(row, folder)
-        d = self.session.docs[row]
-        self._fill_copy_combo(d.copy_dir)
-        self._show_target(d)
-        self._update_undo()
-        self.say(f"Zweiter Ort: {folder}" if folder else f"Keine Kopie an einen zweiten Ort: {d.label}")
+        self.choose_copy_dir(folder)
 
     # ------------------------------------------------------------ Loeschen
     @_guarded("Dokument löschen")
@@ -2184,6 +2236,69 @@ class MainWindow(QMainWindow):
         self._update_rel = None
         self.say("Update-Zugang gespeichert (verschlüsselt)." if value else "Update-Zugang entfernt.")
         return True
+
+    def show_logs(self, show: bool = True):
+        """Hilfe › Protokolle: Groessen, 'Jetzt aufraeumen', 'Ordner oeffnen'."""
+        from app import logs
+        from app.settings import data_dir
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Protokolle")
+        dlg.resize(620, 300)
+        lay = QVBoxLayout(dlg)
+        lbl = QLabel(logs.text(self.session.settings))
+        lbl.setWordWrap(True)
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(lbl)
+        row = QHBoxLayout()
+        b_clean = QPushButton("Jetzt aufräumen")
+        b_open = QPushButton("Ordner öffnen")
+        b_close = QPushButton("Schliessen")
+
+        def clean():
+            res = self.cleanup_logs()
+            lbl.setText(logs.text(self.session.settings))
+            return res
+        b_clean.clicked.connect(clean)
+        b_open.clicked.connect(lambda: self._open_folder(data_dir()))
+        b_close.clicked.connect(dlg.accept)
+        for b in (b_clean, b_open):
+            row.addWidget(b)
+        row.addStretch(1)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+        dlg.clean, dlg.label = clean, lbl
+        if show:
+            dlg.exec()
+        return dlg
+
+    def cleanup_logs(self) -> dict:
+        from app import logs
+        res = logs.cleanup(self.session.settings)
+        self.say(f"Protokolle aufgeräumt: {res['geloescht']} alte Dateien gelöscht ({res['frei_mb']:g} MB), "
+                 f"{res['zusammengefuehrt']} Ablage-Protokolle je Jahr zusammengeführt.")
+        return res
+
+    def auto_cleanup_logs(self, wait: bool = False):
+        """Beim Start hoechstens einmal am Tag still im Hintergrund aufraeumen."""
+        import threading
+        import time
+        from app import logs
+        today = time.strftime("%Y.%m.%d")
+        if getattr(self.session.settings, "protokoll_letzte_pflege", "") == today:
+            return None
+        self._save_setting(protokoll_letzte_pflege=today)
+        settings = self.session.settings
+
+        def run():
+            try:
+                logs.cleanup(settings)
+            except Exception as e:                 # nie stoeren
+                debuglog.log("Protokolle aufraeumen fehlgeschlagen", fehler=f"{type(e).__name__}: {e}")
+        t = threading.Thread(target=run, daemon=True, name="protokolle")
+        t.start()
+        if wait:
+            t.join()
+        return t
 
     def auto_update_check(self) -> None:
         """Beim Start: hoechstens einmal am Tag still nachsehen; bei neuer Version den Knopf ⬆ Update zeigen."""
@@ -3448,8 +3563,6 @@ class MainWindow(QMainWindow):
             w.setEnabled(not d.filed)
         self._show_paid_pos(d)
         self._show_paid_hint(d)
-        self.cb_copy.setEnabled(not d.filed)
-        self._fill_copy_combo(d.copy_dir)
         self._apply_tips(row)
         self._show_target(d)
         for b in (self.btn_merge, self.btn_split, self.btn_again, self.btn_ok):
@@ -3542,6 +3655,14 @@ class MainWindow(QMainWindow):
             self._target_dirs.append((label, Path(folder), Path(file) if file else None))
             return f" <a href='ordner:{len(self._target_dirs) - 1}'>📂</a>"
 
+        def edit(kind: str) -> str:
+            return "" if d.filed else f" <a href='aendern:{kind}' style='text-decoration:none'>✎</a>"
+
+        def badge(text: str) -> str:
+            return f" <span style='color:#2b6cb0'>[{escape(text)}]</span>"
+
+        typ = d.values.get("Typ", "") or "alle Typen"
+        sup = d.values.get("Lieferant", "")
         if d.filed:
             p = Path(d.path) if d.path else None
             lines.append(f"{escape(d.status)}: {escape(str(p or ''))}" + link("Ablage", p.parent if p else None, p))
@@ -3549,7 +3670,11 @@ class MainWindow(QMainWindow):
             new = (" <span style='color:#b36b00'>(neuer Ordner: " + escape("\\".join(t.new_folders)) + ")</span>"
                    if t.new_folders else "")
             full = Path(self.session.target_text(d))
-            lines.append(escape(str(full)) + new + (link("Ablage", full.parent) if d.root else ""))
+            src = self.session.place_source(d)
+            mark = (badge("nur dieses Dokument") if src == "dokument" else
+                    badge(f"gelernt: {sup} / {typ}") if src == "gelernt" else "")
+            lines.append(escape(str(full)) + new + mark + (link("Ablage", full.parent) if d.root else "")
+                         + edit("ablage"))
         warn = self.session.recipient_problem(d) if len(self.session.profile.empfaenger) else ""
         if warn:
             lines.append(f"<span style='color:#b36b00'>⚠ {escape(warn)}</span>")
@@ -3562,29 +3687,29 @@ class MainWindow(QMainWindow):
             if d.filed and d.tax_path:
                 lines.append(f"Steuerordner: {escape(str(d.tax_path))}"
                              + link("Steuerordner", Path(d.tax_path).parent, d.tax_path))
-            else:
+            elif not d.filed:
                 folder = self.session.tax_dir(d)
-                lines.append(f"+ Steuerordner: {escape(str(folder))}\\{escape(d.target.filename if d.target else '')}"
-                             + link("Steuerordner", folder) if folder else
+                mark = badge("nur dieses Dokument") if d.tax_dir_override else ""
+                lines.append((f"+ Steuerordner: {escape(str(folder))}\\{escape(d.target.filename if d.target else '')}"
+                              + mark + link("Steuerordner", folder)) if folder else
                              "<span style='color:#b36b00'>+ Steuerordner fehlt im Profil (Listen › Empfänger und "
                              "Profile)</span>")
-        if d.copy_dir or d.copy_path:
-            if d.filed and d.copy_path:
+                lines[-1] += edit("steuer")
+        if d.filed:
+            if d.copy_path:
                 lines.append(f"Zweiter Ort: {escape(str(d.copy_path))}"
                              + link("Zweiter Ort", Path(d.copy_path).parent, d.copy_path))
+        else:
+            cdir = self.session.copy_dir_for(d)
+            if cdir:
+                src = self.session.copy_source(d)
+                mark = badge(f"gelernt: {sup} / {typ}") if src == "gelernt" else ""
+                lines.append(f"+ Zweiter Ort: {escape(cdir)}\\{escape(d.target.filename if d.target else '')}"
+                             + mark + link("Zweiter Ort", cdir) + edit("kopie"))
             else:
-                lines.append(f"+ Zweiter Ort: {escape(d.copy_dir)}\\{escape(d.target.filename if d.target else '')}"
-                             + link("Zweiter Ort", d.copy_dir))
+                lines.append("<span style='color:#777'>+ Zweiter Ort hinzufügen</span>" + edit("kopie"))
         self.lbl_target.setText("<br>".join(lines))
         self.btn_open_targets.setEnabled(bool(self._target_dirs))
-        place = "" if d.filed else self.session.place_for(d.values)
-        self.btn_place.setEnabled(not d.filed)
-        self.act_place_clear.setEnabled(bool(place))
-        if place:
-            sup, typ = d.values.get("Lieferant", ""), d.values.get("Typ", "") or "alle Typen"
-            lines.insert(1 if lines else 0, f"<span style='color:#2b6cb0'>Gelernter Ablageort ({escape(sup)} / "
-                         f"{escape(typ)}): {escape(place)}</span>")
-            self.lbl_target.setText("<br>".join(lines))
         self.btn_open_targets.setText("📂 Zielordner öffnen" if len(self._target_dirs) < 2 else
                                       f"📂 Alle {len(self._target_dirs)} Zielordner öffnen")
         info = []
@@ -3977,6 +4102,12 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ Zielordner oeffnen
     def _target_link(self, href: str) -> None:
+        if href.startswith("aendern:"):
+            m = self.place_menu(href.split(":", 1)[1])
+            if m is not None:
+                from PySide6.QtGui import QCursor
+                m.exec(QCursor.pos())
+            return
         if href.startswith("ordner:"):
             try:
                 self.open_target_dirs([int(href.split(":", 1)[1])])
@@ -5108,6 +5239,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import QTimer
     QTimer.singleShot(1500, w._first_start_check)      # neuer Rechner: fehlt Tesseract/Ollama? -> Hinweis
     QTimer.singleShot(4000, w.auto_update_check)       # einmal am Tag: neue Version auf GitHub?
+    QTimer.singleShot(6000, w.auto_cleanup_logs)       # einmal am Tag: alte Protokolle aufraeumen
     w.check_packages()                     # nach einem Update: neue Pakete nachinstallieren
     if not args.ohne_start:
         w.autostart()
@@ -5124,9 +5256,9 @@ def _install_error_handler() -> None:
         text = "".join(traceback.format_exception(exc_type, exc, tb))
         log = data_dir() / "fehler.log"
         try:
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(f"\n=== {datetime.now():%Y-%m-%d %H:%M:%S}\n{text}")
-        except OSError:
+            from app import logs
+            logs.append(log, f"\n=== {datetime.now():%Y-%m-%d %H:%M:%S}\n{text}")
+        except Exception:
             pass
         QMessageBox.critical(None, "Fehler", f"{exc_type.__name__}: {exc}\n\nDetails stehen in:\n{log}")
     sys.excepthook = hook

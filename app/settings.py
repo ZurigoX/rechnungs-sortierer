@@ -146,6 +146,11 @@ class Settings:
     # gemma3:12b, llama3.2-vision. Leer = nur Text an das Textmodell.
     ollama_vision_model: str = ""
     debug_protokoll: bool = False  # Debug-Protokoll (debug.log) aufzeichnen
+    protokoll_max_mb: int = 5      # debug.log wird ab dieser Groesse gewechselt (fehler.log/haenger.log: 1 MB)
+    protokoll_anzahl: int = 3      # so viele alte Dateien bleiben (debug.log.1 ...)
+    protokoll_tage: int = 30       # alte Dateien (debug.log.1 ...) nach so vielen Tagen loeschen
+    ablage_protokoll_monate: int = 3   # Ablage-Protokolle aelter als das je Jahr zusammenfuehren (nie loeschen)
+    protokoll_letzte_pflege: str = ""  # Datum des letzten automatischen Aufraeumens (einmal am Tag)
     lernen_beim_pruefen: bool = True  # beim Abhaken (Geprueft) lernen: Korrekturen, Logo, KI-Beispiel
     ki_fragen_modelle: list = field(default_factory=list)  # 'KI fragen': zuletzt gewaehlte Modelle
     ki_fragen_standard: list = field(default_factory=list)  # 'KI fragen': standardmaessig angekreuzt (KI-Menue)

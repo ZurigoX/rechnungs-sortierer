@@ -6199,12 +6199,16 @@ def test_gui_second_location_delete_and_close_prompt(tmp_path, monkeypatch):
     # zweiter Ort: neuen Ordner waehlen, dann steht er in der Auswahl
     folder = tmp_path / "Kopie"
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(folder))
-    w._copy_chosen(w.cb_copy.findText(w.NEW_COPY_DIR))
-    assert w.session.docs[1].copy_dir == str(folder) and w.cb_copy.currentData() == str(folder)
-    assert "Zweiter Ort" in w.lbl_target.text()
+    assert "Zweiter Ort hinzufügen" in w.lbl_target.text() and "aendern:kopie" in w.lbl_target.text()
+    m = w.place_menu("kopie")
+    next(a for a in m.actions() if a.text().startswith("Ordner wählen – nur")).trigger()
+    assert w.session.docs[1].copy_dir == str(folder)
+    assert "+ Zweiter Ort: " + str(folder) in w.lbl_target.text()
     w.table.selectRow(0)
     w.show_doc(0)
-    assert w.cb_copy.findData(str(folder)) > 0 and w.cb_copy.currentData() == ""
+    m = w.place_menu("kopie")
+    recent = next(a for a in m.actions() if a.menu() is not None).menu()
+    assert [a.text() for a in recent.actions()] == [str(folder)] and w.session.docs[0].copy_dir == ""
     # loeschen mit Rueckfrage: Nein -> nichts; Ja -> weg
     n = len(w.session.docs)
     answers[:] = [QMessageBox.StandardButton.No]
@@ -8760,10 +8764,35 @@ def test_gui_place_button_and_hw_info_for_google(tmp_path, monkeypatch):
     w.run(wait=True)
     w.table.selectRow(1)
     w.show_doc(1)
-    assert w.btn_place.isEnabled() and not w.act_place_clear.isEnabled()
+    def acts(kind):
+        return {a.text(): a for a in w.place_menu(kind).actions() if a.text()}
+    assert "aendern:ablage" in w.lbl_target.text()
+    assert not acts("ablage")["Gelernten Ort entfernen (wieder nach Vorlage)"].isEnabled()
     assert "gelernt" in w.choose_place(str(abl / "SBB" / "Bahn"))
-    assert "Gelernter Ablageort" in w.lbl_target.text() and w.act_place_clear.isEnabled()
-    assert w.choose_place("").startswith("Gelernter Ablageort") and not w.act_place_clear.isEnabled()
+    assert "[gelernt: SBB / " in w.lbl_target.text()
+    assert acts("ablage")["Gelernten Ort entfernen (wieder nach Vorlage)"].isEnabled()
+    assert w.choose_place("").startswith("Gelernter Ablageort")
+    assert not acts("ablage")["Gelernten Ort entfernen (wieder nach Vorlage)"].isEnabled()
+    # nur fuer dieses Dokument, Steuerordner, zweiter Ort gelernt - alles ueber ✎
+    from PySide6.QtWidgets import QFileDialog
+    own = tmp_path / "Eigen"
+    own.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(own))
+    acts("ablage")["Anderen Ordner – nur für dieses Dokument…"].trigger()
+    assert "[nur dieses Dokument]" in w.lbl_target.text() and str(own) in w.lbl_target.text()
+    acts("ablage")["Eigenen Ort dieses Dokuments entfernen"].trigger()
+    assert "[nur dieses Dokument]" not in w.lbl_target.text()
+    w.session.set_value(1, "Steuer", "ja")
+    w._show_target(w.session.docs[1])
+    assert "aendern:steuer" in w.lbl_target.text()
+    assert not acts("steuer")["Zurück auf den Steuerordner des Profils"].isEnabled()
+    acts("steuer")["Anderen Ordner für dieses Dokument…"].trigger()
+    assert w.session.docs[1].tax_dir_override == str(own)
+    k = next(t for t in acts("kopie") if t.startswith("Ordner wählen – merken für SBB"))
+    acts("kopie")[k].trigger()
+    assert "+ Zweiter Ort: " + str(own) in w.lbl_target.text() and "[gelernt: SBB" in w.lbl_target.text()
+    acts("kopie")["Keine Kopie (dieses Dokument)"].trigger()
+    assert "Zweiter Ort hinzufügen" in w.lbl_target.text()
     # PC-Ausstattung: echte Abfrage laeuft ohne Fehler; Fenster mit festen Werten
     real = hwinfo.collect(w.session.settings)
     assert real.os and real.cpu and "Betriebssystem" in hwinfo.summary(real)
@@ -8834,4 +8863,140 @@ def test_update_channel_release_or_release_candidate(tmp_path, monkeypatch):
     assert got == ["rc"] and "(RC)" in w.act_update_tb.text()
     w.set_update_channel("release")
     assert Settings.load().update_kanal == "release"
+    w.close()
+
+
+def test_places_per_document_tax_and_learned_second_place(tmp_path, monkeypatch):
+    """✎ je Zielzeile: Ablage nur fuer ein Dokument (nichts gelernt), Steuerordner nur fuer ein Dokument (nie
+    gelernt), zweiter Ort gelernt je Lieferant/Typ (nicht geteilt), 'keine Kopie' nur fuers Dokument; Strg+Z;
+    bleibt nach Neustart (gespeicherte Liste); wird beim Ablegen benutzt."""
+    import json
+    from app import shared
+    from app.session import Session
+    from app.settings import data_dir
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(use_ocr=False)
+    s.analyze(s.collect(src))
+    own, tax, second = tmp_path / "Nur hier", tmp_path / "Steuer anders", tmp_path / "Buchhaltung"
+    for f in (own, tax, second):
+        f.mkdir()
+    # Ablage nur fuer Dokument 1
+    assert "nur für" in s.set_doc_place(1, str(own))
+    assert s.place_source(s.docs[1]) == "dokument" and s.target_text(s.docs[1]).startswith(str(own))
+    assert not s.target_text(s.docs[2]).startswith(str(own))              # andere: unveraendert
+    assert "ablage" not in json.dumps(json.loads((data_dir() / "lieferanten.json").read_text(encoding="utf-8")))
+    s.undo()
+    assert s.docs[1].place_dir == "" and not s.target_text(s.docs[1]).startswith(str(own))
+    s.set_doc_place(1, str(own))
+    # Steuerordner nur fuer dieses Dokument
+    s.set_value(1, "Steuer", "ja")
+    assert "Steuerordner nur für" in s.set_doc_tax_dir(1, str(tax)) and s.tax_dir(s.docs[1]) == tax
+    assert s.set_doc_tax_dir(1, "").startswith("Steuerordner wieder") and s.tax_dir(s.docs[1]) != tax
+    s.set_doc_tax_dir(1, str(tax))
+    # zweiter Ort gelernt fuer SBB / Typ -> gilt fuer alle SBB-Dokumente dieses Typs
+    assert "Zweiter Ort für" in s.set_copy_learned(2, str(second))
+    for d in s.docs:
+        assert s.copy_dir_for(d) == str(second) and s.copy_source(d) == "gelernt"
+    assert not any("|kopie" in k for k in shared.flatten())               # voller Pfad: nicht teilen
+    s.set_copy_dir(0, "")                                                  # keine Kopie nur hier
+    assert s.copy_dir_for(s.docs[0]) == "" and s.copy_dir_for(s.docs[2]) == str(second)
+    # ablegen: Dokument 1 -> eigener Ort, Steuer anders, Kopie am gelernten Ort
+    s.docs[1].checked = True
+    msgs = s.file()
+    d = s.docs[1]
+    assert d.status == "abgelegt", msgs
+    assert Path(d.path).parent == own and Path(d.tax_path).parent == tax and Path(d.copy_path).parent == second
+    assert "Gelernter Zweiter Ort" in s.set_copy_learned(2, "")
+    assert s.copy_dir_for(s.docs[2]) == ""
+
+
+def test_session_state_keeps_own_places_after_restart(tmp_path, monkeypatch):
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    s = Session(profile="P", use_ocr=False)
+    s.input_dir = src
+    s.analyze(s.collect(src))
+    own = tmp_path / "Eigen"
+    own.mkdir()
+    s.set_doc_place(1, str(own))
+    s.set_value(1, "Steuer", "ja")
+    s.set_doc_tax_dir(1, str(tmp_path / "St"))
+    s.set_copy_dir(2, "")
+    s.save_state()
+    s2 = Session(profile="P", use_ocr=False)
+    s2.input_dir = src
+    rest = s2.restore_state()
+    assert rest == [] and len(s2.docs) == 3
+    assert s2.docs[1].place_dir == str(own) and s2.docs[1].tax_dir_override == str(tmp_path / "St")
+    assert s2.docs[2].copy_off and s2.target_text(s2.docs[1]).startswith(str(own))
+
+
+def test_logs_are_kept_small(tmp_path, monkeypatch):
+    import os
+    import time
+    from datetime import datetime
+    from app import logs
+    from app.settings import Settings, data_dir
+    from app.storage.writer import PROTOCOL_COLUMNS, protocols_dir
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    base = data_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    st = Settings.load()
+    assert logs.limits(st) == (5, 3, 30, 3)
+    # fehler.log: ab 1 MB gewechselt, 3 alte bleiben
+    f = base / "fehler.log"
+    for k in range(6):
+        logs.append(f, "x" * 700_000 + "\n", max_mb=1, keep=3)
+    names = sorted(p.name for p in base.glob("fehler.log*"))
+    assert names == ["fehler.log", "fehler.log.1", "fehler.log.2", "fehler.log.3"]
+    assert all(p.stat().st_size <= 1024 * 1024 for p in base.glob("fehler.log*"))
+    # alte gewechselte Dateien nach 30 Tagen weg, die aktuelle bleibt
+    old = time.time() - 40 * 86400
+    os.utime(base / "fehler.log.3", (old, old))
+    (base / "debug.log.2").write_text("alt")
+    os.utime(base / "debug.log.2", (old, old))
+    os.utime(f, (old, old))
+    # Ablage-Protokolle: alte je Jahr zusammenfuehren, neue bleiben, Duplikat-Erkennung bleibt
+    import csv
+    pd = protocols_dir()
+
+    def prot(name, src):
+        with open(pd / name, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=PROTOCOL_COLUMNS, delimiter=";")
+            w.writeheader()
+            w.writerow({"Zeit": "x", "Aktion": "abgelegt", "Quelle": src, "Quelle SHA256": "sha-" + src,
+                        "Seiten": "1-1", "Ziel": "Z\\" + src, "Ziel SHA256": "t"})
+    prot("ablage_20250105_101010_000001.csv", "a")
+    prot("ablage_20250610_101010_000001.csv", "b")
+    prot("ablage_20240301_101010_000001.csv", "c")
+    prot("ablage_20261201_101010_000001.csv", "neu")
+    from app.storage.writer import Writer
+    before = Writer._already_filed()
+    res = logs.cleanup(st, now=datetime(2026, 12, 21).timestamp())
+    assert res["geloescht"] == 2 and res["zusammengefuehrt"] == 3
+    assert sorted(p.name for p in pd.glob("*.csv")) == ["ablage_2024.csv", "ablage_2025.csv",
+                                                       "ablage_20261201_101010_000001.csv"]
+    assert f.exists() and not (base / "fehler.log.3").exists() and not (base / "debug.log.2").exists()
+    assert Writer._already_filed() == before                                   # nichts verloren
+    prot("ablage_20250901_101010_000001.csv", "d")                             # spaeter: anhaengen
+    logs.cleanup(st, now=datetime(2026, 12, 21).timestamp())
+    with open(pd / "ablage_2025.csv", encoding="utf-8-sig") as fh:
+        assert [r["Quelle"] for r in csv.DictReader(fh, delimiter=";")] == ["a", "b", "d"]
+    # rs --rueckgaengig letzte nimmt nie eine Jahresdatei
+    from app.logs import STAMPED
+    assert not STAMPED.match("ablage_2025.csv") and STAMPED.match("ablage_20261201_101010_000001.csv")
+    assert "Ablage-Protokolle" in logs.text(st)
+    # Oberflaeche: Log-Fenster begrenzt, Hilfe > Protokolle, einmal am Tag automatisch
+    app = _qt()
+    from app.gui.main import MainWindow
+    w = MainWindow(use_ocr=False)
+    assert w.log.maximumBlockCount() == logs.LOG_LINES == 5000
+    assert any("Protokolle (Grösse, aufräumen)" in p for p in _menu_paths(w))
+    dlg = w.show_logs(show=False)
+    assert "debug.log" in dlg.label.text()
+    assert isinstance(dlg.clean(), dict) and "Protokolle aufgeräumt" in w.log.toPlainText()
+    t = w.auto_cleanup_logs(wait=True)
+    assert t is not None and Settings.load().protokoll_letzte_pflege
+    assert w.auto_cleanup_logs() is None                                      # heute schon
+    dlg.close()
     w.close()
