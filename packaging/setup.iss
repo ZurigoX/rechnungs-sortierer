@@ -75,24 +75,18 @@ Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--daten-import ""{code:D
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code:ModelZip}"""; \
   StatusMsg: "KI-Modelle einspielen (kann einige Minuten dauern) ..."; Flags: runhidden waituntilterminated; \
   Check: HasModelZip
-Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren ollama"; \
-  Description: "KI (Ollama) installieren – aus dem Internet, ca. 1 GB (ohne Ollama keine KI-Funktionen)"; \
-  Flags: postinstall waituntilterminated skipifsilent; Check: OfferOllama
-; wenig Arbeitsspeicher: trotzdem anbieten, aber nicht angekreuzt (die App funktioniert ohne KI)
-Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren ollama"; \
-  Description: "KI (Ollama) installieren – NICHT empfohlen: dieser PC hat weniger als 8 GB Arbeitsspeicher (die App funktioniert auch ohne KI)"; \
-  Flags: postinstall waituntilterminated skipifsilent unchecked; Check: OfferOllamaLowRam
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren tesseract"; \
   Description: "Texterkennung (Tesseract) installieren – aus dem Internet"; \
   Flags: postinstall waituntilterminated skipifsilent; Check: NeedTesseract
-#ifdef ModelList
-Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
-  Description: "KI-Modelle aus dem Internet laden ({#ModelNames}; braucht Ollama, mehrere GB)"; \
-  Flags: postinstall waituntilterminated skipifsilent; Check: OfferModels
-Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
-  Description: "KI-Modelle aus dem Internet laden ({#ModelNames}) – NICHT empfohlen: weniger als 8 GB Arbeitsspeicher"; \
-  Flags: postinstall waituntilterminated skipifsilent unchecked; Check: OfferModelsLowRam
-#endif
+; KI einrichten: Fenster der App prueft Grafikkarte/Arbeitsspeicher, schlaegt passende Modelle vor und installiert
+; auf Wunsch Ollama und die Modelle (mit Fortschritt). Mit Modell-Liste (Programm bauen) sind diese vorgewaehlt.
+Filename: "{app}\Rechnungs-Sortierer.exe"; Parameters: "--ki-einrichten{code:ModelListArg}"; \
+  Description: "KI einrichten – Ausstattung dieses PCs prüfen, passende KI-Modelle vorschlagen und auf Wunsch installieren"; \
+  Flags: postinstall waituntilterminated skipifsilent; Check: OfferKiSetup
+; wenig Arbeitsspeicher: trotzdem anbieten, aber nicht angekreuzt (die App funktioniert ohne KI)
+Filename: "{app}\Rechnungs-Sortierer.exe"; Parameters: "--ki-einrichten{code:ModelListArg}"; \
+  Description: "KI einrichten – NICHT empfohlen: dieser PC hat weniger als 8 GB Arbeitsspeicher (die App funktioniert auch ohne KI)"; \
+  Flags: postinstall waituntilterminated skipifsilent unchecked; Check: OfferKiSetupLowRam
 Filename: "{app}\Rechnungs-Sortierer.exe"; Description: "Rechnungs-Sortierer starten"; \
   Flags: nowait postinstall skipifsilent
 
@@ -298,24 +292,29 @@ begin
   Result := (RamGB() = 0) or (RamGB() >= 8);
 end;
 
-function OfferOllama(): Boolean;
+function KiMissing(): Boolean;
 begin
-  Result := NeedOllama() and EnoughRam();
+  // etwas fuer die KI fehlt noch: Ollama oder die Modelle (liegen sie als ZIP daneben, spielt Setup sie ein)
+  Result := NeedOllama() or (not HasModelZip());
 end;
 
-function OfferOllamaLowRam(): Boolean;
+function OfferKiSetup(): Boolean;
 begin
-  Result := NeedOllama() and (not EnoughRam());
+  Result := KiMissing() and EnoughRam();
 end;
 
-function OfferModels(): Boolean;
+function OfferKiSetupLowRam(): Boolean;
 begin
-  Result := CanPullModels() and EnoughRam();
+  Result := KiMissing() and (not EnoughRam());
 end;
 
-function OfferModelsLowRam(): Boolean;
+function ModelListArg(Param: String): String;
 begin
-  Result := CanPullModels() and (not EnoughRam());
+  // vorgegebene Modelle (Programm bauen mit --modelle-internet) im Fenster vorwaehlen
+  if CanPullModels() then
+    Result := ' --modelle-liste "' + ExpandConstant('{app}\ki-modelle.txt') + '"'
+  else
+    Result := '';
 end;
 
 function CliExe(Param: String): String;

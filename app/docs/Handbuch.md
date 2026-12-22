@@ -264,14 +264,15 @@ Für automatische Installationen: `winget` (*App-Installer*, bei Windows 11 dabe
 
 | Paket | So installieren |
 |---|---|
-| `Rechnungs-Sortierer-Setup_<Version>_….exe` | Doppelklick. Mit `_mit-Daten` im Namen werden Einstellungen und Gelerntes gleich übernommen. Liegt `rechnungs-sortierer-modelle_….zip` daneben, werden die KI-Modelle eingespielt. Am Schluss bietet das Setup an, Ollama und Tesseract zu installieren, wenn sie fehlen. |
+| `Rechnungs-Sortierer-Setup_<Version>_….exe` | Doppelklick. Mit `_mit-Daten` im Namen werden Einstellungen und Gelerntes gleich übernommen. Liegt `rechnungs-sortierer-modelle_….zip` daneben, werden die KI-Modelle eingespielt. Am Schluss bietet das Setup an, Tesseract zu installieren (falls es fehlt) und die **KI einzurichten** (Kapitel 21). |
 | ZIP mit `Installieren.bat` (fertiges Programm) | entpacken, `Installieren.bat` doppelklicken; ohne Internet |
 | ZIP mit `Installieren.bat` (Python-Version) | entpacken, `Installieren.bat`; braucht Internet (installiert Python 3.13, Pakete, Tesseract) |
 
 **Download-Version (GitHub):** Unter *Releases* des Repos liegt `Rechnungs-Sortierer-Setup.exe`. Sie enthält keine
 Benutzerdaten. Beim ersten Start ist ein Profil **Standard** mit Ordnern unter `Dokumente\Rechnungs-Sortierer`
-eingerichtet; als KI-Modell für Text und Bild ist **qwen3.5:4b** eingestellt. Das Modell lädt das Setup am Schluss
-aus dem Internet (Haken *KI-Modelle aus dem Internet laden*; vorher Ollama installieren lassen). Danach unter
+eingerichtet; als KI-Modell für Text und Bild ist **qwen3.5:4b** eingestellt. Am Schluss des Setups (Haken *KI
+einrichten*) schlägt die App passende Modelle für diesen PC vor und installiert auf Wunsch Ollama und das gewählte
+Modell. Danach unter
 *Datei › Profile verwalten* den Empfänger-Namen und die Ordner anpassen.
 
 **Neu installieren über eine bestehende Installation:** Liegen am gewählten Speicherort schon Benutzerdaten,
@@ -349,6 +350,13 @@ Nach dem Speichern einer Liste bietet die App an, offene Dokumente neu zu erkenn
    Beitrag nach `gemeinsam\beitraege` im Repo und pusht ihn. Die nächste Download-Version bringt alle Beiträge mit.
 
 ## 21. KI einrichten (Ollama)
+**Am einfachsten:** *KI › KI einrichten (passende Modelle für diesen PC)…* (auch am Schluss des Setups). Das Fenster
+prüft Grafikkarte, Arbeitsspeicher und Prozessor und zeigt, welche Modelle auf diesem PC laufen – mit ungefährer
+Dauer pro Seite und Qualität. Die Empfehlung ist vorgewählt (dazu je ein schnelleres und ein genaueres Modell);
+*Installieren und einstellen* lädt Ollama (falls es fehlt) und die angekreuzten Modelle, stellt das gewählte Modell
+als Text- und Bildmodell ein und schaltet die KI ein (*nur wenn unsicher*).
+
+Von Hand:
 1. Ollama installieren (*Hilfe › Systemprüfung › Installieren* oder https://ollama.com).
 2. Modell laden: **KI › Modell hinzufügen (herunterladen)…**, z. B. `qwen3.5:4b` (ca. 3.4 GB, liest auch Bilder)
    – mit Fortschritt; oder in der Eingabeaufforderung `ollama pull qwen3.5:4b`; oder aus einem Export

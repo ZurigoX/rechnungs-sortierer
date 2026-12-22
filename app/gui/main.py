@@ -4712,6 +4712,9 @@ class MainWindow(QMainWindow):
             "Mehrere Modelle für das aktuelle Dokument fragen und neben den Werten der Maske vergleichen")
         m.addAction("KI fragen: Standard-Modelle…", lambda: self.choose_ki_default_models()).setToolTip(
             "Welche Modelle bei «KI fragen» von Anfang an angekreuzt sind")
+        m.addAction("KI einrichten (passende Modelle für diesen PC)…", lambda: self.ki_setup()).setToolTip(
+            "Prüft Grafikkarte, Arbeitsspeicher und Prozessor, schlägt passende Modelle vor (mit geschätzter Dauer "
+            "pro Seite)\nund installiert auf Wunsch Ollama und die gewählten Modelle")
         m.addAction("PC-Ausstattung für KI (Modelle bei Google finden)…", lambda: self.hw_info()).setToolTip(
             "Zeigt Prozessor, Arbeitsspeicher, Grafikkarte, Platz und Ollama dieses PCs und macht daraus eine Frage "
             "für Google,\ndie 8 passende Modelle vorschlägt (2 schnell, 2 schnell+gut, 2 langsamer+besser, "
@@ -4856,6 +4859,17 @@ class MainWindow(QMainWindow):
         ok, msg = ollama.delete_model(st, name)
         self.say(("✔ " if ok else "⚠ ") + msg + (f" – war als {' und '.join(used)} eingestellt" if ok and used else ""))
         return ok
+
+    @_guarded("KI einrichten")
+    def ki_setup(self, show: bool = True):
+        """KI > KI einrichten: Ausstattung pruefen, passende Modelle vorschlagen und installieren."""
+        from app.gui.ki_setup_dialog import KiSetupDialog
+        dlg = KiSetupDialog(self, settings=self.session.settings)
+        remember_geometry(dlg, "ki_einrichten")
+        if show:
+            dlg.exec()
+            self._update_ki_menu()
+        return dlg
 
     @_guarded("PC-Ausstattung für KI")
     def hw_info(self, show: bool = True):
@@ -5649,6 +5663,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ablage", help="andere Ablage nur für diese Sitzung")
     ap.add_argument("--no-ocr", action="store_true")
     ap.add_argument("--ohne-start", action="store_true", help="beim Start nicht automatisch erkennen")
+    ap.add_argument("--ki-einrichten", action="store_true",
+                    help="nur das Fenster 'KI einrichten' zeigen (Setup): Ausstattung pruefen, Modelle vorschlagen")
+    ap.add_argument("--modelle-liste", metavar="DATEI", help="mit --ki-einrichten: diese Modelle vorschlagen")
     args = ap.parse_args(argv)
     set_taskbar_identity()                 # vor dem ersten Fenster: eigenes Symbol in der Taskleiste
     app = QApplication.instance() or QApplication(sys.argv)
@@ -5657,6 +5674,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
     apply_theme(app)
     _install_error_handler()
+    if args.ki_einrichten:
+        debuglog.init_from_settings()
+        from app.gui.ki_setup_dialog import run_standalone
+        return run_standalone(args.modelle_liste)
     from app.gui.hangwatch import HangWatch
     debuglog.init_from_settings()
     watch = HangWatch().start()              # haengt der Start oder spaeter die Oberflaeche: haenger.log

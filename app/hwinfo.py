@@ -264,7 +264,12 @@ def ollama_version(settings) -> str:
         with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/version", timeout=3) as r:
             return "Ollama " + str(json.loads(r.read().decode("utf-8")).get("version", "?"))
     except Exception:
-        return "Ollama nicht erreichbar" if shutil.which("ollama") else "Ollama nicht installiert"
+        try:                          # auch unter %LOCALAPPDATA%\Programs\Ollama (direkt nach der Installation
+            from app.llm.modelpack import find_ollama     # steht es oft noch nicht im PATH dieses Prozesses)
+            found = find_ollama()
+        except Exception:
+            found = shutil.which("ollama")
+        return "Ollama nicht erreichbar" if found else "Ollama nicht installiert"
 
 
 # ---------------------------------------------------------------- Gesamt
@@ -298,8 +303,9 @@ def summary(info: HwInfo) -> str:
     lines = [f"Betriebssystem: {info.os}",
              f"Prozessor: {info.cpu}" + (f" ({info.cores} Kerne / {info.threads} Threads)" if info.cores else
                                          f" ({info.threads} Threads)" if info.threads else ""),
-             "Arbeitsspeicher: " + (f"{info.ram_gb:g} GB (frei {info.ram_free_gb:g} GB)" if info.ram_gb else
-                                    "unbekannt")]
+             "Arbeitsspeicher: " + ((f"{info.ram_gb:g} GB" + (f" (frei {info.ram_free_gb:g} GB)"
+                                                               if info.ram_free_gb is not None else ""))
+                                    if info.ram_gb else "unbekannt")]
     if info.gpus:
         for g in info.gpus:
             mem = (f"{g.vram_gb:g} GB Grafikspeicher" if g.vram_gb else "Grafikspeicher unbekannt")

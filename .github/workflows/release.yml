@@ -67,8 +67,10 @@ jobs:
           body: |
             ${{ contains(inputs.tag != '' && inputs.tag || github.ref_name, '-rc') && '**Release Candidate** (Vorabversion zum Testen) – in der App nur sichtbar mit *Hilfe › Update-Kanal › Release Candidate*.' || '' }}
             **Installieren:** `Rechnungs-Sortierer-Setup.exe` herunterladen und starten (keine Administratorrechte nötig).
-            Am Schluss bietet das Setup an: Ollama (KI) installieren, Tesseract installieren (falls nötig) und das
-            KI-Modell **qwen3.5:4b** (ca. 3.4 GB) laden – es ist als Text- und Bildmodell eingestellt.
+            Am Schluss bietet das Setup an: Tesseract installieren (falls nötig) und **KI einrichten** – das Fenster
+            prüft Grafikkarte, Arbeitsspeicher und Prozessor, schlägt passende KI-Modelle vor (mit geschätzter Dauer
+            pro Seite) und installiert auf Wunsch Ollama und die gewählten Modelle. Ohne Grafikkarte läuft die KI auf
+            dem Prozessor (langsamer, im Hintergrund).
             Beim ersten Start ist ein Profil **Standard** eingerichtet (Ordner unter `Dokumente\Rechnungs-Sortierer`);
             Namen und Ordner anpassen unter *Datei › Profile verwalten*. Handbuch in der App: *Hilfe › Handbuch* (F1).
             Windows meldet evtl. «Der Computer wurde durch Windows geschützt»: *Weitere Informationen › Trotzdem ausführen*.

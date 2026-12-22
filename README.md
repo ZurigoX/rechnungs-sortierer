@@ -118,7 +118,8 @@ auf die Ueberschrift sortierbar (Grösse, Treffer % … als Zahl); Knoepfe *Alle
   - *Mit Setup* (Haken, braucht Inno Setup): **eine** Datei `Rechnungs-Sortierer-Setup_…_mit-Daten.exe` -
     Programm und Benutzerdaten stecken darin, Doppelklick installiert alles. KI-Modelle passen nicht in eine
     EXE (mehrere GB): als Datei liegen sie als `rechnungs-sortierer-modelle_….zip` daneben (die Setup.exe spielt
-    sie ein); bei *aus dem Internet* bietet die Setup.exe am Schluss «KI-Modelle aus dem Internet laden» an.
+    sie ein); bei *aus dem Internet* bietet die Setup.exe am Schluss «KI einrichten» an - die Modelle sind dort
+    vorgewaehlt, das Fenster zeigt auch, ob sie auf diesen PC passen.
   - *Ohne Setup*: ZIP-Paket mit `Installieren.bat` (Modelle im Ordner `ki-modelle` bzw. `ki-modelle.txt`).
   - Rueckmeldung waehrend des Bauens: Statuszeile mit *Schritt x/y*, Balken (Prozent beim Schreiben/Kopieren
     der Modelle, sonst laufend), Laufzeit und «arbeitet, letzte Meldung vor … s»; lange stille Arbeiten melden
@@ -1201,8 +1202,25 @@ Ein Buero-PC mit 4-6 Kernen braucht ein Mehrfaches. Darum (Modul `app/llm/tuning
   waehrend des Erkennens wie bisher. Die Kommandozeile fragt immer waehrend des Laufs.
 - **Anzeige:** *KI › Verbindung testen* nennt den Rechner fuer KI und wo das geladene Modell laeuft (Grafikkarte,
   teilweise oder nur Prozessor); geprueft werden Text- und Bildmodell mit genauem Namen.
-- **Setup:** Hat der PC weniger als 8 GB Arbeitsspeicher, bietet das Setup Ollama und die KI-Modelle nur noch
-  nicht angekreuzt und mit Hinweis an. *KI › PC-Ausstattung fuer KI* warnt ebenfalls.
+- **Setup:** Hat der PC weniger als 8 GB Arbeitsspeicher, bietet das Setup *KI einrichten* nur noch nicht
+  angekreuzt und mit Hinweis an. *KI › PC-Ausstattung fuer KI* warnt ebenfalls.
+
+### KI einrichten: passende Modelle fuer diesen PC (ab 1.2.4)
+*KI › KI einrichten (passende Modelle fuer diesen PC)…* und am Schluss des Setups (Haken *KI einrichten*, startet
+`Rechnungs-Sortierer.exe --ki-einrichten [--modelle-liste DATEI]`). Das Fenster
+- liest die Ausstattung (`app/hwinfo.py`: Grafikkarte mit Grafikspeicher, Arbeitsspeicher, Threads, Ollama,
+  installierte Modelle) und holt die aktuellen Download-Groessen von ollama.com (Registry; ohne Angaben zum PC,
+  ohne Internet gelten die Werte der Liste),
+- bewertet eine Liste von Modellen, die Text und Bild verstehen (`app/llm/recommend.py`: qwen3.5 0.8b/2b/4b/9b/27b,
+  gemma3 4b/12b, qwen3-vl 4b/8b-instruct, qwen2.5vl:7b): passt es ganz in den Grafikspeicher, teilweise oder nur in
+  den Arbeitsspeicher (4 GB bleiben fuer Windows und Programme), geschaetzte Sekunden pro Seite (aus der Messung
+  oben, skaliert mit Modellgroesse und Threads), Qualitaet (Sterne),
+- empfiehlt das beste Modell, das hoechstens ca. 30 s pro Seite braucht (sonst das schnellste passende), dazu je
+  eines *schneller* und *genauer (langsamer)*; unter 8 GB Arbeitsspeicher keines,
+- installiert auf Wunsch Ollama (winget, notfalls ollama.com) und die angekreuzten Modelle (Fortschritt in GB,
+  *Abbrechen*), stellt das gewaehlte Modell als Text- und Bildmodell ein und schaltet die KI auf *nur wenn unsicher*.
+Wurde das Programm mit `--modelle M1 M2 --modelle-internet` gebaut, sind diese Modelle im Fenster vorgewaehlt.
+*Weitere Vorschlaege (Google)…* oeffnet dieselbe Frage wie *PC-Ausstattung fuer KI*.
 
 ## Bedienhinweise
 - **✕ neben jedem Feld** leert den Wert (Rueckgaengig mit Strg+Z).

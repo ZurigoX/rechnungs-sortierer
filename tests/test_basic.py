@@ -6891,7 +6891,7 @@ def test_setup_is_one_file_with_data_models_beside_or_from_internet(tmp_path, mo
     out = capsys.readouterr().out
     assert "FEHLER: Kopieren nach" in out and "Liegt in:" in out
     iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
-    assert "#ifdef DataZip" in iss and "CanPullModels" in iss and "--modelle-laden-liste" in iss
+    assert "#ifdef DataZip" in iss and "CanPullModels" in iss and "--ki-einrichten{code:ModelListArg}" in iss
 
 
 def test_pull_models_and_zip_package_with_list(tmp_path, monkeypatch, capsys):
@@ -7071,7 +7071,7 @@ def test_system_check_reports_missing_and_installs(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(Settings, "load", classmethod(lambda cls: st))
     assert main(["--systempruefung"]) == 1 and "✘ KI (Ollama)" in capsys.readouterr().out
     iss = (Path(__file__).parent.parent / "packaging" / "setup.iss").read_text(encoding="utf-8")
-    assert "NeedOllama" in iss and "--installieren ollama" in iss and "NeedTesseract" in iss
+    assert "NeedOllama" in iss and "OfferKiSetup" in iss and "NeedTesseract" in iss   # Ollama: im KI-Einrichten
     ps = (Path(__file__).parent.parent / "app" / "installer" / "install_fertig.ps1").read_bytes()
     assert b"--installieren ollama" in ps and ps.count(b"\r\n") == ps.count(b"\n")
 
@@ -7408,8 +7408,8 @@ def test_iss_problems_finds_typical_mistakes(tmp_path):
     assert any("endet zu frueh" in p for p in iss_problems(bad))
     bad.write_bytes(good[3:])                                         # ohne BOM
     assert any("BOM" in p for p in iss_problems(bad))
-    bad.write_bytes(good.replace(b"function OfferOllama()", b"function OfferOllamaX()"))   # Check: ohne Funktion
-    assert any("OfferOllama" in p for p in iss_problems(bad))
+    bad.write_bytes(good.replace(b"function OfferKiSetup()", b"function OfferKiSetupX()"))   # Check: ohne Funktion
+    assert any("OfferKiSetup" in p for p in iss_problems(bad))
     import re as _re
     rec = _re.sub(rb"  end;(\r?\n)+function GlobalMemoryStatusEx", b"\nfunction GlobalMemoryStatusEx", good)
     assert rec != good                                                # record ohne end
@@ -9361,3 +9361,108 @@ def test_gui_ki_background_fills_list_after_run(tmp_path, monkeypatch):
     w.run(wait=True, ask=False)
     assert len(asked) == 3 and getattr(w, "_ki_bg", None) is None
     w.close()
+
+
+# ---------------------------------------------------------------- KI einrichten (passende Modelle fuer diesen PC)
+def test_recommend_models_for_hardware():
+    from app.hwinfo import Gpu, HwInfo
+    from app.llm import recommend
+    gpu = recommend.plan(HwInfo(ram_gb=16, threads=12, gpus=[Gpu("NVIDIA GeForce RTX 3060", 12.0)]))
+    assert gpu.recommended.model.name == "qwen3.5:9b" and gpu.recommended.where == "Grafikkarte"
+    assert {c.role for c in gpu.choices} >= {"empfohlen", "schneller", "genauer"}
+    assert "Grafikkarte" in gpu.summary and gpu.choices[0] is gpu.recommended
+    cpu = recommend.plan(HwInfo(ram_gb=15.7, threads=12, gpus=[Gpu("Intel(R) UHD Graphics 770", 1.0, True)]))
+    assert cpu.recommended.model.name == "qwen3.5:4b" and cpu.recommended.where == "Prozessor"
+    assert "Prozessor" in cpu.summary and cpu.recommended.seconds < recommend.GOOD_SECONDS
+    big = next(c for c in cpu.choices if c.model.name == "qwen3.5:27b")
+    assert not big.fits and "braucht ca." in big.reason                     # passt nicht in 16 GB
+    small = recommend.plan(HwInfo(ram_gb=7.7, threads=8))                    # 8-GB-PC meldet 7.7 GB
+    assert small.enough_ram and small.recommended.model.name == "qwen3.5:2b"
+    old = recommend.plan(HwInfo(ram_gb=4, threads=4))
+    assert not old.enough_ram and old.recommended is None and "ohne KI" in old.summary
+    mine = recommend.plan(HwInfo(ram_gb=32, threads=32, models=["qwen3.5:4b"]))
+    assert next(c for c in mine.choices if c.model.name == "qwen3.5:4b").installed
+
+
+def test_recommend_fetch_sizes_from_registry(monkeypatch):
+    import io
+    import json
+    import urllib.request
+    from app.llm import recommend
+    seen = []
+
+    def fake(req, timeout=0):
+        seen.append(req.full_url)
+        if "gemma3" in req.full_url:
+            raise OSError("offline")
+        return io.BytesIO(json.dumps({"layers": [{"size": 3_000_000_000}, {"size": 320_000_000}]}).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    sizes = recommend.fetch_sizes(["qwen3.5:4b", "gemma3:4b"])
+    assert sizes == {"qwen3.5:4b": 3.32} and any("library/qwen3.5/manifests/4b" in u for u in seen)
+    cat = recommend.with_sizes({"qwen3.5:4b": 3.5})
+    assert next(m for m in cat if m.name == "qwen3.5:4b").size_gb == 3.5
+
+
+def test_ki_setup_dialog_installs_ollama_and_model(tmp_path, monkeypatch):
+    app = _qt()
+    from app import hwinfo, system_check
+    from app.gui.ki_setup_dialog import KiSetupDialog
+    from app.hwinfo import HwInfo
+    from app.llm import modelpack, ollama, recommend
+    monkeypatch.setenv("RS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(hwinfo, "collect", lambda st=None: HwInfo(cpu="Testprozessor", ram_gb=15.7, threads=12,
+                                                                  ollama="Ollama nicht installiert"))
+    monkeypatch.setattr(recommend, "fetch_sizes", lambda names, timeout=5: {})
+    did = []
+    monkeypatch.setattr(system_check, "install", lambda what, log=print: did.append(what) or True)
+    monkeypatch.setattr(modelpack, "find_ollama", lambda: "ollama.exe")
+    monkeypatch.setattr(modelpack, "ensure_server", lambda exe, wait=30: True)
+
+    def pull(st, name, progress=None, cancelled=lambda: False, timeout=60):
+        progress("pulling", 1, 2)
+        did.append(name)
+        return True, f"{name}: geladen"
+    monkeypatch.setattr(ollama, "pull_model", pull)
+    dlg = KiSetupDialog(None, preselect=["mein-modell:1b"])
+    dlg.wait_ready()
+    assert dlg.plan.recommended.model.name == "qwen3.5:4b"
+    assert dlg.checked() == ["qwen3.5:4b", "mein-modell:1b"]               # Empfehlung + vom Admin vorgegeben
+    assert not dlg.chk_ollama.isHidden() and dlg.chk_ollama.isChecked()
+    assert dlg.cb_use.currentText() == "qwen3.5:4b" and "Testprozessor" in dlg.lbl_hw.text()
+    dlg.set_checked(["qwen3.5:4b"])
+    dlg.install(wait=True)
+    assert did == ["ollama", "qwen3.5:4b"] and dlg.loaded == ["qwen3.5:4b"]
+    st = Settings.load()
+    assert st.ollama_model == st.ollama_vision_model == "qwen3.5:4b" and st.ki_modus == "auto"
+    assert "Eingestellt: qwen3.5:4b" in dlg.out.toPlainText()
+    # zu wenig Arbeitsspeicher: nichts vorgewaehlt, KI nicht einschalten
+    monkeypatch.setattr(hwinfo, "collect", lambda st=None: HwInfo(ram_gb=4, threads=4, ollama="Ollama 0.40"))
+    dlg2 = KiSetupDialog(None)
+    dlg2.wait_ready()
+    assert dlg2.checked() == [] and not dlg2.chk_on.isChecked() and "zu wenig" in dlg2.lbl_summary.text()
+
+
+def test_gui_ki_setup_menu_and_standalone(tmp_path, monkeypatch):
+    app = _qt()
+    from app import hwinfo
+    from app.gui import ki_setup_dialog
+    from app.gui.main import MainWindow
+    from app.hwinfo import HwInfo
+    from app.llm import recommend
+    monkeypatch.setattr(hwinfo, "collect", lambda st=None: HwInfo(ram_gb=32, threads=16, ollama="Ollama 0.40",
+                                                                  models=["qwen3.5:9b"]))
+    monkeypatch.setattr(recommend, "fetch_sizes", lambda names, timeout=5: {})
+    w = MainWindow(use_ocr=False)
+    dlg = w.ki_setup(show=False)
+    dlg.wait_ready()
+    dlg.cb_use.setCurrentText("qwen3.5:9b")                              # schon installiert: nur einstellen
+    dlg.set_checked([])
+    dlg.install()
+    assert w.session.settings.ollama_model == "qwen3.5:9b" and w.session.ki.mode == "auto"
+    assert w.ki_actions["auto"].isChecked()
+    w.close()
+    lst = tmp_path / "ki-modelle.txt"
+    lst.write_text("# Liste\nqwen3.5:2b\n", encoding="utf-8")
+    shown = []
+    monkeypatch.setattr(ki_setup_dialog.KiSetupDialog, "exec", lambda self: shown.append(self.preselect) or 0)
+    assert ki_setup_dialog.run_standalone(str(lst)) == 0 and shown == [["qwen3.5:2b"]]
