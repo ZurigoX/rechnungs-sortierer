@@ -179,6 +179,8 @@ class Settings:
     ollama_url: str = "http://127.0.0.1:11434"   # nicht 'localhost': Windows versucht zuerst IPv6 (je ~2 s)
     ollama_timeout: int = 120  # Sekunden pro Anfrage (erste Anfrage laedt das Modell)
     ollama_kontext: int = 16384  # Kontextlaenge (num_ctx); Ollama-Standard ist zu klein fuer Text+Bild+Aufbau
+    ki_rechner: str = "auto"   # KI rechnet auf: auto (erkennen) | cpu (nur Prozessor) | gpu - siehe app/llm/tuning.py
+    ki_hintergrund: bool = True  # Oberflaeche: Liste sofort zeigen, KI fuellt unsichere Dokumente danach nach
     neue_automatisch: bool = True  # Oberflaeche: neue Dateien im Eingang selbst erkennen
     ocr_textebene: bool = True  # abgelegte PDFs durchsuchbar: OCR-Text unsichtbar, kaputte Schriften repariert
     bau_setup: bool = True     # Datei > Programm bauen: zusaetzlich Setup.exe (Inno Setup)

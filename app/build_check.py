@@ -76,7 +76,7 @@ def pascal_problems(code: str) -> list[str]:
         m = re.match(r"[A-Za-z_]\w*", code[i:i + 64])
         if m:
             w = m.group().lower()
-            if w in ("begin", "case", "try"):
+            if w in ("begin", "case", "try", "record"):     # record ... end; (Typen, z. B. TMemoryStatusEx)
                 depth += 1
             elif w == "end":
                 depth -= 1

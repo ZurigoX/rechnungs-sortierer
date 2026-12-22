@@ -7408,8 +7408,13 @@ def test_iss_problems_finds_typical_mistakes(tmp_path):
     assert any("endet zu frueh" in p for p in iss_problems(bad))
     bad.write_bytes(good[3:])                                         # ohne BOM
     assert any("BOM" in p for p in iss_problems(bad))
-    bad.write_bytes(good.replace(b"function NeedOllama()", b"function NeedOllamaX()"))
-    assert any("NeedOllama" in p for p in iss_problems(bad))
+    bad.write_bytes(good.replace(b"function OfferOllama()", b"function OfferOllamaX()"))   # Check: ohne Funktion
+    assert any("OfferOllama" in p for p in iss_problems(bad))
+    import re as _re
+    rec = _re.sub(rb"  end;(\r?\n)+function GlobalMemoryStatusEx", b"\nfunction GlobalMemoryStatusEx", good)
+    assert rec != good                                                # record ohne end
+    bad.write_bytes(rec)
+    assert any("begin/end" in p for p in iss_problems(bad))
     bad.write_bytes(good.replace(b"#endif", b"", 1))
     assert any("#endif" in p for p in iss_problems(bad))
     assert iss_problems(tmp_path / "fehlt.iss")
@@ -9175,4 +9180,184 @@ def test_gui_multiselect_list_and_amount_calc(tmp_path, monkeypatch):
     w.select_rows([0, 1])
     msgs = w.hide_selected()
     assert len(w.session.docs) == before - 2 and msgs
+    w.close()
+
+
+# ---------------------------------------------------------------- 1.2.4-rc3: KI auf PCs ohne Grafikkarte
+def test_tuning_cpu_mode_values(monkeypatch):
+    from app.llm import tuning
+    st = Settings()
+    assert not tuning.cpu_only(st) and tuning.timeout(st) == 120 and tuning.context(st) == 16384   # Grafikkarte
+    assert tuning.image_px(st) == 1400 and tuning.keep_alive(st) is None
+    monkeypatch.setattr(tuning, "_hw_gpu", False)                    # keine Grafikkarte erkannt
+    assert tuning.cpu_only(st) and tuning.timeout(st) == 600 and tuning.context(st) == 8192
+    assert tuning.image_px(st) == 896 and tuning.keep_alive(st) == "30m"
+    st.ollama_timeout, st.ollama_kontext = 900, 4096                 # eigene Werte: laenger bzw. kleiner bleiben
+    assert tuning.timeout(st) == 900 and tuning.context(st) == 4096
+    tuning.note_share(1.0)                                           # Ollama meldet: laeuft auf der Grafikkarte
+    assert not tuning.cpu_only(st)
+    tuning.note_share(0.0)                                           # ... bzw. nur auf dem Prozessor
+    assert tuning.cpu_only(st) and "laut Ollama" in tuning.describe(st)
+    st.ki_rechner = "gpu"                                            # Einstellung geht vor
+    assert not tuning.cpu_only(st)
+    monkeypatch.setattr(tuning, "_seen_cpu", None)
+    monkeypatch.setattr(tuning, "_hw_gpu", True)
+    st.ki_rechner = "cpu"
+    assert tuning.cpu_only(st) and "eingestellt" in tuning.describe(st)
+    st.ki_rechner = "auto"
+    monkeypatch.setattr(tuning, "_hw_gpu", None)
+    assert not tuning.cpu_only(st, detect=False)                     # Menue: Hardware nicht im Fenster-Thread suchen
+
+
+def test_hwinfo_dedicated_gpu():
+    from app.hwinfo import Gpu, has_dedicated_gpu
+    assert not has_dedicated_gpu([])
+    assert not has_dedicated_gpu([Gpu("Intel(R) UHD Graphics 770", 1.0, shared=True)])    # Onboard
+    assert not has_dedicated_gpu([Gpu("Grafik", None)])                                     # Speicher unbekannt
+    assert has_dedicated_gpu([Gpu("Intel UHD", 1.0, True), Gpu("NVIDIA GeForce RTX 3060", 12.0)])
+
+
+def test_suggest_service_cpu_payload_and_timeout_flag(monkeypatch):
+    import json
+    import urllib.error
+    from app.llm import ollama, tuning
+    monkeypatch.setattr(tuning, "_hw_gpu", False)
+    monkeypatch.setattr(ollama, "_learn_processor", lambda *a: None)
+    sent = []
+
+    def post(url, payload, timeout):
+        sent.append((payload, timeout))
+        return {"message": {"content": json.dumps({"dokumenttyp": "Rechnung", "ersteller": "SBB", "leistung": "GA",
+                                                   "kategorie": "ÖV", "sicherheit": 0.9})}}
+    monkeypatch.setattr(ollama, "_post", post)
+    g = ollama.suggest_service("Rechnung SBB GA " * 5, ["ÖV"], settings=Settings())
+    payload, timeout = sent[0]
+    assert g.name == "GA" and timeout == 600 and payload["options"]["num_ctx"] == 8192
+    assert payload["keep_alive"] == "30m" and not ollama.last_timeout
+
+    def slow(url, payload, timeout):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+    monkeypatch.setattr(ollama, "_post", slow)
+    monkeypatch.setattr(ollama, "last_timeout", False)
+    assert ollama.suggest_service("x" * 100, ["ÖV"], settings=Settings()) is None
+    assert ollama.last_timeout and "600 s" in ollama.last_problem
+
+
+def test_processor_info_text_and_image_model_exact(monkeypatch):
+    from app.llm import ollama, tuning
+    st = Settings()
+    st.ollama_model, st.ollama_vision_model = "qwen2.5:7b", "gemma3"
+    loaded = [{"name": "qwen2.5vl:7b", "size": 6e9, "size_vram": 6e9},     # gleicher Anfang, anderes Modell
+              {"name": "gemma3:latest", "size": 4e9, "size_vram": 0}]
+    monkeypatch.setattr(ollama, "loaded_models", lambda s, timeout=5: loaded)
+    info = ollama.processor_info(st)
+    assert "qwen2.5vl" not in info and "gemma3:latest laeuft nur auf der CPU" in info
+    monkeypatch.setattr(ollama, "_checked_processor", set())        # nach der ersten Antwort: CPU-Betrieb merken
+    ollama._learn_processor(st, "gemma3")
+    assert tuning.seen_by_ollama() is True and tuning.cpu_only(st)
+
+
+def test_ki_switched_off_after_two_timeouts(tmp_path, monkeypatch):
+    from app import cli
+    from app.llm import ollama
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(ollama, "last_timeout", False)
+    calls = []
+
+    def fake(*a, **k):
+        calls.append(1)
+        ollama.last_timeout = True
+        return None
+    monkeypatch.setattr(cli, "suggest_service", fake)
+    st = Settings.load()
+    st.ki_modus = "immer"
+    st.save()
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    assert len(s.docs) == 3 and len(calls) == 2                       # 3 Dokumente, nach 2 Zeitlimits Schluss
+    assert "zu langsam" in s.ki.error and not s.ki.active
+
+
+def test_cpu_mode_sends_page_image_only_for_scans(tmp_path, monkeypatch):
+    from app import cli
+    from app.llm import tuning
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(cli, "suggest_service", lambda *a, **k: seen.append(bool(k.get("images"))) or None)
+    st = Settings.load()
+    st.ki_modus, st.ollama_vision_model = "immer", "qwen2.5vl:7b"
+    st.save()
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    assert seen and all(seen)                                         # Grafikkarte: Seitenbild bei 'immer'
+    seen.clear()
+    monkeypatch.setattr(tuning, "_hw_gpu", False)
+    s = Session(profile="P", use_ocr=False)
+    s.analyze(s.collect(src))
+    assert seen and not any(seen)                                     # ohne: Text reicht, kein Seitenbild
+
+
+def test_ki_background_marks_then_fills_untouched_docs(tmp_path, monkeypatch):
+    from app import cli
+    from app.session import Session
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(cli, "suggest_service", lambda *a, **k: asked.append(1) or None)
+    st = Settings.load()
+    st.ki_modus = "immer"
+    st.save()
+    s = Session(profile="P", use_ocr=False)
+    s.ki.defer = True
+    s.analyze(s.collect(src))
+    assert not asked and len(s.ki_pending()) == 3                     # nur vorgemerkt: Liste sofort da
+    s.set_value(1, "Leistung", "von Hand")                             # angefasst: bleibt, wie es ist
+    s.set_checked(2, True)                                             # abgehakt: auch
+    uids = s.ki_pending()
+    assert uids == [s.docs[0].uid]
+    old = s.docs[0]
+    row = s.ki_row(uids[0])
+    assert row is not None and len(asked) == 1 and s.ki.calls == 1
+    assert s.apply_ki_row(uids[0], row) == 0 and s.docs[0] is not old and s.docs[0].uid == old.uid
+    assert not s.ki_pending() and s.docs[1].values["Leistung"] == "von Hand"
+    # waehrend die KI rechnet, wird das Dokument geaendert: Ergebnis verwerfen
+    s2 = Session(profile="P", use_ocr=False)
+    s2.ki.defer = True
+    s2.analyze(s2.collect(src))
+    uid = s2.docs[0].uid
+    row = s2.ki_row(uid)
+    s2.set_value(0, "Leistung", "schneller")
+    assert s2.apply_ki_row(uid, row) == -1 and s2.docs[0].values["Leistung"] == "schneller"
+    assert s2.ki_row(uid) is None                                     # angefasst: nicht mehr fragen
+
+
+def test_gui_ki_background_fills_list_after_run(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtWidgets import QApplication
+    from app import cli
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(cli, "suggest_service", lambda *a, **k: asked.append(1) or None)
+    st = Settings.load()
+    st.ki_modus = "immer"
+    st.save()
+    w = MainWindow(use_ocr=False)
+    w.session.input_dir = src
+    w.run(wait=True)
+    job = w._ki_bg
+    assert job is not None and len(w.session.docs) == 3 and w.lbl_ki_bg.isVisibleTo(w)
+    job.wait(30)
+    import time
+    end = time.time() + 10
+    while time.time() < end and w._ki_bg is not None:
+        QApplication.processEvents()
+    assert len(asked) == 3 and w._ki_bg is None and not w.session.ki_pending()
+    assert not w.lbl_ki_bg.isVisibleTo(w)
+    w.act_ki_bg.setChecked(False)                                     # aus: KI waehrend des Erkennens
+    w.toggle_ki_background()
+    asked.clear()
+    w.run(wait=True, ask=False)
+    assert len(asked) == 3 and getattr(w, "_ki_bg", None) is None
     w.close()

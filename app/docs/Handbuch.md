@@ -256,7 +256,8 @@ Dokument dieses Lieferanten stimmt es meist. Sonst *Warum?* ansehen oder den Adm
 
 ## 16. Voraussetzungen und Installation
 **Zielrechner:** Windows 10 oder 11 (64 Bit), etwa 1 GB frei, keine Administratorrechte nötig. Für KI zusätzlich
-Ollama und genug Arbeitsspeicher (für 7–9b-Modelle ab 16 GB RAM empfohlen; eine Grafikkarte beschleunigt).
+Ollama und genug Arbeitsspeicher (mind. 8 GB, für 7–9b-Modelle ab 16 GB RAM empfohlen; eine Grafikkarte
+beschleunigt, ist aber nicht nötig – siehe Kapitel 21, *PC ohne Grafikkarte*).
 Für automatische Installationen: `winget` (*App-Installer*, bei Windows 11 dabei) und Internet.
 
 **Installation – drei Möglichkeiten:**
@@ -357,6 +358,15 @@ Nach dem Speichern einer Liste bietet die App an, offene Dokumente neu zu erkenn
 4. **Zeitlimit pro Anfrage** (Standard 120 s) und **Kontextlänge** (Standard 16384) im Menü *KI*. Auf
    langsamen Rechnern oder mit grossen Bildmodellen das Zeitlimit erhöhen; reicht der Grafikspeicher nicht, die
    Kontextlänge auf 8192 senken.
+
+**PC ohne Grafikkarte:** Die App funktioniert ohne Grafikkarte vollständig; nur die KI ist dann langsamer (etwa
+10 Sekunden bis über eine Minute pro Dokument, je nach Prozessor). Die App erkennt das selbst (*KI › Rechner für
+KI › Automatisch erkennen*) und stellt sich darauf ein: längeres Zeitlimit, kleineres Seitenbild, Seitenbild nur
+bei Scans, Modell bleibt 30 Minuten geladen. Mit **KI › KI im Hintergrund** (Standard) erscheint die Liste sofort;
+die KI ergänzt unsichere Dokumente danach nacheinander (Statuszeile «KI: 3 von 12 …»). Was du schon geändert oder
+abgehakt hast, lässt sie in Ruhe. Antwortet die KI zweimal nicht im Zeitlimit, schaltet die App sie für diesen
+Durchgang ab und sagt es im Logfenster. Mit weniger als 8 GB Arbeitsspeicher besser ohne KI arbeiten
+(*KI › Aus*).
 
 **Welches Modell?** *KI › KI-Modelle vergleichen…*: mehrere Modelle am selben, vorher korrigierten Dokument
 fragen, Note geben, *Bewertung speichern*. *KI › Modell-Bewertungen…* zeigt je Modell den Durchschnitt über die

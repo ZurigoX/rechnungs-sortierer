@@ -197,10 +197,15 @@ def describe_empty(path: Path, skipped: list[Path], skipped_roots: list[Path]) -
 
 
 class KiState:
-    """KI-Einstellung fuer einen Lauf: 'aus', 'auto' (nur wenn Regeln unsicher) oder 'immer'."""
+    """KI-Einstellung fuer einen Lauf: 'aus', 'auto' (nur wenn Regeln unsicher) oder 'immer'.
+
+    defer=True (Oberflaeche, KI im Hintergrund): beim Erkennen nicht fragen, nur vormerken (r['ki_offen']);
+    die Oberflaeche fragt danach Dokument fuer Dokument (Session.ki_row). timeouts: Zeitlimits hintereinander -
+    ab tuning.TIMEOUTS_OFF wird die KI fuer den Lauf abgeschaltet (Rechner zu langsam fuer das Modell)."""
 
     def __init__(self, mode: str = "aus"):
         self.mode, self.error, self.calls = mode, "", 0
+        self.timeouts, self.defer = 0, False
 
     @property
     def active(self) -> bool:
@@ -217,9 +222,16 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
               or dt.confidence < 0.5 or sup is None or sup.confidence < 0.6 or poor_text)
     if not ki.active or (ki.mode == "auto" and not unsure):
         return
+    if ki.defer:                                         # Oberflaeche: KI fragt spaeter im Hintergrund
+        r["ki_offen"] = True
+        return
+    from app.llm import tuning
     images = []
-    if page_image and getattr(settings, "ollama_vision_model", "") and (
-            ki.mode == "immer" or poor_text or sup is None or sup.confidence < 0.6 or dt.confidence < 0.5):
+    if tuning.cpu_only(settings):                        # ohne Grafikkarte: Bild nur, wenn der Text nicht reicht
+        want_image = poor_text
+    else:
+        want_image = ki.mode == "immer" or poor_text or sup is None or sup.confidence < 0.6 or dt.confidence < 0.5
+    if page_image and getattr(settings, "ollama_vision_model", "") and want_image:
         try:
             images = [page_image()]                      # Bildmodell sieht die erste Seite
         except Exception:
@@ -246,6 +258,15 @@ def _apply_ki(r: dict, main_text: str, categories: dict, settings: Settings, ki:
         ki.error = str(e)
         print(f"\nHINWEIS KI: {e} - KI fuer den restlichen Lauf abgeschaltet.")
         return
+    from app.llm import ollama as _ollama
+    if g is None and _ollama.last_timeout:
+        ki.timeouts += 1
+        if ki.timeouts >= tuning.TIMEOUTS_OFF:
+            ki.error = (f"{ki.timeouts}x keine Antwort im Zeitlimit ({tuning.timeout(settings)} s) - das Modell ist "
+                        f"fuer diesen Rechner zu langsam (KI > Zeitlimit erhoehen oder ein kleineres Modell)")
+            print(f"\nHINWEIS KI: {ki.error} - KI fuer den restlichen Lauf abgeschaltet.")
+        return
+    ki.timeouts = 0
     if g is None:
         return
     if g.via_image and g.supplier:                      # fuer das Lernen aus Uebereinstimmung (s. unten)
@@ -544,10 +565,11 @@ def _service_from_headline(svc, seg_layout, sup, known: list[str], settings: Set
     return ServiceGuess(text, 0.6, f"groesste Schrift (x{rel:.1f})", alternatives=alts[:3])
 
 
-def _page_image(pdf: Path, no: int) -> str:
+def _page_image(pdf: Path, no: int, settings: Settings | None = None) -> str:
     from app import formats
+    from app.llm import tuning
     from app.llm.ollama import page_image
-    return page_image(formats.preview_pdf(pdf), no)
+    return page_image(formats.preview_pdf(pdf), no, tuning.image_px(settings or Settings.load()))
 
 
 def logo_provider(pdf: Path, settings: Settings, use_ocr: bool = True):
@@ -613,7 +635,7 @@ def analyze_file(pdf: Path, settings: Settings, known: list[str], categories: di
         rows.append(analyze_segment(pages, seg, i, settings, known, categories, ki, doctypes, planner,
                                     aliases, router, ext=ext, layout=_cached_layout(pdf, settings, use_ocr),
                                     logos=logo_provider(pdf, settings, use_ocr),
-                                    page_image=lambda no: _page_image(pdf, no)))
+                                    page_image=lambda no: _page_image(pdf, no, settings)))
     return pages, rows
 
 

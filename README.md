@@ -324,6 +324,8 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `ki_modus` | `aus` | `aus` / `auto` / `immer` (Menue *KI*) |
 | `ollama_url`, `ollama_model`, `ollama_vision_model` | `http://127.0.0.1:11434`, `qwen2.5:7b`, leer | Ollama-Adresse (`localhost` wird beim Laden auf `127.0.0.1` umgestellt), Text- und Bildmodell |
 | `ollama_timeout`, `ollama_kontext` | 120, 16384 | Zeitlimit je Anfrage (s), Kontextlaenge (Menue *KI*) |
+| `ki_rechner` | `auto` | KI rechnet auf `auto` (erkennen) / `cpu` (nur Prozessor) / `gpu` - siehe *KI ohne Grafikkarte* |
+| `ki_hintergrund` | true | Oberflaeche: Liste sofort zeigen, KI ergaenzt unsichere Dokumente danach (*KI › KI im Hintergrund*) |
 | `ki_beispiele`, `ki_logos_lernen`, `lernen_beim_pruefen` | an | aus Korrekturen lernen; Logos lernen, wenn KI und Regeln einig; beim Abhaken lernen |
 | `ki_fragen_modelle`, `ki_fragen_variante` | | zuletzt gewaehlte Modelle/Variante bei *KI fragen* |
 | `ki_fragen_standard` | leer | bei *KI fragen* standardmaessig angekreuzte Modelle (*KI > KI fragen: Standard-Modelle…*) |
@@ -641,6 +643,11 @@ unterstuetzte Dateiarten, leer).
   Verbindungsaufbau etwa 2 s (auch bei jeder KI-Anfrage). Debug-Protokoll: «KI fragen: Fenster aufgebaut»,
   «Ollama: Modell-Liste», «Ollama: Faehigkeiten», «KI fragen: Modelle geladen», «KI fragen: Vergleich gestartet»
   mit Dauer.
+- **KI ohne Grafikkarte (1.2.4):** angepasste Werte im CPU-Betrieb, KI im Hintergrund, Abschalten nach zwei
+  Zeitlimits - siehe [KI ohne Grafikkarte](#ki-ohne-grafikkarte-ab-124). *PC-Ausstattung fuer KI* sammelt die
+  Angaben im Hintergrund (das Fenster bleibt bedienbar). Tests: ein installiertes Ollama auf dem Entwickler-PC
+  beeinflusst sie nicht mehr (vorher hingen zwei Tests an einem unsichtbaren Modell-Dialog), Qt laeuft in den
+  Tests immer `offscreen`.
 - **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
   meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
   Oeffnen von Ordnern usw.
@@ -1165,6 +1172,37 @@ Modelle sind ausgeblendet (Haken «nur installierte Modelle»).
 Die erste Anfrage laedt das Modell und dauert laenger; grosse Modelle (z. B. Bildmodelle) oder ein Rechner
 ohne Grafikkarte brauchen mehr. *KI > Kontextlaenge* (num_ctx, Standard 16384). Beides steht auch in
 `settings.json` (`ollama_timeout`, `ollama_kontext`).
+
+### KI ohne Grafikkarte (ab 1.2.4)
+Die App selbst braucht keine Grafikkarte (Texterkennung, PDF und Oberflaeche laufen auf dem Prozessor). Ollama
+rechnet ohne eigene Grafikkarte (oder mit Onboard-Grafik) ebenfalls auf dem Prozessor - das geht, ist aber
+deutlich langsamer. Gemessen mit `qwen3.5:4b` und einer Testrechnung (i9-13900HX, 24 Kerne, Grafikkarte per
+`num_gpu=0` abgeschaltet):
+
+| | Text, erste Anfrage | Text | Text+Bild, erste Anfrage | Text+Bild |
+|---|---|---|---|---|
+| Grafikkarte | 11 s | 1.4 s | 12 s | 1.7 s |
+| nur Prozessor | 25 s | 11 s | 47 s | 12 s |
+
+Ein Buero-PC mit 4-6 Kernen braucht ein Mehrfaches. Darum (Modul `app/llm/tuning.py`):
+- **Rechner erkennen:** *KI › Rechner fuer KI*: *Automatisch erkennen* (Standard; eigene Grafikkarte mit
+  mind. 2 GB Grafikspeicher laut `nvidia-smi`/Registry - nach der ersten Antwort zaehlt, was Ollama meldet, wie
+  `ollama ps`), *Nur Prozessor* oder *Grafikkarte* (`ki_rechner` = `auto` / `cpu` / `gpu`).
+- **Im CPU-Betrieb:** Zeitlimit mindestens 600 s, Kontextlaenge hoechstens 8192, Seitenbild 896 statt 1400 Pixel,
+  Modell 30 Minuten im Speicher halten (`keep_alive`; Ollama entlaedt sonst nach 5 Minuten, Neuladen kostet
+  15-60 s), beim Erkennen ein Seitenbild nur bei Dokumenten ohne brauchbaren Text (Scan, Foto). *KI fragen*
+  (Strg+K) schickt das Bild weiterhin mit, wenn gewuenscht.
+- **Zu langsam:** Zwei Zeitlimits hintereinander schalten die KI fuer den Lauf ab (Meldung im Logfenster bzw.
+  `HINWEIS KI:` in der Kommandozeile) - vorher wartete jedes unsichere Dokument das volle Zeitlimit ab.
+- **KI im Hintergrund** (Oberflaeche, `ki_hintergrund`, Standard an): Beim Erkennen gelten erst die Regeln und das
+  Gelernte, die Liste ist sofort da. Danach fragt die App die KI fuer die vorgemerkten unsicheren Dokumente
+  nacheinander (Statuszeile «KI: 3 von 12 …») und uebernimmt jedes Ergebnis sofort - aber nur, solange das
+  Dokument nicht angefasst wurde (keine Aenderung, nicht abgehakt, nicht getrennt/zusammengefuehrt). Aus: KI
+  waehrend des Erkennens wie bisher. Die Kommandozeile fragt immer waehrend des Laufs.
+- **Anzeige:** *KI › Verbindung testen* nennt den Rechner fuer KI und wo das geladene Modell laeuft (Grafikkarte,
+  teilweise oder nur Prozessor); geprueft werden Text- und Bildmodell mit genauem Namen.
+- **Setup:** Hat der PC weniger als 8 GB Arbeitsspeicher, bietet das Setup Ollama und die KI-Modelle nur noch
+  nicht angekreuzt und mit Hinweis an. *KI › PC-Ausstattung fuer KI* warnt ebenfalls.
 
 ## Bedienhinweise
 - **✕ neben jedem Feld** leert den Wert (Rueckgaengig mit Strg+Z).

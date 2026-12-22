@@ -283,6 +283,7 @@ def _post(url: str, payload: dict, timeout: int) -> dict:
 
 
 last_problem = ""          # Grund der letzten fehlgeschlagenen Anfrage (fuer Anzeige/Diagnose)
+last_timeout = False       # letzte Anfrage ist am Zeitlimit gescheitert (zaehlt fuer das Abschalten im Lauf)
 
 
 def _http_detail(e: Exception) -> str:
@@ -350,18 +351,22 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
                                                                 layout, recipients)}
         if vision:
             user["images"] = list(images)
+        from app.llm import tuning
         payload = {
             "model": model,
             "stream": False,
             "format": _schema(cats, types),
-            "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
+            "options": {"temperature": 0, "num_ctx": tuning.context(settings)},
             "messages": [{"role": "system", "content": SYSTEM}, user],
         }
+        if tuning.keep_alive(settings):
+            payload["keep_alive"] = tuning.keep_alive(settings)
+        timeout = tuning.timeout(settings)
         url = settings.ollama_url.rstrip("/") + "/api/chat"
-        global last_problem
-        last_problem = ""
+        global last_problem, last_timeout
+        last_problem, last_timeout = "", False
         try:
-            data = _chat(url, payload, settings.ollama_timeout)
+            data = _chat(url, payload, timeout)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise OllamaUnavailable(f"Modell '{model}' nicht gefunden "
@@ -370,7 +375,7 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
             if e.code == 400:   # aeltere Ollama-Version ohne JSON-Schema: einfaches JSON verlangen
                 payload["format"] = "json"
                 try:
-                    data = _chat(url, payload, settings.ollama_timeout)
+                    data = _chat(url, payload, timeout)
                 except urllib.error.HTTPError as e2:
                     last_problem = f"Ollama-Fehler {e2.code}: {_http_detail(e2)} (vorher: {detail})"
                     return None
@@ -382,16 +387,17 @@ def suggest_service(text: str, categories: list[str], positions: list[Position] 
                 return None
         except (urllib.error.URLError, ConnectionError) as e:
             if isinstance(getattr(e, "reason", None), TimeoutError):
-                last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
+                last_problem, last_timeout = f"Zeitlimit {timeout} s ueberschritten ({model})", True
                 return None
             raise OllamaUnavailable(f"Ollama nicht erreichbar unter {settings.ollama_url} "
                                     f"(laeuft die Ollama-App?)") from e
         except TimeoutError:
-            last_problem = f"Zeitlimit {settings.ollama_timeout} s ueberschritten ({model})"
+            last_problem, last_timeout = f"Zeitlimit {timeout} s ueberschritten ({model})", True
             return None
         except (OSError, ValueError) as e:
             last_problem = f"{type(e).__name__}: {e}"
             return None
+        _learn_processor(settings, model)
         g = parse_answer(data, cats, types, recipients)
         if g:
             g.via_image = vision
@@ -414,15 +420,18 @@ def identify_logo(image_b64: str, settings: Settings | None = None, known: list[
     model = getattr(settings, "ollama_vision_model", "")
     if not model:
         raise OllamaUnavailable("Kein Bildmodell eingestellt (Menü KI › Bildmodell)")
+    from app.llm import tuning
     payload = {"model": model, "stream": False,
-               "options": {"temperature": 0, "num_ctx": getattr(settings, "ollama_kontext", 16384)},
+               "options": {"temperature": 0, "num_ctx": tuning.context(settings)},
                "format": {"type": "object", "properties": {"name": {"type": "string"},
                                                             "sicherheit": {"type": "number"}},
                           "required": ["name"]},
                "messages": [{"role": "user", "content": LOGO_PROMPT.format(known=_known_block(known)),
                              "images": [image_b64]}]}
+    if tuning.keep_alive(settings):
+        payload["keep_alive"] = tuning.keep_alive(settings)
     try:
-        data = _chat(settings.ollama_url.rstrip("/") + "/api/chat", payload, settings.ollama_timeout)
+        data = _chat(settings.ollama_url.rstrip("/") + "/api/chat", payload, tuning.timeout(settings))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise OllamaUnavailable(f"Modell '{model}' nicht gefunden (installieren: ollama pull {model})") from e
@@ -528,26 +537,70 @@ def parse_answer(data: dict, categories: list[str], doctypes: list[str] | None =
                         extra=extra if extra.casefold() != name.casefold() else "", recipient=rec)
 
 
-def processor_info(settings: Settings, timeout: int = 5) -> str:
-    """Laeuft das Modell auf der Grafikkarte? Liest /api/ps (wie 'ollama ps')."""
+def _same_model(a: str, b: str) -> bool:
+    """'qwen2.5:7b' == 'qwen2.5:7b', 'gemma3' == 'gemma3:latest' - aber nicht 'qwen2.5' == 'qwen2.5vl:7b'."""
+    norm = lambda n: n if ":" in n else n + ":latest"
+    return bool(a and b) and norm(a.strip()) == norm(b.strip())
+
+
+def loaded_models(settings: Settings, timeout: int = 5) -> list[dict] | None:
+    """Geladene Modelle laut /api/ps (wie 'ollama ps'); None, wenn Ollama nicht antwortet."""
     try:
         with urllib.request.urlopen(settings.ollama_url.rstrip("/") + "/api/ps", timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
-        return ""
-    for m in data.get("models", []):
-        if not str(m.get("name", "")).startswith(settings.ollama_model.split(":")[0]):
+        return None
+    models = data.get("models") if isinstance(data, dict) else None
+    return [m for m in models if isinstance(m, dict)] if isinstance(models, list) else []
+
+
+def gpu_share(entry: dict) -> float | None:
+    """Anteil eines geladenen Modells im Grafikspeicher (0..1), None wenn unbekannt."""
+    try:
+        size, vram = float(entry.get("size") or 0), float(entry.get("size_vram") or 0)
+    except (TypeError, ValueError):
+        return None
+    return vram / size if size else None
+
+
+_checked_processor: set[str] = set()     # Modelle, fuer die /api/ps schon gefragt wurde (einmal je Programmstart)
+
+
+def _learn_processor(settings: Settings, model: str) -> None:
+    """Nach der ersten Antwort eines Modells: lief es auf der Grafikkarte? -> app.llm.tuning (CPU-Betrieb)."""
+    if model in _checked_processor:
+        return
+    _checked_processor.add(model)
+    try:
+        from app.llm import tuning
+        for m in loaded_models(settings, timeout=3) or []:
+            if _same_model(str(m.get("name") or m.get("model") or ""), model):
+                tuning.note_share(gpu_share(m))
+                debuglog.log("Ollama: Prozessor", modell=model, anteil_gpu=gpu_share(m))
+                return
+    except Exception:
+        pass
+
+
+def processor_info(settings: Settings, timeout: int = 5) -> str:
+    """Laufen die eingestellten Modelle auf der Grafikkarte? Liest /api/ps (wie 'ollama ps')."""
+    wanted = [m for m in (settings.ollama_model, getattr(settings, "ollama_vision_model", "")) if m]
+    out = []
+    for m in loaded_models(settings, timeout) or []:
+        name = str(m.get("name") or m.get("model") or "")
+        if not any(_same_model(name, w) for w in wanted) or name in [o[0] for o in out]:
             continue
-        size, vram = m.get("size") or 0, m.get("size_vram") or 0
-        if not size:
-            return ""
-        share = vram / size
+        share = gpu_share(m)
+        if share is None:
+            continue
+        vram = float(m.get("size_vram") or 0)
         if share >= 0.99:
-            return f"{m['name']} laeuft vollstaendig auf der GPU ({vram / 1e9:.1f} GB Grafikspeicher)"
-        if share <= 0.01:
-            return f"{m['name']} laeuft nur auf der CPU (keine GPU genutzt) - langsam"
-        return f"{m['name']} laeuft {share:.0%} auf der GPU, Rest auf der CPU (Grafikspeicher zu klein)"
-    return ""
+            out.append((name, f"{name} laeuft vollstaendig auf der GPU ({vram / 1e9:.1f} GB Grafikspeicher)"))
+        elif share <= 0.01:
+            out.append((name, f"{name} laeuft nur auf der CPU (keine GPU genutzt) - langsam"))
+        else:
+            out.append((name, f"{name} laeuft {share:.0%} auf der GPU, Rest auf der CPU (Grafikspeicher zu klein)"))
+    return "; ".join(o[1] for o in out)
 
 
 # ---------------------------------------------------------------- Modelle hinzufuegen / entfernen (KI-Menue)

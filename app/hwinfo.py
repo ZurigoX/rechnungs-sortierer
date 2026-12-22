@@ -236,6 +236,12 @@ def gpus() -> list[Gpu]:
     return others
 
 
+def has_dedicated_gpu(found: list[Gpu]) -> bool:
+    """Eigene Grafikkarte, die Ollama nutzen kann: NVIDIA/AMD mit eigenem Grafikspeicher (ab 2 GB).
+    Onboard-Grafik (teilt den Arbeitsspeicher) zaehlt nicht - Ollama rechnet dann auf dem Prozessor."""
+    return any(not g.shared and (g.vram_gb or 0) >= 2 for g in found)
+
+
 def models_dir() -> Path:
     env = os.environ.get("OLLAMA_MODELS")
     return Path(env) if env else Path.home() / ".ollama" / "models"
@@ -278,9 +284,12 @@ def collect(settings=None) -> HwInfo:
         except Exception:
             pass
     info.text_model, info.vision_model = st.ollama_model or "", getattr(st, "ollama_vision_model", "") or ""
-    if not any(g.vram_gb and not g.shared for g in info.gpus):
+    if not has_dedicated_gpu(info.gpus):
         info.notes.append("keine eigene Grafikkarte mit bekanntem Grafikspeicher - Modelle laufen auf dem Prozessor "
-                          "bzw. im Arbeitsspeicher")
+                          "bzw. im Arbeitsspeicher (langsamer; die App passt Zeitlimit, Kontext und Seitenbild an)")
+    if info.ram_gb and info.ram_gb < 8:
+        info.notes.append(f"nur {info.ram_gb:g} GB Arbeitsspeicher - für lokale KI zu wenig (mind. 8 GB, "
+                          "besser 16 GB); die App funktioniert ohne KI")
     return info
 
 

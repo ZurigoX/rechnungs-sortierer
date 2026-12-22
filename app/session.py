@@ -771,17 +771,20 @@ class Session:
                 progress(k, len(pdfs), pdf)
 
     def _analyze(self, pages: list[PageContent], seg: Segment, nr: int, ki: bool = True, layout=None,
-                 logos=None, page_image=None) -> dict:
+                 logos=None, page_image=None, ki_state=None) -> dict:
+        """ki_state: eigener KiState statt self.ki (KI im Hintergrund fragt sofort, auch wenn self.ki vormerkt)."""
+        state = ki_state if ki_state is not None else self.ki
         with debuglog.timed('Dokument erkennen', seiten=f'{seg.page_from}-{seg.page_to}'):
             return cli.analyze_segment(pages, seg, nr, self.settings, [], self.categories,
-                                       self.ki if ki and self.ki.active else None, self.doctypes, None, self.aliases,
+                                       state if ki and state.active else None, self.doctypes, None, self.aliases,
                                        self.router, planned=False, layout=layout, logos=logos, page_image=page_image)
 
     def page_image(self, pdf: Path, no: int) -> str:
+        from app.llm import tuning
         from app.llm.ollama import page_image
-        return page_image(self.local_path(pdf), no)
+        return page_image(self.local_path(pdf), no, tuning.image_px(self.settings))
 
-    def _analyze_parts(self, parts: list[Part], ki: bool = True) -> dict:
+    def _analyze_parts(self, parts: list[Part], ki: bool = True, ki_state=None) -> dict:
         """Neu erkennen fuer beliebige Teile (Seiten werden fortlaufend nummeriert)."""
         virt, n, where = [], 0, {}
         for p in parts:
@@ -796,7 +799,60 @@ class Session:
         logos = lambda k, read=False: self.logos_for(*where[k], read) if k in where else []
         image = lambda k: self.page_image(*where[k])
         return self._analyze(virt, Segment(1, n, 1.0, ["von Hand"]), 1, ki=ki, layout=layout, logos=logos,
-                             page_image=image)
+                             page_image=image, ki_state=ki_state)
+
+    # ------------------------------------------------------------ KI im Hintergrund (Oberflaeche)
+    @staticmethod
+    def _parts_key(parts: list[Part]) -> list[tuple[str, int, int]]:
+        return [(str(p.pdf), p.page_from, p.page_to) for p in parts]
+
+    @staticmethod
+    def _untouched(d: Doc) -> bool:
+        """Noch nicht angefasst: offen, nicht abgehakt, keine eigenen Korrekturen."""
+        return not d.filed and not d.checked and not d.changed()
+
+    def ki_pending(self) -> list[int]:
+        """uids der Dokumente, bei denen die KI beim Erkennen nur vorgemerkt wurde (KiState.defer)."""
+        return [d.uid for d in self.docs if d.row.get("ki_offen") and self._untouched(d)]
+
+    def ki_row(self, uid: int) -> dict | None:
+        """KI fuer ein vorgemerktes Dokument fragen - laeuft im Hintergrund-Thread, aendert die Liste nicht.
+
+        Liefert das neue Erkennungs-Ergebnis (fuer apply_ki_row) oder None, wenn das Dokument inzwischen
+        angefasst wurde, die KI aus ist oder sie abgeschaltet wurde (nicht erreichbar, zu langsam)."""
+        d = next((x for x in list(self.docs) if x.uid == uid), None)
+        if d is None or not d.row.get("ki_offen") or not self._untouched(d) or not self.ki.active:
+            return None
+        state = cli.KiState(self.ki.mode)
+        state.timeouts = self.ki.timeouts
+        parts = list(d.parts)
+        row = self._analyze_parts(parts, ki=True, ki_state=state)
+        self.ki.calls += state.calls
+        self.ki.timeouts = state.timeouts
+        if state.error and not self.ki.error:
+            self.ki.error = state.error
+        row.pop("ki_offen", None)
+        row["_ki_teile"] = self._parts_key(parts)
+        return row
+
+    def apply_ki_row(self, uid: int, row: dict) -> int:
+        """Ergebnis von ki_row uebernehmen (im Thread der Oberflaeche). Liefert die Zeile oder -1, wenn das
+        Dokument inzwischen geaendert, abgehakt, getrennt/zusammengefuehrt oder abgelegt wurde."""
+        i = next((k for k, x in enumerate(self.docs) if x.uid == uid), -1)
+        if i < 0:
+            return -1
+        d = self.docs[i]
+        parts = row.pop("_ki_teile", None)
+        d.row.pop("ki_offen", None)                      # nicht noch einmal fragen
+        if not self._untouched(d) or parts != self._parts_key(d.parts):
+            return -1
+        new = self._doc_from_row(d.parts, row)
+        for attr in ("tables", "uid", "checked", "picks", "stamp_pos", "copy_dir", "copy_off", "place_dir",
+                     "tax_dir_override"):
+            setattr(new, attr, getattr(d, attr))
+        self.docs[i] = new
+        self.replan()
+        return i
 
     def _doc_from_row(self, parts: list[Part], r: dict) -> Doc:
         single = self.profile.empfaenger[0].name if len(self.profile.empfaenger) == 1 else ""

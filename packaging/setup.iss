@@ -77,14 +77,21 @@ Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-import ""{code
   Check: HasModelZip
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren ollama"; \
   Description: "KI (Ollama) installieren – aus dem Internet, ca. 1 GB (ohne Ollama keine KI-Funktionen)"; \
-  Flags: postinstall waituntilterminated skipifsilent; Check: NeedOllama
+  Flags: postinstall waituntilterminated skipifsilent; Check: OfferOllama
+; wenig Arbeitsspeicher: trotzdem anbieten, aber nicht angekreuzt (die App funktioniert ohne KI)
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren ollama"; \
+  Description: "KI (Ollama) installieren – NICHT empfohlen: dieser PC hat weniger als 8 GB Arbeitsspeicher (die App funktioniert auch ohne KI)"; \
+  Flags: postinstall waituntilterminated skipifsilent unchecked; Check: OfferOllamaLowRam
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--installieren tesseract"; \
   Description: "Texterkennung (Tesseract) installieren – aus dem Internet"; \
   Flags: postinstall waituntilterminated skipifsilent; Check: NeedTesseract
 #ifdef ModelList
 Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
   Description: "KI-Modelle aus dem Internet laden ({#ModelNames}; braucht Ollama, mehrere GB)"; \
-  Flags: postinstall waituntilterminated skipifsilent; Check: CanPullModels
+  Flags: postinstall waituntilterminated skipifsilent; Check: OfferModels
+Filename: "{code:CliExe}"; Parameters: "{code:CliPrefix}--modelle-laden-liste ""{app}\ki-modelle.txt"""; \
+  Description: "KI-Modelle aus dem Internet laden ({#ModelNames}) – NICHT empfohlen: weniger als 8 GB Arbeitsspeicher"; \
+  Flags: postinstall waituntilterminated skipifsilent unchecked; Check: OfferModelsLowRam
 #endif
 Filename: "{app}\Rechnungs-Sortierer.exe"; Description: "Rechnungs-Sortierer starten"; \
   Flags: nowait postinstall skipifsilent
@@ -256,6 +263,59 @@ function CanPullModels(): Boolean;
 begin
   // Modelle liegen nicht als Datei daneben -> aus dem Internet laden anbieten
   Result := (not HasModelZip()) and FileExists(ExpandConstant('{app}\ki-modelle.txt'));
+end;
+
+type
+  TMemoryStatusEx = record
+    dwLength: DWORD;
+    dwMemoryLoad: DWORD;
+    ullTotalPhys: Int64;
+    ullAvailPhys: Int64;
+    ullTotalPageFile: Int64;
+    ullAvailPageFile: Int64;
+    ullTotalVirtual: Int64;
+    ullAvailVirtual: Int64;
+    ullAvailExtendedVirtual: Int64;
+  end;
+
+function GlobalMemoryStatusEx(var lpBuffer: TMemoryStatusEx): BOOL;
+  external 'GlobalMemoryStatusEx@kernel32.dll stdcall';
+
+function RamGB(): Integer;
+var
+  Status: TMemoryStatusEx;
+begin
+  // Arbeitsspeicher in GB (aufgerundet); 0 = unbekannt
+  Result := 0;
+  Status.dwLength := SizeOf(Status);
+  if GlobalMemoryStatusEx(Status) then
+    Result := Integer((Status.ullTotalPhys + 536870912) div 1073741824);
+end;
+
+function EnoughRam(): Boolean;
+begin
+  // lokale KI-Modelle (4b) brauchen mind. 8 GB; unbekannt = anbieten wie bisher
+  Result := (RamGB() = 0) or (RamGB() >= 8);
+end;
+
+function OfferOllama(): Boolean;
+begin
+  Result := NeedOllama() and EnoughRam();
+end;
+
+function OfferOllamaLowRam(): Boolean;
+begin
+  Result := NeedOllama() and (not EnoughRam());
+end;
+
+function OfferModels(): Boolean;
+begin
+  Result := CanPullModels() and EnoughRam();
+end;
+
+function OfferModelsLowRam(): Boolean;
+begin
+  Result := CanPullModels() and (not EnoughRam());
 end;
 
 function CliExe(Param: String): String;

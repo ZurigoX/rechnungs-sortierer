@@ -9,7 +9,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QInputDialog,
@@ -306,6 +306,50 @@ class AnalyzeThread(QThread):
             except Exception as e:  # eine kaputte Datei darf den Lauf nicht beenden
                 self.fileFailed.emit(pdf.name, f"{type(e).__name__}: {e}")
             done += pages
+
+
+class KiBackfill(QObject):
+    """KI im Hintergrund: fragt die beim Erkennen vorgemerkten Dokumente nacheinander (Session.ki_row).
+
+    Die Liste ist schon da und bedienbar; jedes Ergebnis wird sofort uebernommen, sofern das Dokument noch nicht
+    angefasst wurde. Eigener Python-Thread (daemon): eine Anfrage kann ohne Grafikkarte Minuten dauern und laesst
+    sich nicht abbrechen - das Schliessen der App darf darauf nicht warten."""
+
+    rowReady = Signal(object, int, object)      # Session, uid, Ergebnis
+    progress = Signal(object, int, int)         # Session, fertig, gesamt
+    finishedAll = Signal(object, int)           # Session, Anzahl gefragt
+
+    def __init__(self, session: Session, uids: list[int]):
+        super().__init__()
+        import threading
+        self.session, self.uids, self.stop = session, list(uids), False
+        self._thread = threading.Thread(target=self._run, daemon=True, name="ki-hintergrund")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def wait(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def _run(self) -> None:
+        n, asked = len(self.uids), 0
+        for k, uid in enumerate(self.uids):
+            if self.stop or not self.session.ki.active:
+                break
+            self.progress.emit(self.session, k, n)
+            try:
+                row = self.session.ki_row(uid)
+            except Exception as e:                 # ein Dokument darf den Rest nicht aufhalten
+                debuglog.log("KI im Hintergrund: Fehler", uid=uid, fehler=f"{type(e).__name__}: {e}")
+                row = None
+            if row is not None:
+                asked += 1
+                if not self.stop:
+                    self.rowReady.emit(self.session, uid, row)
+        self.finishedAll.emit(self.session, asked)
 
 
 class RowLoader(QThread):
@@ -671,8 +715,11 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
         self.progress.hide()
+        self.lbl_ki_bg = QLabel()                         # KI im Hintergrund: 'KI: 3 von 12 …'
+        self.lbl_ki_bg.hide()
         self.statusBar().addPermanentWidget(self.lbl_progress)
         self.statusBar().addPermanentWidget(self.progress)
+        self.statusBar().addPermanentWidget(self.lbl_ki_bg)
         self.statusBar().addPermanentWidget(self.lbl_version)
 
         # Liste
@@ -2066,6 +2113,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Profile, Export, Import
     def _stop_thread(self) -> None:
         """Laufendes Erkennen beenden (z. B. vor einem Profilwechsel)."""
+        self._stop_ki_bg()
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
             self.thread.wait(15000)               # haelt nach der aktuellen Seite an
@@ -3146,6 +3194,8 @@ class MainWindow(QMainWindow):
         self.lbl_progress.setText("Eingang wird gelesen …")
         self.lbl_progress.show()
         self.act_run.setText("Abbrechen")
+        self._stop_ki_bg()
+        s.ki.defer = bool(getattr(s.settings, "ki_hintergrund", True))   # KI erst nach dem Erkennen
         self.thread = AnalyzeThread(s, None, Path(s.input_dir))   # Einlesen im Hintergrund
         self.thread.collected.connect(self._collected)
         self.thread.phase.connect(self._phase)
@@ -3400,6 +3450,7 @@ class MainWindow(QMainWindow):
         self.lbl_progress.setText("Neue Dateien …")
         self.lbl_progress.show()
         self.act_run.setText("Abbrechen")
+        s.ki.defer = bool(getattr(s.settings, "ki_hintergrund", True))
         self.thread = AnalyzeThread(s, pdfs)
         self.thread.phase.connect(self._phase)
         self.thread.fileDone.connect(self._file_done)
@@ -3550,10 +3601,85 @@ class MainWindow(QMainWindow):
         self.say(f"Fertig: {n} Dokumente, davon {unsure} mit gelb markierten Feldern zum Prüfen.")
         if self.session.ki.calls:
             self.say(f"KI-Anfragen: {self.session.ki.calls}")
+        if self.session.ki.error:
+            self.say(f"⚠ KI abgeschaltet: {self.session.ki.error}")
+        self._start_ki_bg()
         if self.session.ki_learned:
             msgs, self.session.ki_learned = self.session.ki_learned, []
             self.say(f"{len(msgs)} Logo(s) aus KI-Übereinstimmung gelernt: " + "; ".join(msgs[:3])
                      + (" …" if len(msgs) > 3 else ""))
+
+    # ------------------------------------------------------------ KI im Hintergrund
+    def _start_ki_bg(self, wait: bool = False) -> KiBackfill | None:
+        """Vorgemerkte Dokumente jetzt von der KI ergaenzen lassen (Liste bleibt bedienbar)."""
+        s = self.session
+        if self.thread and self.thread.isRunning():
+            return None                              # nach dem laufenden Erkennen
+        uids = s.ki_pending() if s.ki.active else []
+        if not uids:
+            return None
+        self._stop_ki_bg()
+        job = KiBackfill(s, uids)
+        job.rowReady.connect(self._ki_bg_row)
+        job.progress.connect(self._ki_bg_progress)
+        job.finishedAll.connect(self._ki_bg_done)
+        self._ki_bg = job
+        self._ki_bg_changed = 0
+        from app.llm import tuning
+        slow = " – ohne Grafikkarte etwa 1 Min. pro Dokument" if tuning.cpu_only(s.settings) else ""
+        self.say(f"KI ergänzt {len(uids)} unsichere(s) Dokument(e) im Hintergrund{slow}. Die Liste ist bedienbar; "
+                 "bereits geänderte oder abgehakte Dokumente bleiben, wie sie sind.")
+        self.lbl_ki_bg.setText(f"KI: 0 von {len(uids)} …")
+        self.lbl_ki_bg.show()
+        job.start()
+        if wait:                                     # Tests
+            job.wait()
+            QApplication.processEvents()
+        return job
+
+    def _stop_ki_bg(self) -> None:
+        job = getattr(self, "_ki_bg", None)
+        if job is not None:
+            job.stop = True                          # Ergebnis einer laufenden Anfrage wird verworfen
+        self._ki_bg = None
+        if hasattr(self, "lbl_ki_bg"):
+            self.lbl_ki_bg.hide()
+
+    def _ki_bg_progress(self, session, k: int, n: int) -> None:
+        if session is self.session and self.sender() is getattr(self, "_ki_bg", None):
+            self.lbl_ki_bg.setText(f"KI: {k} von {n} …")
+            self.lbl_ki_bg.setToolTip("KI im Hintergrund: unsichere Dokumente werden ergänzt "
+                                      "(KI › KI im Hintergrund)")
+
+    def _ki_bg_row(self, session, uid: int, row: dict) -> None:
+        if session is not self.session or self.sender() is not getattr(self, "_ki_bg", None):
+            return
+        if self._dirty and self._dirty[1] == uid:    # wird gerade bearbeitet: nicht ueberschreiben
+            return
+        i = session.apply_ki_row(uid, row)
+        if i < 0:
+            return
+        self._ki_bg_changed += 1
+        self.model._groups = None
+        self.model.layoutChanged.emit()
+        if self.current() == i:
+            self.show_doc(i)
+
+    def _ki_bg_done(self, session, asked: int) -> None:
+        if session is not self.session or self.sender() is not getattr(self, "_ki_bg", None):
+            return
+        self._ki_bg = None
+        self.lbl_ki_bg.hide()
+        n = getattr(self, "_ki_bg_changed", 0)
+        if asked or n:
+            self.say(f"KI im Hintergrund fertig: {n} Dokument(e) ergänzt.")
+        if session.ki.error:
+            self.say(f"⚠ KI abgeschaltet: {session.ki.error}")
+        if session.ki_learned:
+            msgs, session.ki_learned = session.ki_learned, []
+            self.say(f"{len(msgs)} Logo(s) aus KI-Übereinstimmung gelernt: " + "; ".join(msgs[:3])
+                     + (" …" if len(msgs) > 3 else ""))
+        self.save_state()
 
     # ------------------------------------------------------------ Dokument anzeigen
     def current(self) -> int:
@@ -4556,6 +4682,27 @@ class MainWindow(QMainWindow):
         self.act_ki_context = m.addAction("", self.choose_ki_context)
         self.act_ki_context.setToolTip("Kontextlänge (num_ctx): wie viel Text+Bild die KI auf einmal sieht.\n"
                                        "Grösser = vollständiger, aber mehr Arbeitsspeicher und langsamer.")
+        hw = m.addMenu("Rechner für KI")
+        hw.setToolTipsVisible(True)
+        grp_hw = QActionGroup(self)
+        self.ki_hw_actions = {}
+        for mode, label, tip in (
+                ("auto", "Automatisch erkennen", "Grafikkarte vorhanden? Nach der ersten Antwort zählt, was Ollama "
+                                                 "meldet (wie 'ollama ps')."),
+                ("cpu", "Nur Prozessor (ohne Grafikkarte)",
+                 "Für PCs ohne Grafikkarte: Zeitlimit mind. 600 s, Kontext höchstens 8192, kleineres Seitenbild,\n"
+                 "Seitenbild beim Erkennen nur bei Scans, Modell 30 Min. im Speicher halten."),
+                ("gpu", "Grafikkarte", "Werte wie eingestellt (Zeitlimit, Kontext, volles Seitenbild).")):
+            a = hw.addAction(label, lambda md=mode: self.set_ki_hardware(md))
+            a.setCheckable(True)
+            a.setToolTip(tip)
+            grp_hw.addAction(a)
+            self.ki_hw_actions[mode] = a
+        self.act_ki_bg = m.addAction("KI im Hintergrund (Liste sofort zeigen)", self.toggle_ki_background)
+        self.act_ki_bg.setCheckable(True)
+        self.act_ki_bg.setToolTip("Beim Erkennen erst die Regeln anwenden und die Liste sofort zeigen; die KI ergänzt\n"
+                                  "unsichere Dokumente danach nacheinander. Schon geänderte oder abgehakte Dokumente\n"
+                                  "bleiben, wie sie sind. Aus: KI-Anfragen während des Erkennens (wie bisher).")
         m.addAction("Verbindung testen", self.test_ki)
         m.addAction("Modell hinzufügen (herunterladen)…", lambda: self.add_ki_model()).setToolTip(
             "Ein KI-Modell bei Ollama laden (wie 'ollama pull'), z. B. qwen3.5:4b – mit Fortschritt")
@@ -4592,6 +4739,9 @@ class MainWindow(QMainWindow):
             "Alle Beispiele als JSONL (Chat-Format) – zum echten Nachtrainieren (Feinabstimmung, z. B. Unsloth)")
         m.aboutToShow.connect(self._update_ki_menu)
         self._update_ki_menu()
+        if self.session.ki.mode != "aus":
+            from app.llm import tuning
+            tuning.detect_in_background()
 
     def _update_ki_menu(self) -> None:
         from app.llm import examples
@@ -4599,8 +4749,21 @@ class MainWindow(QMainWindow):
         self.act_ki_text.setText(f"Textmodell: {st.ollama_model}…")
         self.act_ki_vision.setText(f"Bildmodell: {st.ollama_vision_model or '(keins)'}…")
         if hasattr(self, "act_ki_timeout"):
-            self.act_ki_timeout.setText(f"Zeitlimit pro Anfrage: {st.ollama_timeout} s…")
-            self.act_ki_context.setText(f"Kontextlänge: {st.ollama_kontext}…")
+            from app.llm import tuning
+            cpu = tuning.cpu_only(st, detect=False)
+            self.act_ki_timeout.setText(f"Zeitlimit pro Anfrage: {st.ollama_timeout} s"
+                                        + (f" (ohne Grafikkarte: {tuning.timeout(st)} s)" if cpu and
+                                           tuning.timeout(st) != st.ollama_timeout else "") + "…")
+            self.act_ki_context.setText(f"Kontextlänge: {st.ollama_kontext}"
+                                        + (f" (ohne Grafikkarte: {tuning.context(st)})" if cpu and
+                                           tuning.context(st) != st.ollama_kontext else "") + "…")
+        if hasattr(self, "ki_hw_actions"):
+            from app.llm import tuning
+            self.ki_hw_actions[tuning.mode(st)].setChecked(True)
+            self.ki_hw_actions["auto"].setText(
+                "Automatisch erkennen" + (f" – jetzt: {'Prozessor' if tuning.cpu_only(st, detect=False) else 'Grafikkarte'}"
+                                          if tuning.mode(st) == "auto" else ""))
+            self.act_ki_bg.setChecked(bool(getattr(st, "ki_hintergrund", True)))
         self.act_ki_examples.setChecked(bool(st.ki_beispiele))
         self.act_ki_examples.setText(f"Aus Korrekturen lernen (Beispiele: {len(examples.load())})")
         if hasattr(self, "act_learn_filing"):
@@ -4696,10 +4859,26 @@ class MainWindow(QMainWindow):
 
     @_guarded("PC-Ausstattung für KI")
     def hw_info(self, show: bool = True):
+        import threading
+        from app import hwinfo
         from app.gui.hwinfo_dialog import HwInfoDialog
+        box: dict = {}
+
+        def collect():
+            try:
+                box["info"] = hwinfo.collect(self.session.settings)
+            except Exception as e:                   # noqa: BLE001 - im Fenster melden
+                box["error"] = e
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            dlg = HwInfoDialog(self, settings=self.session.settings)
+        try:                                         # PowerShell/nvidia-smi brauchen einige Sekunden: Fenster bleibt
+            t = threading.Thread(target=collect, daemon=True, name="pc-ausstattung")   # bedienbar
+            t.start()
+            while t.is_alive():
+                QApplication.processEvents()
+                t.join(0.05)
+            if "error" in box:
+                raise box["error"]
+            dlg = HwInfoDialog(self, info=box["info"], settings=self.session.settings)
         finally:
             QApplication.restoreOverrideCursor()
         debuglog.log("PC-Ausstattung", uebersicht=dlg.summary.toPlainText())
@@ -4776,9 +4955,22 @@ class MainWindow(QMainWindow):
             setattr(self.session.settings, k, v)
         st.save()
 
+    def set_ki_hardware(self, mode: str) -> None:
+        """KI > Rechner für KI: automatisch | nur Prozessor | Grafikkarte."""
+        from app.llm import tuning
+        self._save_setting(ki_rechner=mode)
+        self.say("Rechner für KI: " + tuning.describe(self.session.settings))
+
+    def toggle_ki_background(self) -> None:
+        on = self.act_ki_bg.isChecked()
+        self._save_setting(ki_hintergrund=on)
+        self.say("KI im Hintergrund: Liste sofort zeigen, KI ergänzt danach." if on else
+                 "KI fragt während des Erkennens (Liste erscheint erst danach).")
+
     def set_ki_mode(self, mode: str) -> None:
         from app import cli
         self._save_setting(ki_modus=mode)
+        self._stop_ki_bg()
         self.session.ki = cli.KiState(mode)
         self.say({"aus": "KI aus.", "auto": "KI hilft, wenn die Erkennung unsicher ist.",
                   "immer": "KI wird bei jedem Dokument gefragt."}[mode])
@@ -4870,6 +5062,12 @@ class MainWindow(QMainWindow):
                 lines.append(f"{label} {m}: installiert ✓")
             else:
                 lines.append(f"{label} {m}: fehlt – installieren mit 'ollama pull {m}'")
+        from app.llm import tuning
+        from app.llm.ollama import processor_info
+        lines.append("Rechner für KI: " + tuning.describe(st))
+        info = processor_info(st)
+        if info:
+            lines.append("Gerade geladen: " + info)
         self.inform("KI", "\n".join(lines))
 
     def toggle_ki_examples(self) -> None:
@@ -5400,6 +5598,7 @@ class MainWindow(QMainWindow):
                 return
             self._closing_asked = True
         self.save_layout()
+        self._stop_ki_bg()                           # laufende KI-Anfrage nicht abwarten (daemon)
         if self.thread and self.thread.isRunning():
             self.thread.stop = True
             self.thread.wait(5000)

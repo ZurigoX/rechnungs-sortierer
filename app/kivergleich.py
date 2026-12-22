@@ -82,7 +82,7 @@ def ask(model: tuple[str, str], r: dict, pdf: Path, settings, known: list[str], 
     images = []
     if st.ollama_vision_model:
         try:
-            images = [cli._page_image(pdf, first)]
+            images = [cli._page_image(pdf, first, st)]
         except Exception:
             images = []
     t0 = time.time()
