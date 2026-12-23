@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.settings import Settings
@@ -62,25 +63,79 @@ def tessdata_for(settings: Settings, langs: str | None = None) -> Path | None:
 
 
 _ENV_LOCK = __import__("threading").RLock()
+_TLS = __import__("threading").local()
+
+
+@contextmanager
+def single_thread():
+    """Tesseract ohne eigene Rechen-Threads (OMP_THREAD_LIMIT=1) - wenn mehrere Seiten gleichzeitig erkannt
+    werden, ist das schneller als viele Threads je Prozess, die sich gegenseitig ausbremsen."""
+    old = getattr(_TLS, "omp", None)
+    _TLS.omp = "1"
+    try:
+        yield
+    finally:
+        _TLS.omp = old
+
+
+def _env_hook() -> bool:
+    """pytesseract startet tesseract.exe mit env=os.environ. Haken davor: je Thread eigene Umgebung (Sprachdaten-
+    Ordner, Thread-Grenze) - so koennen mehrere Seiten gleichzeitig erkannt werden, ohne os.environ zu aendern."""
+    try:
+        import pytesseract.pytesseract as pt
+    except ImportError:  # pragma: no cover
+        return False
+    if getattr(pt, "_rs_env_hook", False):
+        return True
+    orig = getattr(pt, "subprocess_args", None)
+    if orig is None:  # pragma: no cover - andere pytesseract-Version
+        return False
+
+    def subprocess_args(*a, **k):
+        kw = orig(*a, **k)
+        extra = getattr(_TLS, "env", None)
+        if extra:
+            import os
+            kw["env"] = {**os.environ, **extra}
+        return kw
+    pt.subprocess_args = subprocess_args
+    pt._rs_env_hook = True
+    return True
 
 
 def _with_tessdata(folder: Path | None, fn):
     """fn() mit TESSDATA_PREFIX=folder ausfuehren. Ueber die Umgebung statt '--tessdata-dir "..."': pytesseract
     zerlegt die Optionen unter Windows ohne Anfuehrungszeichen zu entfernen - Tesseract suchte dann in
-    '"C:\\...\\tessdata"/deu.traineddata' (mit den Anfuehrungszeichen) und fand nichts."""
+    '"C:\\...\\tessdata"/deu.traineddata' (mit den Anfuehrungszeichen) und fand nichts.
+
+    Die Umgebung gilt nur fuer den aufrufenden Thread (siehe _env_hook): frueher wurde os.environ unter einer
+    Sperre geaendert - dann lief immer nur EINE Texterkennung, auch wenn mehrere Seiten gleichzeitig dran waren."""
     import os
-    if folder is None:
+    extra = {}
+    if folder is not None:
+        extra["TESSDATA_PREFIX"] = str(folder)
+    if getattr(_TLS, "omp", None):
+        extra["OMP_THREAD_LIMIT"] = _TLS.omp
+    if not extra:
         return fn()
-    with _ENV_LOCK:
-        old = os.environ.get("TESSDATA_PREFIX")
-        os.environ["TESSDATA_PREFIX"] = str(folder)
+    if _env_hook():
+        old = getattr(_TLS, "env", None)
+        _TLS.env = extra
         try:
             return fn()
         finally:
-            if old is None:
-                os.environ.pop("TESSDATA_PREFIX", None)
-            else:
-                os.environ["TESSDATA_PREFIX"] = old
+            _TLS.env = old
+    with _ENV_LOCK:                             # pragma: no cover - Rueckfall ohne Haken
+        saved = {k: os.environ.get(k) for k in extra}
+        os.environ.update(extra)
+        try:
+            return fn()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def _tess_config(settings: Settings) -> str:

@@ -652,9 +652,27 @@ class Session:
             docs.insert(0, self._doc_from_row([Part(mail, seg.page_from, seg.page_to)], self._analyze(pages, seg, 1)))
         return docs
 
+    _READ_LOCKS: dict = {}
+    _READ_LOCKS_GUARD = threading.Lock()
+
+    @classmethod
+    def _read_lock(cls, pdf) -> "threading.Lock":
+        try:
+            key = os.path.normcase(os.path.abspath(str(pdf)))
+        except (OSError, ValueError):
+            key = str(pdf)
+        with cls._READ_LOCKS_GUARD:
+            lock = cls._READ_LOCKS.get(key)
+            if lock is None:
+                lock = cls._READ_LOCKS[key] = threading.Lock()
+            return lock
+
     def read_pages(self, pdf: Path, progress=None) -> list[PageContent]:
         """Seiten lesen - aus dem Seiten-Zwischenspeicher, wenn die Datei schon einmal gelesen wurde."""
-        with debuglog.timed('Seiten lesen', datei=Path(pdf).name):
+        with debuglog.timed('Seiten lesen', datei=Path(pdf).name), self._read_lock(pdf):
+            # Sperre je Datei: lesen zwei Threads dieselbe Datei (z. B. Erkennung und Positionen/Vorschau), wartet
+            # der zweite und nimmt dann das Ergebnis aus dem Zwischenspeicher - frueher lief die Texterkennung
+            # eines 62-Seiten-Scans zweimal gleichzeitig (je 2-3 Minuten).
             from app.pdf import pagecache
             pages = pagecache.load_pages(pdf, self.settings, self.use_ocr)
             stamp = pagecache.file_stamp(pdf)                 # fuer das Speichern der Liste merken

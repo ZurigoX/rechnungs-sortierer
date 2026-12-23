@@ -194,6 +194,7 @@ class Settings:
     ki_modus: str = "aus"      # Standard ohne --ki: "aus", "auto" (nur wenn unsicher) oder "immer"
     ocr_dpi: int = 300
     ocr_drehen: bool = True    # quer/kopfueber eingescannte Seiten erkennen (Tesseract OSD) und aufrecht ablegen
+    ocr_parallel: int = 0      # so viele Scan-Seiten gleichzeitig erkennen (0 = automatisch: halbe Kernzahl, hoechstens 8)
     # Ablage und Dateinamen. Platzhalter: {Lieferant} {Typ} {Nummer} {Datum} {Inhalt} {Leistung}
     # {Leistungsart} {Leistungsdatum} {Jahr} {Monat} {Betrag} {Waehrung}
     # {Leistung} = genauere Leistung (z. B. 'Internet + Festnetz'); {Inhalt} = Leistung, sonst Leistungsart

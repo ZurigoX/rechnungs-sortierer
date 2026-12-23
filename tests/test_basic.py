@@ -8198,8 +8198,9 @@ def test_ocr_uses_folder_with_all_languages_not_partial_own(tmp_path, monkeypatc
     (own / "eng.traineddata").write_bytes(b"x")
     assert ocr.tessdata_for(st) == own                                # alles da -> eigener Ordner
     seen = []
-    assert ocr._with_tessdata(own, lambda: seen.append(_os.environ.get("TESSDATA_PREFIX")) or 7) == 7
-    assert seen == [str(own)] and "TESSDATA_PREFIX" not in _os.environ   # wieder weg
+    import pytesseract.pytesseract as _pt
+    assert ocr._with_tessdata(own, lambda: seen.append(_pt.subprocess_args()["env"].get("TESSDATA_PREFIX")) or 7) == 7
+    assert seen == [str(own)] and "TESSDATA_PREFIX" not in _os.environ   # Tesseract bekommt ihn, global nie gesetzt
     assert ocr._tess_config(st) == ""                                  # kein '--tessdata-dir "..."' mehr
     # Systempruefung prueft den Ordner, den die Erkennung nimmt
     (own / "deu.traineddata").unlink()
@@ -9466,3 +9467,103 @@ def test_gui_ki_setup_menu_and_standalone(tmp_path, monkeypatch):
     shown = []
     monkeypatch.setattr(ki_setup_dialog.KiSetupDialog, "exec", lambda self: shown.append(self.preselect) or 0)
     assert ki_setup_dialog.run_standalone(str(lst)) == 0 and shown == [["qwen3.5:2b"]]
+
+
+def _image_pdf(path, n):
+    """PDF aus n Bildseiten ohne Textebene (wie ein Scan)."""
+    import pymupdf
+    doc = pymupdf.open()
+    for _ in range(n):
+        pg = doc.new_page(width=200, height=280)
+        pg.insert_image(pg.rect, pixmap=pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 56), 0))
+    doc.save(path)
+    return path
+
+
+def test_ocr_pages_run_in_parallel_and_keep_order(tmp_path, monkeypatch):
+    import threading
+    import time
+    from app.pdf import ocr, reader
+    pdf = _image_pdf(tmp_path / "scan.pdf", 6)
+    st = Settings.load()
+    st.ocr_parallel = 3
+    st.ocr_dpi = 30
+    lock, now, peak, omp = threading.Lock(), [0], [0], []
+
+    def fake_ocr(img, settings, language=None):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+            omp.append(getattr(ocr._TLS, "omp", None))
+        time.sleep(0.15)
+        with lock:
+            now[0] -= 1
+            n = len(omp)
+        return f"Seite {n}", [(10, 10, 50, 30, "Wort")]
+
+    monkeypatch.setattr(reader, "ocr_image_data", fake_ocr)
+    monkeypatch.setattr(reader, "detect_rotation", lambda img, s: 0)
+    seen = []
+    t = time.perf_counter()
+    pages = reader.read_pdf(pdf, st, use_ocr=True, progress=lambda a, b: seen.append((a, b)))
+    took = time.perf_counter() - t
+    assert [p.number for p in pages] == [1, 2, 3, 4, 5, 6]
+    assert all(p.method == "ocr" and p.words for p in pages)
+    assert peak[0] == 3 and set(omp) == {"1"}          # 3 gleichzeitig, Tesseract je Prozess einthreadig
+    assert took < 6 * 0.15                              # schneller als nacheinander
+    assert seen[-1] == (6, 6) and [a for a, _ in seen] == sorted(a for a, _ in seen)
+    # eine Seite auf einmal: wie bisher, ohne Thread-Grenze
+    st.ocr_parallel, omp[:] = 1, []
+    peak[0] = 0
+    assert len(reader.read_pdf(pdf, st, use_ocr=True)) == 6 and peak[0] == 1 and set(omp) == {None}
+    st.ocr_parallel = 0
+    assert 1 <= reader.ocr_workers(st) <= 8
+
+
+def test_tessdata_env_is_per_thread(tmp_path):
+    import os
+    import threading
+    import pytesseract.pytesseract as pt
+    from app.pdf import ocr
+    before = os.environ.get("TESSDATA_PREFIX")
+    got, barrier = {}, threading.Barrier(2)
+
+    def work(name):
+        def fn():
+            barrier.wait(timeout=5)                     # beide gleichzeitig in fn (frueher: eine Sperre)
+            return pt.subprocess_args()["env"]
+        with ocr.single_thread():
+            env = ocr._with_tessdata(tmp_path / name, fn)
+        got[name] = (env["TESSDATA_PREFIX"], env.get("OMP_THREAD_LIMIT"))
+
+    ts = [threading.Thread(target=work, args=(n,)) for n in ("a", "b")]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert got == {"a": (str(tmp_path / "a"), "1"), "b": (str(tmp_path / "b"), "1")}
+    assert os.environ.get("TESSDATA_PREFIX") == before   # globale Umgebung unveraendert
+    assert pt.subprocess_args()["env"] is os.environ      # ausserhalb: wie pytesseract es vorsieht
+
+
+def test_same_file_is_read_only_once_by_two_threads(tmp_path, monkeypatch):
+    import threading
+    import time
+    from app import session as sess_mod
+    from app.session import Session
+    pdf = tmp_path / "a.pdf"
+    make_pdf(pdf, ["SBB AG\nRechnung\nTotal CHF 9.00\n"])
+    calls = []
+    real = sess_mod.read_pdf
+
+    def slow(p, *a, **k):
+        calls.append(Path(p).name)
+        time.sleep(0.3)
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(sess_mod, "read_pdf", slow)
+    s1, s2 = Session(use_ocr=False), Session(use_ocr=False)
+    out = []
+    ts = [threading.Thread(target=lambda s=s: out.append(s.read_pages(pdf))) for s in (s1, s2)]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert len(out) == 2 and out[0][0].text == out[1][0].text
+    assert calls == ["a.pdf"]                            # zweiter Thread wartet und nimmt den Zwischenspeicher

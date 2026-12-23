@@ -186,56 +186,118 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
     if doc.needs_pass:
         raise PdfProblem("PDF ist passwortgeschuetzt")
 
-    pages: list[PageContent] = []
     total = doc.page_count
-    for page in doc:
+    workers = ocr_workers(settings) if use_ocr else 1
+    pages: list = [None] * total
+    done = 0
+    pending: list = []                           # (Seitennummer, Future) - Texterkennung laeuft im Hintergrund
+    ex = None
+
+    def report():
         if progress:
-            progress(len(pages), total)          # Seite len(pages)+1 wird jetzt gelesen
-        text = page_text_by_lines(page)
-        if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
-            text = ""
-        scan_rot = 0
-        if len(text.strip()) >= settings.min_text_chars:
-            rot = text_rotation(page) if getattr(settings, "ocr_drehen", True) else 0
-            if rot or not (use_ocr and getattr(settings, "ocr_drehen", True) and is_scan(page)):
-                pages.append(PageContent(page.number + 1, text, "text", None, rot))
+            progress(done, total)                # Seite done+1 wird jetzt gelesen
+
+    def finish(fut_item):
+        nonlocal done
+        no, fut = fut_item
+        pages[no - 1] = fut.result()
+        done += 1
+        report()
+
+    try:
+        for page in doc:
+            report()
+            text = page_text_by_lines(page)
+            if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
+                text = ""
+            no = page.number + 1
+            if len(text.strip()) >= settings.min_text_chars:
+                rot = text_rotation(page) if getattr(settings, "ocr_drehen", True) else 0
+                if rot or not (use_ocr and getattr(settings, "ocr_drehen", True) and is_scan(page)):
+                    pages[no - 1] = PageContent(no, text, "text", None, rot)
+                    done += 1
+                    continue
+                # Scan mit Textebene des Scanners, die waagrecht liegt: hat der Scanner die Seite ungedreht (kopfueber/
+                # quer) gelesen, ist diese Textebene Kauderwelsch -> Lage am Bild pruefen und dann selbst lesen
+                job = (_scan_with_text, no, _page_image(page, settings), text, settings)
+            elif not use_ocr:
+                pages[no - 1] = PageContent(no, text, "empty" if not text.strip() else "text")
+                done += 1
                 continue
-            # Scan mit Textebene des Scanners, die waagrecht liegt: hat der Scanner die Seite ungedreht (kopfueber/
-            # quer) gelesen, ist diese Textebene Kauderwelsch -> Lage am Bild pruefen und dann selbst lesen
-            pix = page.get_pixmap(dpi=settings.ocr_dpi)
-            from PIL import Image
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            try:
-                scan_rot = detect_rotation(img, settings)
-            except Exception:
-                scan_rot = 0
-            from app import debuglog
-            debuglog.log("Scan mit Textebene: Lage am Bild geprueft", seite=page.number + 1, drehen=scan_rot)
-            if not scan_rot:
-                pages.append(PageContent(page.number + 1, text, "text", None, 0))
+            else:
+                job = (_ocr_page, no, _page_image(page, settings), text, 0, settings)
+            if workers <= 1:                          # wie bisher: Seite fuer Seite
+                pages[no - 1] = job[0](*job[1:])
+                done += 1
                 continue
-            text = ""
-        if not use_ocr:
-            pages.append(PageContent(page.number + 1, text, "empty" if not text.strip() else "text"))
-            continue
-        if not scan_rot:
-            pix = page.get_pixmap(dpi=settings.ocr_dpi)
-            from PIL import Image
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            # Mehrere Scan-Seiten gleichzeitig: das Bild entsteht hier (PyMuPDF nur in einem Thread),
+            # Tesseract laeuft je Seite als eigener Prozess. Hoechstens workers+2 Bilder warten (Speicher).
+            if ex is None:
+                from concurrent.futures import ThreadPoolExecutor
+                ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ocr")
+            pending.append((no, ex.submit(*job, parallel=True)))
+            job = None
+            while len(pending) > workers + 1:
+                finish(pending.pop(0))
+        while pending:
+            finish(pending.pop(0))
+    finally:
+        if ex is not None:
+            for _, f in pending:
+                f.cancel()
+            ex.shutdown(wait=True)
+    doc.close()
+    if progress:
+        progress(total, total)
+    return pages
+
+
+def ocr_workers(settings: Settings) -> int:
+    """Wie viele Scan-Seiten gleichzeitig erkennen? settings.ocr_parallel, 0 = automatisch (halbe Kernzahl,
+    hoechstens 8). Gemessen (24 Kerne, 16 Seiten): 1 -> 19 s, 4 -> 7 s, 8 -> 4.2 s."""
+    import os
+    n = int(getattr(settings, "ocr_parallel", 0) or 0)
+    if n <= 0:
+        n = min(8, (os.cpu_count() or 2) // 2)
+    return max(1, n)
+
+
+def _page_image(page, settings: Settings):
+    from PIL import Image
+    pix = page.get_pixmap(dpi=settings.ocr_dpi)
+    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def _scan_with_text(no: int, img, text: str, settings: Settings, parallel: bool = False) -> PageContent:
+    """Scan mit Textebene des Scanners: steht die Seite aufrecht, gilt die Textebene; sonst selbst lesen."""
+    from contextlib import nullcontext
+    from app import debuglog
+    from app.pdf.ocr import single_thread
+    with single_thread() if parallel else nullcontext():
+        try:
+            rot = detect_rotation(img, settings)
+        except Exception:
+            rot = 0
+    debuglog.log("Scan mit Textebene: Lage am Bild geprueft", seite=no, drehen=rot)
+    if not rot:
+        return PageContent(no, text, "text", None, 0)
+    return _ocr_page(no, img, "", rot, settings, parallel)
+
+
+def _ocr_page(no: int, img, text: str, scan_rot: int, settings: Settings, parallel: bool = False) -> PageContent:
+    """Eine Scan-Seite erkennen: Lage pruefen (quer/kopfueber), dann Text und Woerter mit Lage."""
+    from contextlib import nullcontext
+    from app.pdf.ocr import single_thread
+    with single_thread() if parallel else nullcontext():
         try:
             # Scan quer oder kopfueber? Dann das Bild aufrecht drehen; die Woerter gelten fuer die gedrehte Seite
             rot = scan_rot or (detect_rotation(img, settings) if getattr(settings, "ocr_drehen", True) else 0)
             if rot:
                 img = img.rotate(-rot, expand=True)      # PIL dreht gegen den Uhrzeigersinn
             ocr_text, px = ocr_image_data(img, settings)     # Text und Lage in einem Durchgang
-            method = "ocr" if ocr_text.strip() else "empty"
-            from app.pdf.tables import Word
-            f = 72.0 / settings.ocr_dpi
-            words = [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]
-            pages.append(PageContent(page.number + 1, ocr_text, method, words, rot))
         except OcrUnavailable:
-            pages.append(PageContent(page.number + 1, text, "ocr_failed"))
-    doc.close()
-    if progress:
-        progress(total, total)
-    return pages
+            return PageContent(no, text, "ocr_failed")
+    from app.pdf.tables import Word
+    f = 72.0 / settings.ocr_dpi
+    words = [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]
+    return PageContent(no, ocr_text, "ocr" if ocr_text.strip() else "empty", words, rot)

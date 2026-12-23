@@ -320,6 +320,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `input_dir`, `target_dir`, `archive_dir`, `unbekannt_dir` | leer | Eingang, Ablage, Archiv, Unbekannt (ohne Profil) |
 | `profile`, `aktives_profil`, `start_profil`, `letztes_profil` | | Profile; Standard fuer Kommandozeile; Startprofil der Oberflaeche; zuletzt verwendet |
 | `ocr_languages`, `ocr_dpi`, `ocr_drehen`, `min_text_chars` | `deu+eng`, 300, an, 30 | Texterkennung: Sprachen, Aufloesung, gedrehte Seiten aufrichten, ab wie wenig Text eine Seite als Scan gilt |
+| `ocr_parallel` | 0 | so viele Scan-Seiten gleichzeitig erkennen; 0 = automatisch (halbe Kernzahl, hoechstens 8), 1 = Seite fuer Seite wie frueher |
 | `tesseract_cmd` | leer = suchen | Pfad zu `tesseract.exe` |
 | `ocr_textebene` | an | abgelegte PDFs durchsuchbar machen |
 | `ki_modus` | `aus` | `aus` / `auto` / `immer` (Menue *KI*) |
@@ -649,6 +650,11 @@ unterstuetzte Dateiarten, leer).
   Angaben im Hintergrund (das Fenster bleibt bedienbar). Tests: ein installiertes Ollama auf dem Entwickler-PC
   beeinflusst sie nicht mehr (vorher hingen zwei Tests an einem unsichtbaren Modell-Dialog), Qt laeuft in den
   Tests immer `offscreen`.
+- **Scans schneller lesen (1.2.5):** Die Texterkennung liest mehrere Scan-Seiten gleichzeitig (`ocr_parallel`,
+  automatisch halbe Kernzahl, hoechstens 8; Tesseract dann je Prozess einthreadig). Gemessen: 16 Seiten nacheinander
+  19 s, mit 4 gleichzeitig 7 s, mit 8 gleichzeitig 4.2 s. Ausserdem liest dieselbe Datei nur noch ein Thread: frueher
+  konnten Erkennung und Positionen/Vorschau einen langen Scan gleichzeitig erkennen (zweimal 2-3 Minuten); jetzt
+  wartet der zweite und nimmt das Ergebnis aus dem Seiten-Zwischenspeicher.
 - **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
   meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
   Oeffnen von Ordnern usw.
