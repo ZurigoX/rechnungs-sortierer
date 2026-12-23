@@ -320,7 +320,7 @@ geschlossener App bearbeiten. Profil-Werte (`--profil P --einstellen …`) gehen
 | `input_dir`, `target_dir`, `archive_dir`, `unbekannt_dir` | leer | Eingang, Ablage, Archiv, Unbekannt (ohne Profil) |
 | `profile`, `aktives_profil`, `start_profil`, `letztes_profil` | | Profile; Standard fuer Kommandozeile; Startprofil der Oberflaeche; zuletzt verwendet |
 | `ocr_languages`, `ocr_dpi`, `ocr_drehen`, `min_text_chars` | `deu+eng`, 300, an, 30 | Texterkennung: Sprachen, Aufloesung, gedrehte Seiten aufrichten, ab wie wenig Text eine Seite als Scan gilt |
-| `ocr_parallel` | 0 | so viele Scan-Seiten gleichzeitig erkennen; 0 = automatisch (halbe Kernzahl, hoechstens 8), 1 = Seite fuer Seite wie frueher |
+| `ocr_parallel` | 0 | so viele Scan-Seiten gleichzeitig erkennen; 0 = automatisch (halbe Thread-Zahl, hoechstens 8; PCs bis 8 Threads hoechstens 2), 1 = Seite fuer Seite wie frueher |
 | `tesseract_cmd` | leer = suchen | Pfad zu `tesseract.exe` |
 | `ocr_textebene` | an | abgelegte PDFs durchsuchbar machen |
 | `ki_modus` | `aus` | `aus` / `auto` / `immer` (Menue *KI*) |
@@ -655,6 +655,21 @@ unterstuetzte Dateiarten, leer).
   19 s, mit 4 gleichzeitig 7 s, mit 8 gleichzeitig 4.2 s. Ausserdem liest dieselbe Datei nur noch ein Thread: frueher
   konnten Erkennung und Positionen/Vorschau einen langen Scan gleichzeitig erkennen (zweimal 2-3 Minuten); jetzt
   wartet der zweite und nimmt das Ergebnis aus dem Seiten-Zwischenspeicher.
+  Auf kleinen PCs (bis 8 Threads, z. B. Laptop mit 4 Kernen) hoechstens 2 Seiten gleichzeitig - dort rechnet oft
+  auch die KI auf dem Prozessor, und der PC soll bedienbar bleiben.
+- **Esc bricht ab (1.2.5):** zuerst das Markieren im PDF, sonst das laufende Erkennen, sonst die KI im Hintergrund.
+  Eine laufende KI-Anfrage wird dabei sofort getrennt - Ollama hoert dann auf zu rechnen (vorher wurde das Ergebnis
+  nur verworfen, Ollama rechnete ohne Grafikkarte bis zum Zeitlimit weiter). Ein Abbruch zaehlt nicht als Zeitlimit
+  und schaltet die KI nicht ab. Nach Esc werden die noch nicht erkannten Dateien nicht gleich wieder automatisch
+  erkannt (vorher startete die Suche nach neuen Dateien sie 0.5 s spaeter erneut); *Neue Dateien erkennen* nimmt sie
+  dazu, die Liste bleibt. Dialoge, Fortschrittsfenster und das Bearbeiten einer Zelle behandeln Esc wie bisher.
+- **Haenger mit Lage des PCs (1.2.5):** `haenger.log` zeigt zu jedem Haenger auch die Rechenlast des ganzen PCs und
+  der App, ob der Haupt-Thread selbst rechnet oder wartet, den freien Arbeitsspeicher, weitere laufende Instanzen der
+  App und die Prozesse mit der meisten Rechenzeit (z. B. Synchronisierung, Virenscanner). So laesst sich
+  unterscheiden, ob der PC von aussen ausgelastet war oder die App selbst haengt.
+- **Grafikkarten-Erkennung (1.2.5):** mobile Radeon-Karten mit eigenem Speicher (z. B. «Radeon 530», R7 M265) und
+  Intel Arc A/B gelten als eigene Grafikkarte; «Radeon Graphics», «Radeon 780M», «Arc Graphics» (Core Ultra) bleiben
+  Onboard-Grafik.
 - **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
   meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
   Oeffnen von Ordnern usw.

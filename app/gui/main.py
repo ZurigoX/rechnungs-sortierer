@@ -258,10 +258,24 @@ class AnalyzeThread(QThread):
 
     def __init__(self, session: Session, pdfs: list[Path] | None, collect_dir: Path | None = None):
         super().__init__()
+        from app.llm.ollama import CancelToken
         self.session, self.pdfs, self.stop = session, pdfs, False
         self.collect_dir = collect_dir
+        self.token = CancelToken()               # trennt eine laufende KI-Anfrage beim Abbrechen sofort
+        self.user_cancelled = False              # Esc / 'Abbrechen' (nicht Profilwechsel)
+
+    def cancel(self, by_user: bool = False) -> None:
+        """Anhalten: nach der aktuellen Seite; eine laufende KI-Anfrage wird sofort getrennt."""
+        self.stop = True
+        self.user_cancelled = self.user_cancelled or by_user
+        self.token.cancel()
 
     def run(self) -> None:
+        from app.llm.ollama import cancellable
+        with cancellable(self.token):
+            self._run()
+
+    def _run(self) -> None:
         import pymupdf
         if self.pdfs is None:            # Eingang im Hintergrund lesen (Netzlaufwerk kann langsam sein)
             self.phase.emit("Eingang wird gelesen …")
@@ -296,10 +310,11 @@ class AnalyzeThread(QThread):
                 if self.stop:
                     raise _Cancelled
                 self.phase.emit(text)
+            from app.llm.ollama import Cancelled as _KiCancelled
             try:
                 docs = self.session.analyze_pdf(pdf, progress=prog, status=stat)
                 self.fileDone.emit(docs, k, len(self.pdfs), pdf.name)
-            except _Cancelled:
+            except (_Cancelled, _KiCancelled):
                 break
             except PdfProblem as e:
                 self.fileFailed.emit(pdf.name, str(e))
@@ -322,7 +337,9 @@ class KiBackfill(QObject):
     def __init__(self, session: Session, uids: list[int]):
         super().__init__()
         import threading
+        from app.llm.ollama import CancelToken
         self.session, self.uids, self.stop = session, list(uids), False
+        self.token = CancelToken()               # Abbrechen trennt die laufende Anfrage - Ollama hoert dann auf
         self._thread = threading.Thread(target=self._run, daemon=True, name="ki-hintergrund")
 
     def start(self) -> None:
@@ -334,7 +351,17 @@ class KiBackfill(QObject):
     def wait(self, timeout: float | None = None) -> None:
         self._thread.join(timeout)
 
+    def cancel(self) -> None:
+        self.stop = True
+        self.token.cancel()
+
     def _run(self) -> None:
+        from app.llm.ollama import cancellable
+        with cancellable(self.token):
+            self._run_all()
+
+    def _run_all(self) -> None:
+        from app.llm.ollama import Cancelled as _KiCancelled
         n, asked = len(self.uids), 0
         for k, uid in enumerate(self.uids):
             if self.stop or not self.session.ki.active:
@@ -342,6 +369,8 @@ class KiBackfill(QObject):
             self.progress.emit(self.session, k, n)
             try:
                 row = self.session.ki_row(uid)
+            except _KiCancelled:
+                break
             except Exception as e:                 # ein Dokument darf den Rest nicht aufhalten
                 debuglog.log("KI im Hintergrund: Fehler", uid=uid, fehler=f"{type(e).__name__}: {e}")
                 row = None
@@ -1139,7 +1168,7 @@ class MainWindow(QMainWindow):
         self.model.valueEdited.connect(self._list_edited)
         self.model.failed.connect(lambda msg: self.say(f"⚠ {msg}"))
         self.chk_xml.toggled.connect(self._xml_toggled)
-        QShortcut(QKeySequence("Escape"), self, activated=self.stop_pick)
+        QShortcut(QKeySequence("Escape"), self, activated=self.escape)
         self.view.boundsChanged.connect(self.positions.set_bounds)
         self.view.tableClicked.connect(self.positions.select)
         from app.pdf.tables import snap_to_gap
@@ -1708,6 +1737,33 @@ class MainWindow(QMainWindow):
         self.view.set_mode("pick")
         self.statusBar().showMessage(f"{LABELS.get(key, key)}: Bereich in der Vorschau aufziehen (Esc = abbrechen)")
 
+    def escape(self) -> None:
+        """Esc: zuerst Markieren im PDF beenden; sonst laufende Arbeit abbrechen - Erkennen (auch eine laufende
+        KI-Anfrage), danach KI im Hintergrund. Dialoge, Fortschrittsfenster und das Bearbeiten einer Zelle
+        behandeln Esc selbst (schliessen bzw. verwerfen die Eingabe)."""
+        if self.pick_key or self.view.mode == "pick":
+            self.stop_pick()
+            return
+        if self.thread and self.thread.isRunning():
+            self.cancel_run()
+            return
+        if getattr(self, "_ki_bg", None) is not None:
+            self._stop_ki_bg()
+            self.say("KI im Hintergrund abgebrochen (Esc). Die übrigen Dokumente bleiben ohne KI-Vorschlag; "
+                     "nach dem nächsten Erkennen ergänzt die KI sie wieder.")
+            return
+        self.statusBar().clearMessage()
+
+    def cancel_run(self) -> None:
+        """Laufendes Erkennen abbrechen (Esc oder 'Abbrechen'). Bisher Erkanntes bleibt in der Liste; die
+        uebrigen Dateien werden nicht gleich wieder automatisch erkannt (siehe _new_files_found)."""
+        if not (self.thread and self.thread.isRunning()):
+            return
+        if not self.thread.user_cancelled:
+            self.say("Erkennen wird abgebrochen …")
+        self.thread.cancel(by_user=True)
+        self.lbl_progress.setText("Wird abgebrochen …")
+
     def stop_pick(self) -> None:
         self.pick_key = None
         for b in self.pick_buttons.values():
@@ -2115,7 +2171,7 @@ class MainWindow(QMainWindow):
         """Laufendes Erkennen beenden (z. B. vor einem Profilwechsel)."""
         self._stop_ki_bg()
         if self.thread and self.thread.isRunning():
-            self.thread.stop = True
+            self.thread.cancel()
             self.thread.wait(15000)               # haelt nach der aktuellen Seite an
             QApplication.processEvents()
             if self.thread.isRunning():           # Seite dauert noch: im Hintergrund auslaufen lassen;
@@ -3169,8 +3225,9 @@ class MainWindow(QMainWindow):
     def run(self, wait: bool = False, ask: bool = True) -> bool:
         """Eingang (neu) lesen. Liefert False, wenn abgebrochen."""
         if self.thread and self.thread.isRunning():
-            self.thread.stop = True
+            self.cancel_run()
             return False
+        self._auto_skip, self._skip_next_listing = set(), False   # ausdruecklich gestartet: nichts mehr auslassen
         if not self.session.input_dir:
             self.choose_folder()                         # liest den gewaehlten Ordner selbst
             return bool(self.session.input_dir)
@@ -3434,8 +3491,18 @@ class MainWindow(QMainWindow):
         self.act_new.setText(f"Neue Dateien erkennen ({len(files)})" if files else "Neue Dateien erkennen")
         if busy:
             self._check_soon()
-        if files and (force or self.chk_auto.isChecked()):
-            self.analyze_new(files)
+        skip = getattr(self, "_auto_skip", set())
+        if force:
+            skip = self._auto_skip = set()                # ausdruecklich verlangt: alle
+            self._skip_next_listing = False
+        elif getattr(self, "_skip_next_listing", False):  # erste Suche nach Esc: was jetzt liegt, auslassen
+            self._skip_next_listing = False
+            skip = self._auto_skip = set(skip) | set(files)
+            if files:
+                debuglog.log("Nach Abbruch nicht automatisch erkennen", dateien=[p.name for p in files])
+        auto = [f for f in files if f not in skip]
+        if auto and (force or self.chk_auto.isChecked()):
+            self.analyze_new(auto)
         elif force and not files:
             self.say("Keine neuen Dateien im Eingang." + (" (eine wird noch geschrieben)" if busy else ""))
 
@@ -3584,6 +3651,9 @@ class MainWindow(QMainWindow):
     def _run_finished(self) -> None:
         if self.sender() is not None and self.sender() is not self.thread:
             return
+        cancelled = bool(self.thread and getattr(self.thread, "user_cancelled", False))
+        if cancelled:                                # Esc/Abbrechen: die noch liegenden Dateien nicht gleich
+            self._skip_next_listing = True           # wieder automatisch erkennen
         self._append_mode = False
         self._watch_input()
         from PySide6.QtCore import QTimer
@@ -3598,6 +3668,11 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(300, lambda: self.check_new(force=True))   # betroffene Dateien jetzt lesen
         n = len(self.session.docs)
         unsure = sum(1 for d in self.session.docs if d.unsure())
+        if cancelled:
+            self.say(f"Abgebrochen: {n} Dokumente in der Liste, davon {unsure} mit gelb markierten Feldern. "
+                     "Die übrigen Dateien bleiben im Eingang und werden nicht automatisch erkannt – "
+                     "«Neue Dateien erkennen» nimmt sie dazu (die Liste bleibt).")
+            return
         self.say(f"Fertig: {n} Dokumente, davon {unsure} mit gelb markierten Feldern zum Prüfen.")
         if self.session.ki.calls:
             self.say(f"KI-Anfragen: {self.session.ki.calls}")
@@ -3640,7 +3715,7 @@ class MainWindow(QMainWindow):
     def _stop_ki_bg(self) -> None:
         job = getattr(self, "_ki_bg", None)
         if job is not None:
-            job.stop = True                          # Ergebnis einer laufenden Anfrage wird verworfen
+            job.cancel()                             # laufende Anfrage wird getrennt, Ollama hoert auf
         self._ki_bg = None
         if hasattr(self, "lbl_ki_bg"):
             self.lbl_ki_bg.hide()
@@ -5614,7 +5689,7 @@ class MainWindow(QMainWindow):
         self.save_layout()
         self._stop_ki_bg()                           # laufende KI-Anfrage nicht abwarten (daemon)
         if self.thread and self.thread.isRunning():
-            self.thread.stop = True
+            self.thread.cancel()
             self.thread.wait(5000)
         if not (self.thread and self.thread.isRunning()):
             self.save_state()                        # erkannte Liste: beim naechsten Oeffnen ohne Einlesen

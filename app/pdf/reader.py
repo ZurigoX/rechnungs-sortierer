@@ -253,12 +253,17 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
 
 
 def ocr_workers(settings: Settings) -> int:
-    """Wie viele Scan-Seiten gleichzeitig erkennen? settings.ocr_parallel, 0 = automatisch (halbe Kernzahl,
-    hoechstens 8). Gemessen (24 Kerne, 16 Seiten): 1 -> 19 s, 4 -> 7 s, 8 -> 4.2 s."""
+    """Wie viele Scan-Seiten gleichzeitig erkennen? settings.ocr_parallel, 0 = automatisch: halbe Thread-Zahl,
+    hoechstens 8; auf kleinen PCs (bis 8 Threads, z. B. Laptop mit 4 Kernen) hoechstens 2 - dort rechnet oft auch
+    die KI auf dem Prozessor, und der PC soll bedienbar bleiben. Gemessen (32 Threads, 16 Seiten): 1 -> 19 s,
+    4 -> 7 s, 8 -> 4.2 s."""
     import os
     n = int(getattr(settings, "ocr_parallel", 0) or 0)
     if n <= 0:
-        n = min(8, (os.cpu_count() or 2) // 2)
+        threads = os.cpu_count() or 2
+        n = min(8, threads // 2)
+        if threads <= 8:
+            n = min(n, 2)
     return max(1, n)
 
 

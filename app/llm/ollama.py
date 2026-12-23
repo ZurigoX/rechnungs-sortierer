@@ -10,8 +10,10 @@ Das Ergebnis ist immer ein Vorschlag (hoechstens 60 % Sicherheit, gelb markiert)
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 import time
@@ -275,11 +277,103 @@ def model_capabilities(settings: Settings, name: str, timeout: float = 3) -> set
     return set(caps) if isinstance(caps, list) else None
 
 
+class Cancelled(Exception):
+    """KI-Anfrage abgebrochen (Esc, KI im Hintergrund beendet) - kein Fehler, kein Zeitlimit."""
+
+
+class CancelToken:
+    """Abbruch fuer KI-Anfragen eines Threads: cancel() trennt die offene Verbindung zu Ollama sofort - Ollama
+    bricht die Berechnung dann ab (sonst rechnete es ohne Grafikkarte bis zum Zeitlimit weiter, bis 10 Min.)."""
+
+    def __init__(self):
+        self.cancelled = False
+        self._socks: set = set()
+        self._lock = threading.Lock()
+
+    def cancel(self) -> None:
+        import socket
+        with self._lock:
+            self.cancelled = True
+            socks = list(self._socks)
+        for sk in socks:
+            try:
+                sk.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _add(self, sk) -> None:
+        with self._lock:
+            self._socks.add(sk)
+
+    def _discard(self, sk) -> None:
+        with self._lock:
+            self._socks.discard(sk)
+
+
+_TLS = threading.local()
+
+
+@contextlib.contextmanager
+def cancellable(token: CancelToken | None):
+    """KI-Anfragen dieses Threads ueber token abbrechbar machen."""
+    old = getattr(_TLS, "token", None)
+    _TLS.token = token
+    try:
+        yield token
+    finally:
+        _TLS.token = old
+
+
 def _post(url: str, payload: dict, timeout: int) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    token = getattr(_TLS, "token", None)
+    body = json.dumps(payload).encode("utf-8")
+    if token is None:
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    return _post_cancellable(url, body, timeout, token)
+
+
+def _post_cancellable(url: str, body: bytes, timeout: int, token: CancelToken) -> dict:
+    """Wie _post, aber mit eigener Verbindung, die token.cancel() von aussen trennen kann. Fehler wie urllib:
+    Verbindungsaufbau -> URLError, Zeitlimit -> TimeoutError, HTTP-Fehler -> HTTPError."""
+    import http.client
+    import io
+    import urllib.parse
+    if token.cancelled:
+        raise Cancelled()
+    u = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port or 80, timeout=timeout)
+    sock = None
+    try:
+        try:
+            conn.connect()
+        except OSError as e:
+            raise urllib.error.URLError(e) from e
+        sock = conn.sock
+        token._add(sock)
+        if token.cancelled:
+            raise Cancelled()
+        path = u.path + ("?" + u.query if u.query else "")
+        try:
+            conn.request("POST", path or "/", body, {"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            data = resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            if token.cancelled:
+                raise Cancelled() from e
+            if isinstance(e, http.client.HTTPException) and not isinstance(e, OSError):
+                raise urllib.error.URLError(e) from e
+            raise
+        if token.cancelled:
+            raise Cancelled()
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(data))
+        return json.loads(data.decode("utf-8"))
+    finally:
+        if sock is not None:
+            token._discard(sock)
+        conn.close()
 
 
 last_problem = ""          # Grund der letzten fehlgeschlagenen Anfrage (fuer Anzeige/Diagnose)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -216,10 +217,20 @@ def windows_gpus() -> list[Gpu]:
     return out
 
 
+# AMD mit eigenem Grafikspeicher: RX/Pro/VII, mobile Karten ohne Endung M (Radeon 520-640, z. B. «Radeon 530
+# Series» im Laptop mit 2 GB), R5/R7/R9 mit Modellnummer (R7 M265, R9 380), HD 1234. Onboard (APU) sind dagegen
+# «Radeon Graphics», «Radeon Vega 8 Graphics», «Radeon 780M», «Radeon R7 Graphics».
+_AMD_DEDICATED = re.compile(r"\b(?:rx|pro|vii)\b|radeon(?:\(tm\))?\s+(?:[5-6]\d0x?\b(?!m)|r[5-9]\s+m?\d{3}|hd\s*\d{4})")
+
+
 def _is_onboard(name: str) -> bool:
     n = name.lower()
-    return ("intel" in n and "arc a" not in n and "arc b" not in n) or (
-        "radeon" in n and not any(x in n for x in ("rx ", "pro w", "radeon vii"))) or "graphics" == n.strip()
+    if "intel" in n:
+        # Arc A/B mit Nummer: eigene Karte («Arc(TM) A770»); «Arc(TM) Graphics» (Core Ultra) ist onboard
+        return not re.search(r"\barc\b.*\b[ab]\d{3}", n)
+    if "radeon" in n:
+        return not _AMD_DEDICATED.search(n)
+    return "graphics" == n.strip()
 
 
 def linux_gpus() -> list[Gpu]:

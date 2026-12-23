@@ -9077,6 +9077,7 @@ def test_ki_dialog_opens_at_once_and_remembers_capabilities(tmp_path, monkeypatc
     import threading
     from app.gui import hangwatch
     monkeypatch.setattr(hangwatch, "REPEAT", 0.3)
+    monkeypatch.setattr(hangwatch, "situation", lambda samples, first=True: "--- Lage des PCs ---\nLast: test\n")
     w = hangwatch.HangWatch(limit=0.3, check_every=0.05).start()
     threading.Event().wait(1.3)
     text = hangwatch.log_path().read_text(encoding="utf-8")
@@ -9567,3 +9568,218 @@ def test_same_file_is_read_only_once_by_two_threads(tmp_path, monkeypatch):
     [t.join(10) for t in ts]
     assert len(out) == 2 and out[0][0].text == out[1][0].text
     assert calls == ["a.pdf"]                            # zweiter Thread wartet und nimmt den Zwischenspeicher
+
+
+def test_ocr_workers_small_pc_at_most_two(monkeypatch):
+    import os
+    from app.pdf import reader
+    st = Settings.load()
+    st.ocr_parallel = 0
+    for threads, want in ((2, 1), (4, 2), (8, 2), (12, 6), (32, 8)):
+        monkeypatch.setattr(os, "cpu_count", lambda t=threads: t)
+        assert reader.ocr_workers(st) == want, threads
+    st.ocr_parallel = 5                                   # von Hand: gilt wie eingestellt
+    assert reader.ocr_workers(st) == 5
+
+
+def test_gpu_onboard_or_dedicated_by_name():
+    from app.hwinfo import _is_onboard
+    dedicated = ["Radeon 530 Series", "AMD Radeon(TM) 540", "AMD Radeon R7 M265", "AMD Radeon R9 380 Series",
+                 "AMD Radeon HD 7750", "AMD Radeon RX 6600", "Radeon Pro W5500", "AMD Radeon VII",
+                 "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics", "NVIDIA GeForce RTX 4060"]
+    onboard = ["AMD Radeon(TM) Graphics", "AMD Radeon(TM) Vega 8 Graphics", "AMD Radeon 780M Graphics",
+               "AMD Radeon 610M", "AMD Radeon R7 Graphics", "Intel(R) UHD Graphics", "Intel(R) Iris(R) Xe Graphics",
+               "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU"]
+    assert [n for n in dedicated if _is_onboard(n)] == []
+    assert [n for n in onboard if not _is_onboard(n)] == []
+
+
+def test_hangwatch_situation_shows_load_and_memory():
+    import sys
+    import threading
+    import time
+    from app.gui import hangwatch
+    mid = threading.main_thread().native_id
+    a = hangwatch.sample(mid)
+    t = time.perf_counter()
+    while time.perf_counter() - t < 0.3:                  # Haupt-Thread rechnet
+        pass
+    b = hangwatch.sample(mid)
+    text = hangwatch.load_text([a, b])
+    assert "diese App" in text
+    if sys.platform == "win32":
+        assert "PC gesamt" in text and "Haupt-Thread" in text and "rechnet selbst" in text
+        assert "Arbeitsspeicher" in hangwatch.situation([a, b], first=False)
+        top = hangwatch.top_processes(window=0.3)
+        assert top == "" or top.startswith("Meiste Rechenzeit")
+
+
+class _SlowOllama:
+    """HTTP-Server, der auf /api/chat erst nach 'delay' Sekunden antwortet; merkt sich getrennte Verbindungen."""
+
+    def __init__(self, delay: float = 5.0):
+        import http.server
+        import threading
+        outer = self
+        self.aborted = threading.Event()
+        self.delay = delay
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                import json as _j
+                import select
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                end = time.time() + outer.delay
+                while time.time() < end:                 # wie Ollama: bemerkt, wenn der Client trennt
+                    r, _, _ = select.select([self.connection], [], [], 0.05)
+                    if r and not self.connection.recv(1, __import__("socket").MSG_PEEK):
+                        outer.aborted.set()
+                        return
+                body = _j.dumps({"message": {"content": "{}"}, "done": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        import time
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def test_ki_request_cancel_disconnects_at_once():
+    import threading
+    import time
+    from app.llm import ollama
+    srv = _SlowOllama(delay=5)
+    try:
+        tok = ollama.CancelToken()
+        out = {}
+
+        def ask():
+            with ollama.cancellable(tok):
+                try:
+                    ollama._post(srv.url + "/api/chat", {"x": 1}, 30)
+                    out["r"] = "antwort"
+                except Exception as e:                   # noqa: BLE001
+                    out["r"] = type(e).__name__
+        t = threading.Thread(target=ask)
+        t0 = time.time()
+        t.start()
+        time.sleep(0.4)
+        tok.cancel()
+        t.join(5)
+        assert out["r"] == "Cancelled" and time.time() - t0 < 2.5
+        assert srv.aborted.wait(3)                        # Server (Ollama) hat den Abbruch bemerkt
+        # ohne Abbruch: normale Antwort, Fehler wie bei urllib
+        srv.delay = 0
+        with ollama.cancellable(ollama.CancelToken()):
+            assert ollama._post(srv.url + "/api/chat", {}, 5)["done"] is True
+            import urllib.error
+            with pytest.raises(urllib.error.URLError):
+                ollama._post("http://127.0.0.1:1/api/chat", {}, 2)
+        with pytest.raises(ollama.Cancelled):             # schon abgebrochen: gar nicht erst fragen
+            with ollama.cancellable(tok):
+                ollama._post(srv.url + "/api/chat", {}, 5)
+    finally:
+        srv.close()
+
+
+def _press_esc(w):
+    """Esc wie am Bildschirm: Fenster aktiv, Taste an das Widget mit dem Fokus."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    w.show()
+    w.activateWindow()
+    QApplication.processEvents()
+    QTest.keyClick(QApplication.focusWidget() or w, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+
+
+def test_esc_cancels_run_and_does_not_restart_rest(tmp_path, monkeypatch):
+    import threading
+    import time
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from app import session as sess_mod
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    for k in range(4):
+        make_pdf(src / f"Scan {k + 10}.pdf", [f"SBB AG\nRechnung\nRechnungsnummer: 2026-1{k}\nTotal CHF 9.00\n"])
+    import os
+    for f in src.glob("*.pdf"):                           # fertig geschrieben (nicht «wird noch geschrieben»)
+        os.utime(f, (time.time() - 120, time.time() - 120))
+    from app.cli import main
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    gate, started = threading.Event(), threading.Event()
+    real = sess_mod.read_pdf
+
+    def slow(p, *a, **k):
+        started.set()
+        gate.wait(10)
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(sess_mod, "read_pdf", slow)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.chk_auto.setChecked(True)
+    auto_runs, real_new = [], w.analyze_new
+    w.analyze_new = lambda pdfs, wait=False: auto_runs.append(len(pdfs)) or real_new(pdfs, wait)
+    w.run(ask=False)
+    assert started.wait(10)
+    _press_esc(w)                                         # Esc: Erkennen abbrechen
+    assert w.thread.stop and w.thread.user_cancelled and w.thread.token.cancelled
+    gate.set()
+    w.thread.wait(10000)
+    app.processEvents()
+    for _ in range(50):                                   # _run_finished, dann die Suche nach neuen Dateien
+        app.processEvents()
+        if getattr(w, "_newfiles", None) is not None and not w._newfiles.isRunning():
+            break
+        time.sleep(0.05)
+    w.check_new(wait=True)
+    app.processEvents()
+    n = len(w.session.docs)
+    assert n < 7 and auto_runs == []                       # Rest nicht automatisch neu gestartet
+    assert "Abgebrochen" in w.log.toPlainText()
+    # ausdruecklich: «Neue Dateien erkennen» nimmt den Rest dazu
+    monkeypatch.setattr(sess_mod, "read_pdf", real)
+    w.check_new(force=True, wait=True)
+    app.processEvents()
+    if w.thread:
+        w.thread.wait(10000)
+    app.processEvents()
+    assert len(w.session.docs) > n and auto_runs, w.log.toPlainText()[-1500:]
+    w._closing_asked = True
+    w.close()
+
+
+def test_esc_first_ends_pick_then_stops_ki_background(tmp_path, monkeypatch):
+    app = _qt()
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    w = MainWindow(profile="P", use_ocr=False)
+    w.pick_key = "Betrag"
+    w.view.set_mode("pick")
+
+    class Job:
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+    job = w._ki_bg = Job()
+    _press_esc(w)
+    assert w.pick_key is None and not job.cancelled       # zuerst nur das Markieren
+    _press_esc(w)
+    assert job.cancelled and w._ki_bg is None              # dann die KI im Hintergrund
+    w._closing_asked = True
+    w.close()
