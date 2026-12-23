@@ -503,7 +503,7 @@ das Protokoll. Kein Bereich klappt dabei ganz weg; wird es eng, scrollen die Inh
 gespeichert. *Hilfe > Fensteraufteilung zuruecksetzen* stellt die Standard-Aufteilung wieder her.
 
 ## Kurzanleitung Kommandozeile (mit eingerichtetem Profil)
-    cd C:\Users\<Name>\Documents\rechnungs-sortierer
+    cd <Projektordner>                                            # Ordner mit dem Quellcode (git clone)
     .venv\Scripts\activate
     python -m app.cli --profile                                   # Profil "(aktiv)"?
     python -m app.cli --kurz --csv C:\Temp\vorschau.csv           # Probelauf, nichts wird veraendert
