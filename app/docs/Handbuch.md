@@ -226,7 +226,7 @@ bei PDFs.
 | Strg+Umschalt+P | Profile verwalten |
 | Bild↑ / Bild↓ | Seite zurück/weiter |
 | Strg+Mausrad | Vorschau zoomen |
-| Esc | abbrechen: zuerst das Markieren im PDF, sonst das laufende Erkennen (auch eine laufende KI-Anfrage), sonst die KI im Hintergrund. Bereits Erkanntes bleibt in der Liste; die übrigen Dateien bleiben im Eingang und werden erst mit *Neue Dateien erkennen* dazugenommen. In Fenstern und beim Bearbeiten einer Zelle schliesst bzw. verwirft Esc wie gewohnt. |
+| Esc | abbrechen: zuerst das Markieren im PDF, sonst das laufende Erkennen (auch eine laufende KI-Anfrage), sonst die KI im Hintergrund – sofort, auch mitten in einer Seite. Bereits Erkanntes bleibt in der Liste; die übrigen Dateien bleiben im Eingang und werden erst mit *Neue Dateien erkennen* dazugenommen. In Fenstern und beim Bearbeiten einer Zelle schliesst bzw. verwirft Esc wie gewohnt. |
 | F1 | dieses Handbuch |
 
 ## 15. Häufige Fragen

@@ -10,10 +10,8 @@ Das Ergebnis ist immer ein Vorschlag (hoechstens 60 % Sicherheit, gelb markiert)
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import re
-import threading
 import urllib.error
 import urllib.request
 import time
@@ -277,55 +275,13 @@ def model_capabilities(settings: Settings, name: str, timeout: float = 3) -> set
     return set(caps) if isinstance(caps, list) else None
 
 
-class Cancelled(Exception):
-    """KI-Anfrage abgebrochen (Esc, KI im Hintergrund beendet) - kein Fehler, kein Zeitlimit."""
-
-
-class CancelToken:
-    """Abbruch fuer KI-Anfragen eines Threads: cancel() trennt die offene Verbindung zu Ollama sofort - Ollama
-    bricht die Berechnung dann ab (sonst rechnete es ohne Grafikkarte bis zum Zeitlimit weiter, bis 10 Min.)."""
-
-    def __init__(self):
-        self.cancelled = False
-        self._socks: set = set()
-        self._lock = threading.Lock()
-
-    def cancel(self) -> None:
-        import socket
-        with self._lock:
-            self.cancelled = True
-            socks = list(self._socks)
-        for sk in socks:
-            try:
-                sk.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-    def _add(self, sk) -> None:
-        with self._lock:
-            self._socks.add(sk)
-
-    def _discard(self, sk) -> None:
-        with self._lock:
-            self._socks.discard(sk)
-
-
-_TLS = threading.local()
-
-
-@contextlib.contextmanager
-def cancellable(token: CancelToken | None):
-    """KI-Anfragen dieses Threads ueber token abbrechbar machen."""
-    old = getattr(_TLS, "token", None)
-    _TLS.token = token
-    try:
-        yield token
-    finally:
-        _TLS.token = old
+from app.cancel import Cancelled, CancelToken  # noqa: E402,F401 - Abbruch (Esc): app/cancel.py
+from app.cancel import active as cancellable  # noqa: E402,F401
 
 
 def _post(url: str, payload: dict, timeout: int) -> dict:
-    token = getattr(_TLS, "token", None)
+    from app import cancel
+    token = cancel.current()
     body = json.dumps(payload).encode("utf-8")
     if token is None:
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
@@ -351,7 +307,7 @@ def _post_cancellable(url: str, body: bytes, timeout: int, token: CancelToken) -
         except OSError as e:
             raise urllib.error.URLError(e) from e
         sock = conn.sock
-        token._add(sock)
+        token.add_socket(sock)
         if token.cancelled:
             raise Cancelled()
         path = u.path + ("?" + u.query if u.query else "")
@@ -372,7 +328,7 @@ def _post_cancellable(url: str, body: bytes, timeout: int, token: CancelToken) -
         return json.loads(data.decode("utf-8"))
     finally:
         if sock is not None:
-            token._discard(sock)
+            token.discard_socket(sock)
         conn.close()
 
 

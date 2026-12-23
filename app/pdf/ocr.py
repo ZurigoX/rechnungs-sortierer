@@ -99,8 +99,30 @@ def _env_hook() -> bool:
             kw["env"] = {**os.environ, **extra}
         return kw
     pt.subprocess_args = subprocess_args
+    pt.subprocess = _AbortableSubprocess(pt.subprocess)
     pt._rs_env_hook = True
     return True
+
+
+class _AbortableSubprocess:
+    """subprocess fuer pytesseract: jedes gestartete tesseract.exe wird beim Abbruch-Token des Threads angemeldet
+    (app.cancel) - Esc beendet es sofort, statt die Seite fertig erkennen zu lassen (1-3 s, ohne OSD mehr)."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def Popen(self, *a, **k):  # noqa: N802 - Name wie subprocess.Popen
+        from app import cancel
+        tok = cancel.current()
+        if tok is not None:
+            tok.check()                           # schon abgebrochen: gar nicht erst starten
+        proc = self._real.Popen(*a, **k)
+        if tok is not None:
+            tok.add_process(proc)
+        return proc
 
 
 def _with_tessdata(folder: Path | None, fn):
@@ -111,6 +133,7 @@ def _with_tessdata(folder: Path | None, fn):
     Die Umgebung gilt nur fuer den aufrufenden Thread (siehe _env_hook): frueher wurde os.environ unter einer
     Sperre geaendert - dann lief immer nur EINE Texterkennung, auch wenn mehrere Seiten gleichzeitig dran waren."""
     import os
+    _env_hook()                                 # auch fuer den Abbruch (Esc) noetig, nicht nur fuer die Umgebung
     extra = {}
     if folder is not None:
         extra["TESSDATA_PREFIX"] = str(folder)

@@ -9783,3 +9783,76 @@ def test_esc_first_ends_pick_then_stops_ki_background(tmp_path, monkeypatch):
     assert job.cancelled and w._ki_bg is None              # dann die KI im Hintergrund
     w._closing_asked = True
     w.close()
+
+
+def test_cancel_kills_tesseract_process_at_once():
+    import sys
+    import threading
+    import time
+    import pytesseract.pytesseract as pt
+    from app import cancel
+    from app.pdf import ocr
+    ocr._env_hook()
+    tok = cancel.CancelToken()
+    out = {}
+
+    def run():
+        with cancel.active(tok):
+            p = pt.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            out["rc"] = p.wait(20)
+    t = threading.Thread(target=run)
+    t.start()
+    time.sleep(0.5)
+    t0 = time.time()
+    tok.cancel()
+    t.join(10)
+    assert "rc" in out and out["rc"] != 0 and time.time() - t0 < 3
+    with cancel.active(tok), pytest.raises(cancel.Cancelled):   # nach dem Abbruch startet keiner mehr
+        pt.subprocess.Popen([sys.executable, "-c", "pass"])
+    p = pt.subprocess.Popen([sys.executable, "-c", "pass"])     # ohne Token: wie immer
+    assert p.wait(20) == 0
+
+
+def test_read_pdf_cancel_stops_running_ocr_without_error(tmp_path, monkeypatch):
+    import sys
+    import threading
+    import time
+    import pytesseract.pytesseract as pt
+    from app import cancel
+    from app.pdf import ocr, reader
+    ocr._env_hook()
+    pdf = _image_pdf(tmp_path / "scan.pdf", 6)
+    started = threading.Event()
+
+    def slow_ocr(img, settings, language=None):          # wie Tesseract: eigener Prozess, der lange rechnet
+        started.set()
+        p = pt.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        if p.wait(40):
+            raise RuntimeError("tesseract beendet")
+        return "x", []
+
+    monkeypatch.setattr(reader, "ocr_image_data", slow_ocr)
+    monkeypatch.setattr(reader, "detect_rotation", lambda img, s: 0)
+    for par in (1, 3):
+        st = Settings.load()
+        st.ocr_parallel, st.ocr_dpi = par, 30
+        tok, res = cancel.CancelToken(), {}
+        started.clear()
+
+        def go():
+            with cancel.active(tok):
+                try:
+                    reader.read_pdf(pdf, st, use_ocr=True)
+                    res["r"] = "fertig"
+                except cancel.Cancelled:
+                    res["r"] = "abgebrochen"
+                except Exception as e:                    # noqa: BLE001
+                    res["r"] = f"Fehler {e}"
+        t = threading.Thread(target=go)
+        t.start()
+        assert started.wait(10)
+        time.sleep(0.3)
+        t0 = time.time()
+        tok.cancel()
+        t.join(10)
+        assert res == {"r": "abgebrochen"} and time.time() - t0 < 3, (par, res)

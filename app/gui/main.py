@@ -258,7 +258,7 @@ class AnalyzeThread(QThread):
 
     def __init__(self, session: Session, pdfs: list[Path] | None, collect_dir: Path | None = None):
         super().__init__()
-        from app.llm.ollama import CancelToken
+        from app.cancel import CancelToken
         self.session, self.pdfs, self.stop = session, pdfs, False
         self.collect_dir = collect_dir
         self.token = CancelToken()               # trennt eine laufende KI-Anfrage beim Abbrechen sofort
@@ -271,7 +271,7 @@ class AnalyzeThread(QThread):
         self.token.cancel()
 
     def run(self) -> None:
-        from app.llm.ollama import cancellable
+        from app.cancel import active as cancellable
         with cancellable(self.token):
             self._run()
 
@@ -310,7 +310,7 @@ class AnalyzeThread(QThread):
                 if self.stop:
                     raise _Cancelled
                 self.phase.emit(text)
-            from app.llm.ollama import Cancelled as _KiCancelled
+            from app.cancel import Cancelled as _KiCancelled
             try:
                 docs = self.session.analyze_pdf(pdf, progress=prog, status=stat)
                 self.fileDone.emit(docs, k, len(self.pdfs), pdf.name)
@@ -337,7 +337,7 @@ class KiBackfill(QObject):
     def __init__(self, session: Session, uids: list[int]):
         super().__init__()
         import threading
-        from app.llm.ollama import CancelToken
+        from app.cancel import CancelToken
         self.session, self.uids, self.stop = session, list(uids), False
         self.token = CancelToken()               # Abbrechen trennt die laufende Anfrage - Ollama hoert dann auf
         self._thread = threading.Thread(target=self._run, daemon=True, name="ki-hintergrund")
@@ -356,12 +356,12 @@ class KiBackfill(QObject):
         self.token.cancel()
 
     def _run(self) -> None:
-        from app.llm.ollama import cancellable
+        from app.cancel import active as cancellable
         with cancellable(self.token):
             self._run_all()
 
     def _run_all(self) -> None:
-        from app.llm.ollama import Cancelled as _KiCancelled
+        from app.cancel import Cancelled as _KiCancelled
         n, asked = len(self.uids), 0
         for k, uid in enumerate(self.uids):
             if self.stop or not self.session.ki.active:

@@ -186,6 +186,8 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
     if doc.needs_pass:
         raise PdfProblem("PDF ist passwortgeschuetzt")
 
+    from app import cancel
+    token = cancel.current()                     # Esc: laufende Texterkennung sofort beenden
     total = doc.page_count
     workers = ocr_workers(settings) if use_ocr else 1
     pages: list = [None] * total
@@ -206,6 +208,8 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
 
     try:
         for page in doc:
+            if token is not None:
+                token.check()
             report()
             text = page_text_by_lines(page)
             if unreadable_share(text) > 0.3:          # Schrift ohne brauchbare Zeichen -> wie ein Scan behandeln
@@ -227,7 +231,7 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
             else:
                 job = (_ocr_page, no, _page_image(page, settings), text, 0, settings)
             if workers <= 1:                          # wie bisher: Seite fuer Seite
-                pages[no - 1] = job[0](*job[1:])
+                pages[no - 1] = job[0](*job[1:], token=token)
                 done += 1
                 continue
             # Mehrere Scan-Seiten gleichzeitig: das Bild entsteht hier (PyMuPDF nur in einem Thread),
@@ -235,7 +239,7 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
             if ex is None:
                 from concurrent.futures import ThreadPoolExecutor
                 ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ocr")
-            pending.append((no, ex.submit(*job, parallel=True)))
+            pending.append((no, ex.submit(*job, parallel=True, token=token)))
             job = None
             while len(pending) > workers + 1:
                 finish(pending.pop(0))
@@ -245,7 +249,8 @@ def read_pdf(path: str | Path, settings: Settings | None = None,
         if ex is not None:
             for _, f in pending:
                 f.cancel()
-            ex.shutdown(wait=True)
+            # abgebrochen: die Seiten-Threads enden gleich (tesseract.exe ist beendet) - nicht darauf warten
+            ex.shutdown(wait=not (token is not None and token.cancelled))
     doc.close()
     if progress:
         progress(total, total)
@@ -273,35 +278,51 @@ def _page_image(page, settings: Settings):
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
-def _scan_with_text(no: int, img, text: str, settings: Settings, parallel: bool = False) -> PageContent:
+def _scan_with_text(no: int, img, text: str, settings: Settings, parallel: bool = False,
+                    token=None) -> PageContent:
     """Scan mit Textebene des Scanners: steht die Seite aufrecht, gilt die Textebene; sonst selbst lesen."""
     from contextlib import nullcontext
-    from app import debuglog
+    from app import cancel, debuglog
     from app.pdf.ocr import single_thread
-    with single_thread() if parallel else nullcontext():
+    with cancel.active(token), single_thread() if parallel else nullcontext():
         try:
             rot = detect_rotation(img, settings)
         except Exception:
             rot = 0
+    if token is not None:
+        token.check()                                    # abgebrochen: Lage ist nicht geprueft, nichts merken
     debuglog.log("Scan mit Textebene: Lage am Bild geprueft", seite=no, drehen=rot)
     if not rot:
         return PageContent(no, text, "text", None, 0)
-    return _ocr_page(no, img, "", rot, settings, parallel)
+    return _ocr_page(no, img, "", rot, settings, parallel, token)
 
 
-def _ocr_page(no: int, img, text: str, scan_rot: int, settings: Settings, parallel: bool = False) -> PageContent:
-    """Eine Scan-Seite erkennen: Lage pruefen (quer/kopfueber), dann Text und Woerter mit Lage."""
+def _ocr_page(no: int, img, text: str, scan_rot: int, settings: Settings, parallel: bool = False,
+              token=None) -> PageContent:
+    """Eine Scan-Seite erkennen: Lage pruefen (quer/kopfueber), dann Text und Woerter mit Lage.
+    token (app.cancel): Esc beendet tesseract.exe sofort -> Cancelled statt eines Fehlers."""
     from contextlib import nullcontext
+    from app import cancel
     from app.pdf.ocr import single_thread
-    with single_thread() if parallel else nullcontext():
+    with cancel.active(token), single_thread() if parallel else nullcontext():
         try:
             # Scan quer oder kopfueber? Dann das Bild aufrecht drehen; die Woerter gelten fuer die gedrehte Seite
             rot = scan_rot or (detect_rotation(img, settings) if getattr(settings, "ocr_drehen", True) else 0)
+            if token is not None:
+                token.check()
             if rot:
                 img = img.rotate(-rot, expand=True)      # PIL dreht gegen den Uhrzeigersinn
             ocr_text, px = ocr_image_data(img, settings)     # Text und Lage in einem Durchgang
         except OcrUnavailable:
+            if token is not None:
+                token.check()
             return PageContent(no, text, "ocr_failed")
+        except Exception:
+            if token is not None and token.cancelled:     # tesseract.exe beendet (Esc): kein Fehler der Datei
+                raise cancel.Cancelled()
+            raise
+    if token is not None:
+        token.check()
     from app.pdf.tables import Word
     f = 72.0 / settings.ocr_dpi
     words = [Word(x0 * f, y0 * f, x1 * f, y1 * f, t) for x0, y0, x1, y1, t in px]

@@ -658,9 +658,11 @@ unterstuetzte Dateiarten, leer).
   Auf kleinen PCs (bis 8 Threads, z. B. Laptop mit 4 Kernen) hoechstens 2 Seiten gleichzeitig - dort rechnet oft
   auch die KI auf dem Prozessor, und der PC soll bedienbar bleiben.
 - **Esc bricht ab (1.2.5):** zuerst das Markieren im PDF, sonst das laufende Erkennen, sonst die KI im Hintergrund.
-  Eine laufende KI-Anfrage wird dabei sofort getrennt - Ollama hoert dann auf zu rechnen (vorher wurde das Ergebnis
-  nur verworfen, Ollama rechnete ohne Grafikkarte bis zum Zeitlimit weiter). Ein Abbruch zaehlt nicht als Zeitlimit
-  und schaltet die KI nicht ab. Nach Esc werden die noch nicht erkannten Dateien nicht gleich wieder automatisch
+  Der Abbruch wirkt sofort (gemessen 0.04-0.4 s), nicht erst nach der aktuellen Seite: laufende Texterkennung
+  (tesseract.exe) wird beendet, eine laufende KI-Anfrage getrennt - Ollama hoert dann auf zu rechnen (vorher wurde das
+  Ergebnis nur verworfen, Ollama rechnete ohne Grafikkarte bis zum Zeitlimit weiter). Ein Abbruch ist kein Fehler:
+  keine Meldung je Datei, halb gelesene Seiten kommen nicht in den Zwischenspeicher, er zaehlt nicht als Zeitlimit
+  und schaltet die KI nicht ab (app/cancel.py). Nach Esc werden die noch nicht erkannten Dateien nicht gleich wieder automatisch
   erkannt (vorher startete die Suche nach neuen Dateien sie 0.5 s spaeter erneut); *Neue Dateien erkennen* nimmt sie
   dazu, die Liste bleibt. Dialoge, Fortschrittsfenster und das Bearbeiten einer Zelle behandeln Esc wie bisher.
 - **Haenger mit Lage des PCs (1.2.5):** `haenger.log` zeigt zu jedem Haenger auch die Rechenlast des ganzen PCs und
