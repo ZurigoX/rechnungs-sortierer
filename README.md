@@ -672,6 +672,10 @@ unterstuetzte Dateiarten, leer).
 - **Grafikkarten-Erkennung (1.2.5):** mobile Radeon-Karten mit eigenem Speicher (z. B. «Radeon 530», R7 M265) und
   Intel Arc A/B gelten als eigene Grafikkarte; «Radeon Graphics», «Radeon 780M», «Arc Graphics» (Core Ultra) bleiben
   Onboard-Grafik.
+- **KI-Modell laden ueber 2 GB (1.2.6, Issue #8):** *KI › Modell hinzufügen* stuerzte bei Modellen ueber 2.1 GB
+  (z. B. qwen3.5:4b, 3.3 GB) mit `OverflowError` ab, *KI einrichten* brach die Installation mit derselben Meldung
+  ab: der Fortschritt in Bytes passte nicht in Qts 32-Bit-Zahl. Jetzt als Python-Zahl uebergeben (auch beim
+  Update-Download).
 - **Fehlende Pfade:** Ist ein Ordner nicht erreichbar (Laufwerk nicht verbunden, umbenannt, keine Rechte),
   meldet die App das, statt abzustuerzen - beim Start, beim Lesen des Eingangs, beim Ablegen, Exportieren,
   Oeffnen von Ordnern usw.

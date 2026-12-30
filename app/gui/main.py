@@ -2579,7 +2579,7 @@ class MainWindow(QMainWindow):
         dlg.setAutoReset(False)
 
         class Get(QThread):
-            step = Signal(int, int)
+            step = Signal(object, object)           # Bytes: als Python-Zahl (Qt-int endet bei 2.1 GB)
             result = Signal(object)
 
             def run(job):
@@ -4933,7 +4933,7 @@ class MainWindow(QMainWindow):
         dlg.setAutoReset(False)
 
         class Pull(QThread):
-            step = Signal(str, int, int)
+            step = Signal(str, object, object)      # Bytes: als Python-Zahl - Qt-int endet bei 2.1 GB (Issue #8)
             result = Signal(bool, str)
 
             def run(job):

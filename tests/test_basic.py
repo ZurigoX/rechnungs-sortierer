@@ -9999,3 +9999,42 @@ def test_gui_drop_from_outlook_saves_into_inbox_and_recognizes(tmp_path, monkeyp
     assert [p.name for p in got] == ["Rechnung SBB (2).pdf"] and "nicht aus Outlook geholt" in w.log.toPlainText()
     w._closing_asked = True
     w.close()
+
+
+def test_model_download_progress_over_2gb_no_overflow(tmp_path, monkeypatch):
+    """Issue #8: qwen3.5:4b ist 3.3 GB - Fortschritt in Bytes passt nicht in Qts int (OverflowError)."""
+    import sys
+    app = _qt()
+    from app.llm import ollama
+    from app.gui.main import MainWindow
+    from app.gui.ki_setup_dialog import _Bridge
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    big = 3_560_000_000
+
+    def fake_pull(settings, name, progress=None, cancelled=lambda: False, **k):
+        for done in (0, big // 2, big - 1, big):
+            progress("Herunterladen", done, big)
+        return True, f"{name} geladen"
+
+    monkeypatch.setattr(ollama, "pull_model", fake_pull)
+    monkeypatch.setattr(ollama, "MODEL_NAME", __import__("re").compile(r".+"))
+    w = MainWindow(profile="P", use_ocr=False)
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: errors.append(a[1]))
+    w.add_ki_model("qwen3.5:4b", wait=True)
+    for _ in range(20):
+        app.processEvents()
+    assert errors == [] and w._pull_result == (True, "qwen3.5:4b geladen")
+    # KI einrichten: dieselben Zahlen ueber die Bruecke
+    got = []
+    b = _Bridge()
+    b.progress.connect(lambda n, d, t: got.append((d, t)))
+    import threading
+    t = threading.Thread(target=lambda: b.progress.emit("qwen3.5:4b", big - 1, big))
+    t.start()
+    t.join(5)
+    for _ in range(20):
+        app.processEvents()
+    assert got == [(big - 1, big)]
+    w._closing_asked = True
+    w.close()

@@ -27,7 +27,7 @@ class _Bridge(QObject):
     """Meldungen aus den Threads in den Fenster-Thread."""
     ready = Signal(object)                  # (HwInfo, Plan) oder Fehlertext
     log = Signal(str)
-    progress = Signal(str, int, int)        # Modell, fertig (Bytes), gesamt (Bytes)
+    progress = Signal(str, object, object)  # Modell, fertig, gesamt (Bytes; object: Qt-int endet bei 2.1 GB)
     done = Signal(bool, object)             # ok, Liste der geladenen Modelle
 
 
