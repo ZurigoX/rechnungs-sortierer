@@ -1550,16 +1550,77 @@ class MainWindow(QMainWindow):
             vp = self.table.viewport()
         except (AttributeError, RuntimeError):
             return False
+        from app import maildrop
         if obj is vp and ev.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
-            if ev.mimeData().hasUrls():
-                ev.acceptProposedAction()
+            if ev.mimeData().hasUrls() or maildrop.is_mail_drop(ev.mimeData()):
+                ev.setDropAction(Qt.DropAction.CopyAction)   # aus Outlook: kopieren, die Mail bleibt
+                ev.accept()
                 return True
         if obj is vp and ev.type() == QEvent.Type.Drop and ev.mimeData().hasUrls():
             paths = [Path(u.toLocalFile()) for u in ev.mimeData().urls() if u.isLocalFile()]
             ev.acceptProposedAction()
             self.add_dropped(paths)
             return True
+        if obj is vp and ev.type() == QEvent.Type.Drop and maildrop.is_mail_drop(ev.mimeData()):
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+            self.add_from_mail(ev.mimeData())
+            return True
         return super().eventFilter(obj, ev)
+
+    @_guarded("Aus Mail hinzufügen")
+    def add_from_mail(self, mime, wait: bool = False) -> list[Path]:
+        """Aus Outlook gezogene Mails/Anhaenge (Issue #7): in den Eingang speichern und erkennen. Die erste Datei
+        kommt direkt aus dem Gezogenen, die uebrigen kurz danach ueber Outlook (waehrend des Ziehens ist Outlook
+        beschaeftigt und nimmt keine Anfragen an)."""
+        from app import maildrop
+        from app.formats import is_supported
+        wanted = maildrop.names(mime)
+        if not wanted:
+            self.say("⚠ Aus der Mail kam nichts Lesbares an. Bitte den Anhang zuerst speichern und dann hineinziehen.")
+            return []
+        usable = [n for n in wanted if n.lower().endswith(".msg") or is_supported(Path(n))]
+        if len(usable) < len(wanted):
+            self.say(f"{len(wanted) - len(usable)} gezogene(s) Element(e) übersprungen (keine unterstützte Datei): "
+                     + ", ".join(n for n in wanted if n not in usable)[:200])
+        if not usable:
+            return []
+        folder = maildrop.target_dir(self.session.input_dir)
+        try:
+            saved = maildrop.save_first(mime, folder, usable) if usable[0] == wanted[0] else []
+        except OSError as e:
+            self.say(f"⚠ Konnte nicht in {folder} speichern: {e}")
+            return []
+        rest = usable[len(saved):]
+
+        def finish(files: list[Path]) -> list[Path]:
+            if not files:
+                return []
+            self.say(f"Aus Mail gespeichert in {folder}: " + ", ".join(f.name for f in files))
+            if self.thread and self.thread.isRunning():
+                self.say("Erkennen läuft noch – die Datei(en) liegen im Eingang und kommen danach dazu"
+                         + ("." if self.chk_auto.isChecked() else " («Neue Dateien erkennen»)."))
+                return files
+            return self.add_dropped(files, wait=wait)
+
+        if not rest:
+            return finish(saved)
+
+        def later() -> list[Path]:
+            try:
+                more, missing = maildrop.save_from_outlook(rest, folder)
+            except Exception as e:                   # noqa: BLE001 - Outlook weg o. ae.: melden, nicht abstuerzen
+                more, missing = [], list(rest)
+                debuglog.log("Aus Mail: Outlook-Fehler", fehler=f"{type(e).__name__}: {e}")
+            if missing:
+                self.say(f"⚠ {len(missing)} Element(e) konnte(n) nicht aus Outlook geholt werden: "
+                         + ", ".join(missing)[:200] + " – bitte einzeln hineinziehen oder zuerst speichern.")
+            return finish(saved + more)
+        if wait:                                     # Tests
+            return later()
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(300, later)
+        return saved
 
     @_guarded("Dateien hinzufügen")
     def add_dropped(self, paths: list[Path], wait: bool = False) -> list[Path]:

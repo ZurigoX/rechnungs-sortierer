@@ -9856,3 +9856,146 @@ def test_read_pdf_cancel_stops_running_ocr_without_error(tmp_path, monkeypatch):
         tok.cancel()
         t.join(10)
         assert res == {"r": "abgebrochen"} and time.time() - t0 < 3, (par, res)
+
+
+def _descriptor(names, wide=True):
+    """FILEGROUPDESCRIPTOR(W) wie von Outlook."""
+    import struct
+    size, enc, n = (592, "utf-16-le", 520) if wide else (332, "latin-1", 260)
+    out = struct.pack("<I", len(names))
+    for name in names:
+        rec = bytearray(size)
+        raw = name.encode(enc)[: n - 2]
+        rec[72:72 + len(raw)] = raw
+        out += bytes(rec)
+    return out
+
+
+class _Mime:
+    """Wie QMimeData aus einem Outlook-Ziehen: nur virtuelle Dateien, keine Pfade."""
+
+    def __init__(self, names, first=b"", wide=True):
+        from app import maildrop
+        self.d = {maildrop.qt_format("FileGroupDescriptorW" if wide else "FileGroupDescriptor"): _descriptor(names, wide)}
+        if first:
+            self.d[maildrop.qt_format("FileContents")] = first
+
+    def formats(self):
+        return list(self.d)
+
+    def data(self, fmt):
+        return self.d.get(fmt, b"")
+
+    def hasUrls(self):
+        return False
+
+
+def test_maildrop_descriptor_and_names(tmp_path):
+    from app import maildrop
+    m = _Mime(["Rechnung 2026-12.pdf", "RE: Offerte 12/2026.msg"])
+    assert maildrop.is_mail_drop(m) and maildrop.names(m) == ["Rechnung 2026-12.pdf", "RE: Offerte 12/2026.msg"]
+    assert maildrop.names(_Mime(["Beleg.pdf"], wide=False)) == ["Beleg.pdf"]
+    assert not maildrop.is_mail_drop(type("M", (), {"formats": lambda self: ["text/uri-list"]})())
+    assert maildrop.safe_name("RE: Offerte 12/2026.msg") == "RE_ Offerte 12_2026.msg"
+    (tmp_path / "Beleg.pdf").write_bytes(b"x")
+    assert maildrop.unique_path(tmp_path, "Beleg.pdf").name == "Beleg (2).pdf"
+    assert maildrop.save_first(_Mime(["a.pdf"]), tmp_path, ["a.pdf"]) == []          # kein Inhalt: nichts
+    got = maildrop.save_first(_Mime(["a.pdf"], b"%PDF"), tmp_path, ["a.pdf"])
+    assert got == [tmp_path / "a.pdf"] and got[0].read_bytes() == b"%PDF"
+
+
+class _FakeOutlook:
+    """Outlook-Schnittstelle: markierte Mails (SaveAs) mit Anhaengen (SaveAsFile)."""
+
+    class Seq:
+        def __init__(self, items):
+            self.items = items
+            self.Count = len(items)
+
+        def Item(self, k):
+            return self.items[k - 1]
+
+    class Att:
+        def __init__(self, name, data):
+            self.FileName, self.data = name, data
+
+        def SaveAsFile(self, path):
+            Path(path).write_bytes(self.data)
+
+    class Mail:
+        def __init__(self, subject, data, atts=()):
+            self.Subject, self.data = subject, data
+            self.Attachments = _FakeOutlook.Seq(list(atts))
+
+        def SaveAs(self, path, fmt):
+            assert fmt == 3
+            Path(path).write_bytes(self.data)
+
+    def __init__(self, selection, inspector=None):
+        sel = _FakeOutlook.Seq(selection)
+        self.ActiveExplorer = lambda: type("E", (), {"Selection": sel})()
+        self.ActiveInspector = lambda: inspector
+
+
+def test_maildrop_rest_from_outlook(tmp_path):
+    from app import maildrop
+    a1, a2 = _FakeOutlook.Att("Rechnung.pdf", b"R"), _FakeOutlook.Att("Beilage.pdf", b"B")
+    m1 = _FakeOutlook.Mail("Rechnung Dezember", b"M1", [a1, a2])
+    m2 = _FakeOutlook.Mail("RE: Offerte", b"M2")
+    ol = _FakeOutlook([m1, m2])
+    saved, missing = maildrop.save_from_outlook(["Beilage.pdf", "Fehlt.pdf"], tmp_path, ol)
+    assert [p.name for p in saved] == ["Beilage.pdf"] and missing == ["Fehlt.pdf"]
+    saved, missing = maildrop.save_from_outlook(["RE_ Offerte.msg", "Rechnung Dezember.msg"], tmp_path, ol)
+    assert {p.name: p.read_bytes() for p in saved} == {"RE_ Offerte.msg": b"M2", "Rechnung Dezember.msg": b"M1"}
+    assert missing == []
+    import pytest as _pt
+    with _pt.MonkeyPatch.context() as mp:                 # Outlook laeuft nicht: alles als fehlend melden
+        mp.setattr(maildrop, "_outlook", lambda: None)
+        assert maildrop.save_from_outlook(["x.pdf"], tmp_path) == ([], ["x.pdf"])
+    # derselbe Anhang nochmals: kein zweites Exemplar
+    again, _ = maildrop.save_from_outlook(["Beilage.pdf"], tmp_path, _FakeOutlook([m1]))
+    assert again == [tmp_path / "Beilage.pdf"] and not (tmp_path / "Beilage (2).pdf").exists()
+
+
+def test_gui_drop_from_outlook_saves_into_inbox_and_recognizes(tmp_path, monkeypatch):
+    app = _qt()
+    from app import maildrop
+    from app.gui.main import MainWindow
+    abl, src = _session_setup(tmp_path, monkeypatch)
+    from app.cli import main
+    assert main(["--profil", "P", "--einstellen", f"eingang={src}"]) == 0
+    w = MainWindow(profile="P", use_ocr=False)
+    w.run(wait=True, ask=False)
+    before = len(w.session.docs)
+    pdf1, pdf2 = tmp_path / "x1.pdf", tmp_path / "x2.pdf"
+    make_pdf(pdf1, ["SBB AG\nRechnung\nRechnungsnummer: 2026-551\nTotal CHF 9.00\n"])
+    make_pdf(pdf2, ["Swisscom (Schweiz) AG\nRechnung\nRechnungsnummer: 2026-552\nTotal CHF 19.00\n"])
+    ol = _FakeOutlook([_FakeOutlook.Mail("Rechnungen", b"",
+                                         [_FakeOutlook.Att("Rechnung SBB.pdf", pdf1.read_bytes()),
+                                          _FakeOutlook.Att("Rechnung Swisscom.pdf", pdf2.read_bytes())])])
+    monkeypatch.setattr(maildrop, "_outlook", lambda: ol)
+    mime = _Mime(["Rechnung SBB.pdf", "Rechnung Swisscom.pdf", "Bild.xyz"], first=pdf1.read_bytes())
+    got = w.add_from_mail(mime, wait=True)
+    if w.thread:
+        w.thread.wait(10000)
+    app.processEvents()
+    assert {p.name for p in got} == {"Rechnung SBB.pdf", "Rechnung Swisscom.pdf"}
+    assert all(p.parent == src for p in got)                        # direkt im Eingang
+    assert len(w.session.docs) == before + 2
+    log = w.log.toPlainText()
+    assert "Aus Mail gespeichert" in log and "übersprungen" in log and "Bild.xyz" in log
+    # derselbe Anhang nochmals: kein Doppel im Eingang, nicht nochmals in der Liste
+    n = len(w.session.docs)
+    assert w.add_from_mail(_Mime(["Rechnung SBB.pdf"], first=pdf1.read_bytes()), wait=True) == []
+    assert not (src / "Rechnung SBB (2).pdf").exists() and len(w.session.docs) == n
+    # Outlook nicht erreichbar: erste Datei kommt trotzdem, Rest wird gemeldet
+    monkeypatch.setattr(maildrop, "_outlook", lambda: None)
+    pdf3 = tmp_path / "x3.pdf"
+    make_pdf(pdf3, ["SBB AG\nRechnung\nRechnungsnummer: 2026-553\nTotal CHF 7.00\n"])
+    got = w.add_from_mail(_Mime(["Rechnung SBB.pdf", "Zweite.pdf"], first=pdf3.read_bytes()), wait=True)
+    if w.thread:
+        w.thread.wait(10000)
+    app.processEvents()
+    assert [p.name for p in got] == ["Rechnung SBB (2).pdf"] and "nicht aus Outlook geholt" in w.log.toPlainText()
+    w._closing_asked = True
+    w.close()

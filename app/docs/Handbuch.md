@@ -127,6 +127,10 @@ Die Liste bleibt mit allen Korrekturen gespeichert; beim nächsten Start ist sie
 - **Reihenfolge:** Strg+↑/↓ verschiebt ein Dokument, Strg+Umschalt+↑/↓ eine ganze Datei.
 - **Hineinziehen:** Dateien oder ganze Ordner aus dem Explorer auf die Liste links ziehen – sie werden erkannt und
   eingereiht. Die Dateien bleiben, wo sie sind; beim Ablegen werden sie wie Scans aus dem Eingang archiviert.
+- **Aus Outlook hineinziehen:** Anhänge aus einer Mail oder ganze Mails aus der Mail-Liste direkt auf die Liste
+  ziehen. Sie werden im Eingang gespeichert und erkannt – auch wenn die Mail später gelöscht wird, bleibt der Beleg.
+  Derselbe Anhang zweimal gezogen liegt nur einmal im Eingang. (Klassisches Outlook; bei anderen Mailprogrammen den
+  Anhang zuerst speichern.)
 - **Ausblenden:** Rechtsklick › *Ausblenden* › *Seite …* / *Dokument* / *Ganze Datei* (Dokument: Strg+H; eine Seite
   auch per Rechtsklick in der Vorschau). Ausgeblendetes bleibt für dieses Profil weg – auch nach einem Neustart.
   Der Knopf **Neu einlesen** oben (mit Anzahl) holt alles zurück.

@@ -809,6 +809,17 @@ Dateinamen eingereiht (Ordner samt Unterordnern; nicht unterstuetzte Dateien wer
 genannt). Die Dateien bleiben an ihrem Ort; beim Ablegen werden ihre Originale wie Dateien aus dem Eingang
 archiviert. Was schon in der Liste (oder ausgeblendet) ist, wird nicht doppelt aufgenommen.
 
+**Direkt aus Outlook (ab 1.2.6):** Anhaenge aus einer Mail oder ganze Mails aus der Mail-Liste auf die Liste
+ziehen. Outlook liefert dabei keine Datei, sondern nur den Inhalt ("virtuelle Datei"); die App speichert ihn
+**direkt in den Eingang** (ohne Eingang: Datenordner `Aus Mail`) und erkennt ihn. So sind es gewoehnliche
+Eingangsdateien: sie bleiben bei *Erkennen* und nach einem Neustart in der Liste und werden beim Ablegen
+archiviert, auch wenn die Mail in Outlook geloescht wird. Mails kommen als `.msg` (Mailtext und PDF-Anhaenge
+werden wie gewohnt zu Dokumenten). Die erste gezogene Datei liest die App aus dem Gezogenen selbst; bei mehreren
+holt sie die uebrigen kurz danach ueber das laufende Outlook (gezogene Mails aus der Auswahl, Anhaenge aus der
+offenen bzw. markierten Mail). Derselbe Anhang zweimal gezogen liegt nur einmal im Eingang. Nicht unterstuetzte
+Anhaenge werden uebersprungen und im Log genannt. Getestet fuer das klassische Outlook; das neue Outlook
+(Web-Variante) und andere Mailprogramme sind nicht geprueft - dort den Anhang zuerst speichern und hineinziehen.
+
 ## Ausblenden und Loeschen (Seiten, Dokumente, Dateien)
 Rechtsklick in der Liste > *Ausblenden* bzw. *Loeschen (beim Ablegen)* > *Seite n dieses Dokuments* /
 *Dokument* / *Ganze Datei*; in der Vorschau Rechtsklick auf eine Seite > *Diese Seite ausblenden/loeschen*.
